@@ -1,0 +1,1489 @@
+import React from 'react';
+import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, TtsProviderType, WorldBookEntry, WorldBookPosition } from '../types';
+import {
+  ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
+  Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
+  User
+} from 'lucide-react';
+import {
+  sounds,
+  fetchEdgeVoices,
+  fetchMinimaxVoices,
+  resolveCharacterVoiceConfig,
+  resolveTrackStreamUrl,
+  EdgeVoiceItem,
+  MinimaxVoiceItem,
+} from '../utils/audio';
+import { compressImageFile } from '../utils/storage';
+import { saveRingtoneBlob } from '../utils/ringtoneStore';
+
+interface Props {
+  character: CharacterCard;
+  apiConfig?: ApiConfig;
+  musicPlaylist?: MusicTrack[];
+  kugouAuth?: KugouAuthState;
+  isExisting?: boolean;
+  onSave: (char: CharacterCard) => void;
+  onDelete?: (charId: string) => void;
+  onImportWorldBookEntries?: (entries: WorldBookEntry[], charId: string) => void;
+  onClose: () => void;
+}
+
+const VOICE_LANG_OPTIONS: {
+  id: NonNullable<CharacterCard['voiceLanguage']>;
+  label: string;
+  sample: string;
+  promptPreset: string;
+}[] = [
+  {
+    id: 'auto',
+    label: '跟随人设/全部语种',
+    sample: '你好呀，今天有没有好好想我？',
+    promptPreset: '结合角色人设自由切换表达语种，保持自然流畅的口语交流感。',
+  },
+  {
+    id: 'zh-CN',
+    label: '中文普通话',
+    sample: '喂，在干嘛呢？我刚有点想听你声音了。',
+    promptPreset: '使用自然亲切的现代中文普通话口语回复，句尾可顺手带一点生活感语气词，避免书面腔或翻译腔。',
+  },
+  {
+    id: 'zh-HK',
+    label: '粤语 (广东话)',
+    sample: '喂，做紧咩呀？今日有冇挂住我？',
+    promptPreset: '必须使用地道香港/广府粤语口语（如：咗、啲、咁、咩、唔系、冇、喺度、倾偈、点解），语气自然生活化，不要写成书面普通话。',
+  },
+  {
+    id: 'zh-TW',
+    label: '台湾国语',
+    sample: '嗨，今天過得還好嗎？我有在想你喔。',
+    promptPreset: '使用自然柔和的台湾日常口语与用词习惯（如：喔、啦、耶、蛮、真的假的），用词贴近繁体中文日常对话语境。',
+  },
+  {
+    id: 'en-US',
+    label: '英语 (English)',
+    sample: 'Hey there, I was just thinking about you. How is your day going?',
+    promptPreset: 'Reply strictly in natural, casual spoken English with everyday contractions and affectionate conversational rhythm.',
+  },
+  {
+    id: 'de-DE',
+    label: '德语 (Deutsch)',
+    sample: 'Hey, ich musste gerade an dich denken. Wie läuft dein Tag bis jetzt?',
+    promptPreset: 'Antworte ausschließlich auf natürlichem, umgangssprachlichem Deutsch (du-Form, locker und authentisch wie in einem echten Chat).',
+  },
+  {
+    id: 'ja-JP',
+    label: '日语 (日本語)',
+    sample: 'もしもし、今何してる？ちょっと声が聞きたくなった。',
+    promptPreset: '自然な口語体の日本語で返信してください。タメ口と柔らかい語尾をキャラの性格に合わせて自然に使い分けてください。',
+  },
+  {
+    id: 'ko-KR',
+    label: '韩语 (한국어)',
+    sample: '여보세요, 지금 뭐 해? 갑자기 네 목소리가 듣고 싶어서.',
+    promptPreset: '자연스럽고 다정한 구어체 한국어로 답장해 주세요. 캐릭터 설정에 맞게 반말이나 해요체를 일관되게 유지하세요.',
+  },
+  {
+    id: 'fr-FR',
+    label: '法语 (Français)',
+    sample: 'Coucou, je pensais justement à toi. Tu passes une bonne journée ?',
+    promptPreset: 'Réponds uniquement en français naturel et familier (tutoiement, ton vivant et spontané comme par message).',
+  },
+  {
+    id: 'es-ES',
+    label: '西班牙语 (Español)',
+    sample: 'Hola, justo estaba pensando en ti. ¿Cómo va tu día?',
+    promptPreset: 'Responde únicamente en español natural y cercano, usando expresiones cotidianas y un tono espontáneo de chat.',
+  },
+  {
+    id: 'ru-RU',
+    label: '俄语 (Русский)',
+    sample: 'Привет, как раз думал о тебе. Как проходит твой день?',
+    promptPreset: 'Отвечай только на живом разговорном русском языке на «ты», с естественной интонацией и без книжных штампов.',
+  },
+];
+
+export const CharacterCardView: React.FC<Props> = ({
+  character,
+  apiConfig,
+  musicPlaylist = [],
+  kugouAuth,
+  isExisting = true,
+  onSave,
+  onDelete,
+  onImportWorldBookEntries,
+  onClose,
+}) => {
+  const [formData, setFormData] = React.useState<CharacterCard>({
+    ...character,
+    id: character.id || 'char_' + Date.now(),
+  });
+  const [activeTab, setActiveTab] = React.useState<'basic' | 'voice'>('basic');
+  const [savedTip, setSavedTip] = React.useState(false);
+  const [wbSyncTip, setWbSyncTip] = React.useState<string | null>(null);
+  const [importModalOpen, setImportModalOpen] = React.useState(false);
+  const [importText, setImportText] = React.useState('');
+  const [importError, setImportError] = React.useState('');
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
+  const [edgeVoices, setEdgeVoices] = React.useState<EdgeVoiceItem[]>([]);
+  const [minimaxVoices, setMinimaxVoices] = React.useState<MinimaxVoiceItem[]>([]);
+  const [loadingVoices, setLoadingVoices] = React.useState(false);
+  const [isTestingVoice, setIsTestingVoice] = React.useState(false);
+  const [isPreviewingRingtone, setIsPreviewingRingtone] = React.useState(false);
+  const [voiceTestMsg, setVoiceTestMsg] = React.useState<string | null>(null);
+  const [ringSearchQuery, setRingSearchQuery] = React.useState('');
+  const [ringSearchResults, setRingSearchResults] = React.useState<MusicTrack[]>([]);
+  const [ringSearching, setRingSearching] = React.useState(false);
+  const [ringTip, setRingTip] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const ringAudioInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    setFormData({
+      ...character,
+      id: character.id || 'char_' + Date.now(),
+    });
+  }, [character]);
+
+  React.useEffect(() => {
+    return () => {
+      sounds.stopRingtone();
+    };
+  }, []);
+
+  const effectiveProvider: TtsProviderType = formData.ttsProvider || apiConfig?.ttsProvider || 'edge';
+
+  const handleLoadVoicesForChar = React.useCallback(async (provider: TtsProviderType) => {
+    setLoadingVoices(true);
+    setVoiceTestMsg(null);
+    try {
+      if (provider === 'minimax') {
+        const res = await fetchMinimaxVoices(
+          apiConfig?.minimaxApiKey || '',
+          apiConfig?.minimaxGroupId || '',
+          apiConfig?.minimaxEndpoint || ''
+        );
+        setMinimaxVoices(res.voices);
+        if (res.warning) setVoiceTestMsg(res.warning);
+      } else {
+        const res = await fetchEdgeVoices();
+        setEdgeVoices(res.voices);
+        if (res.warning) setVoiceTestMsg(res.warning);
+      }
+    } catch {
+      setVoiceTestMsg('音色加载失败，请检查网络连接');
+    } finally {
+      setLoadingVoices(false);
+    }
+  }, [apiConfig?.minimaxApiKey, apiConfig?.minimaxGroupId, apiConfig?.minimaxEndpoint]);
+
+  React.useEffect(() => {
+    if (activeTab !== 'voice') return;
+    if (effectiveProvider === 'minimax' && minimaxVoices.length === 0) {
+      handleLoadVoicesForChar('minimax');
+    } else if (effectiveProvider !== 'minimax' && edgeVoices.length === 0) {
+      handleLoadVoicesForChar('edge');
+    }
+  }, [activeTab, effectiveProvider, edgeVoices.length, minimaxVoices.length, handleLoadVoicesForChar]);
+
+  const filteredEdgeVoices = React.useMemo(() => {
+    const lang = formData.voiceLanguage || 'auto';
+    if (lang === 'auto') return edgeVoices;
+    const exactPrefix = lang.toLowerCase();
+    const shortPrefix = exactPrefix.split('-')[0];
+    const exact = edgeVoices.filter(v => v.Locale.toLowerCase().startsWith(exactPrefix));
+    if (exact.length > 0) return exact;
+    const broad = edgeVoices.filter(v => v.Locale.toLowerCase().startsWith(shortPrefix));
+    return broad.length > 0 ? broad : edgeVoices;
+  }, [edgeVoices, formData.voiceLanguage]);
+
+  const handleTestCharacterVoice = async () => {
+    if (isTestingVoice) {
+      sounds.stopSpeaking();
+      setIsTestingVoice(false);
+      return;
+    }
+    const langObj = VOICE_LANG_OPTIONS.find(l => l.id === (formData.voiceLanguage || 'auto')) || VOICE_LANG_OPTIONS[0];
+    const resolvedConfig = resolveCharacterVoiceConfig(
+      apiConfig || {
+        mode: 'local',
+        chatEndpoint: '',
+        modelName: '',
+        apiKey: '',
+        temperature: 0.75,
+        contextWindowSize: 10,
+        maxMemoryCount: 30,
+        enableAutoSummarize: false,
+        enableProactiveMessage: false,
+        proactiveIntervalMinutes: 15,
+      },
+      formData
+    );
+    setIsTestingVoice(true);
+    setVoiceTestMsg(null);
+    await sounds.speakText(
+      langObj.sample,
+      resolvedConfig,
+      () => setIsTestingVoice(false),
+      err => {
+        setVoiceTestMsg(err);
+        setIsTestingVoice(false);
+      }
+    );
+  };
+
+  const handleChange = (field: keyof CharacterCard, value: string) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleSave = () => {
+    const toSave: CharacterCard = {
+      ...formData,
+      id: formData.id || 'char_' + Date.now(),
+      avatarText: formData.avatarText || formData.name?.[0] || 'TA',
+    };
+    onSave(toSave);
+    setSavedTip(true);
+    setTimeout(() => setSavedTip(false), 2000);
+  };
+
+  // 导出角色卡 JSON (兼容 SillyTavern V2/V3 标准字段与内嵌世界书)
+  const handleExportJson = () => {
+    const embeddedEntries = (formData.embeddedWorldBook || []).map((e, idx) => ({
+      id: idx,
+      keys: e.keywords || [],
+      secondary_keys: e.secondaryKeys || [],
+      comment: e.title || `条目 ${idx + 1}`,
+      content: e.content || '',
+      constant: Boolean(e.isConstant),
+      enabled: e.enabled !== false,
+      insertion_order: e.order ?? 100,
+      position: e.position === 'before_char' ? 'before_char' : 'after_char',
+      extensions: {
+        depth: e.depth ?? 4,
+        probability: e.probability ?? 100,
+      },
+    }));
+
+    const exportPayload = {
+      ...formData,
+      spec: 'chara_card_v2',
+      spec_version: '2.0',
+      data: {
+        name: formData.name,
+        description: formData.description || formData.personality,
+        personality: formData.personality,
+        scenario: formData.scenario || formData.additionalNotes,
+        first_mes: formData.greeting,
+        alternate_greetings: (formData.alternateGreetings || []).filter(g => g.trim()),
+        mes_example: formData.mesExample || '',
+        system_prompt: formData.systemPromptOverride || '',
+        post_history_instructions: formData.postHistoryInstructions || '',
+        creator_notes: formData.creatorNotes || '',
+        tags: formData.tags || [],
+        avatar: formData.avatarUrl || '',
+        user_nickname: formData.userNickname,
+        catchphrase: formData.catchphrase,
+        taboos: formData.taboos,
+        character_book: embeddedEntries.length > 0 ? { name: `${formData.name || '角色'}专属世界书`, entries: embeddedEntries } : undefined,
+      },
+    };
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(exportPayload, null, 2));
+    const a = document.createElement('a');
+    a.href = dataStr;
+    a.download = `character_card_${formData.name || 'unnamed'}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  // 从 PNG 图片提取 SillyTavern tEXt "chara" 角色卡数据
+  const extractPngCharaJson = async (file: File): Promise<string | null> => {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length < 8 || bytes[0] !== 137 || bytes[1] !== 80 || bytes[2] !== 78 || bytes[3] !== 71) {
+      return null;
+    }
+    let offset = 8;
+    const decoder = new TextDecoder('utf-8');
+    while (offset + 8 < bytes.length) {
+      const length =
+        ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7]
+      );
+      const dataStart = offset + 8;
+      const dataEnd = dataStart + length;
+      if (dataEnd > bytes.length) break;
+
+      if (type === 'tEXt') {
+        const chunkData = bytes.slice(dataStart, dataEnd);
+        const nullIdx = chunkData.indexOf(0);
+        if (nullIdx > 0) {
+          const keyword = decoder.decode(chunkData.slice(0, nullIdx));
+          if (keyword === 'chara' || keyword === 'ccv3') {
+            const b64 = decoder.decode(chunkData.slice(nullIdx + 1));
+            const binStr = atob(b64);
+            const utf8Bytes = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) {
+              utf8Bytes[i] = binStr.charCodeAt(i);
+            }
+            return decoder.decode(utf8Bytes);
+          }
+        }
+      }
+      offset = dataEnd + 4; // skip CRC
+    }
+    return null;
+  };
+
+  // 智能解析导入（支持 SillyTavern V2 JSON / PNG 角色卡 / 纯文本描述）
+  const parseAndApplyImport = (rawContent: string, pngPreviewBase64?: string) => {
+    try {
+      setImportError('');
+      if (rawContent.trim().startsWith('{')) {
+        const json = JSON.parse(rawContent);
+        const data = json.data || json;
+        const targetCharId = formData.id || 'char_' + Date.now();
+
+        const rawBookEntries = data.character_book?.entries;
+        const parsedBookEntries: WorldBookEntry[] = [];
+        if (rawBookEntries) {
+          const list = Array.isArray(rawBookEntries) ? rawBookEntries : Object.values(rawBookEntries);
+          list.forEach((item: any, idx: number) => {
+            if (!item || !item.content) return;
+            const rawPos = item.position ?? item.extensions?.position;
+            let pos: WorldBookPosition = 'after_char';
+            if (rawPos === 0 || rawPos === 'before_char') pos = 'before_char';
+            else if (rawPos === 2 || rawPos === 'before_example') pos = 'before_example';
+            else if (rawPos === 3 || rawPos === 'after_example') pos = 'after_example';
+            else if (rawPos === 4 || rawPos === 'at_depth') pos = 'at_depth';
+
+            parsedBookEntries.push({
+              id: `wb_char_${targetCharId}_${idx}_${Date.now()}`,
+              title: String(item.comment || item.title || item.name || `内嵌设定 ${idx + 1}`),
+              keywords: Array.isArray(item.keys)
+                ? item.keys.map((k: unknown) => String(k).trim()).filter(Boolean)
+                : Array.isArray(item.key)
+                ? item.key.map((k: unknown) => String(k).trim()).filter(Boolean)
+                : [],
+              secondaryKeys: Array.isArray(item.secondary_keys)
+                ? item.secondary_keys.map((k: unknown) => String(k).trim()).filter(Boolean)
+                : [],
+              content: String(item.content),
+              isConstant: Boolean(item.constant),
+              enabled: item.enabled !== false && !item.disable,
+              modeScope: 'all',
+              position: pos,
+              depth: Number(item.extensions?.depth ?? item.depth ?? 4),
+              order: Number(item.insertion_order ?? item.order ?? 100),
+              probability: Number(item.extensions?.probability ?? item.probability ?? 100),
+              characterId: targetCharId,
+              updatedAt: Date.now(),
+            });
+          });
+        }
+
+        const imported: CharacterCard = {
+          ...formData,
+          id: targetCharId,
+          name: data.name || json.name || formData.name,
+          avatarText: (data.name || json.name || 'TA').slice(0, 2),
+          avatarUrl: pngPreviewBase64 || data.avatar || json.avatar || formData.avatarUrl || '',
+          avatarColor: formData.avatarColor || '#5B8DEF',
+          userNickname: data.user_nickname || json.userNickname || formData.userNickname || '你',
+          description: data.description || json.description || '',
+          personality: data.personality || json.personality || data.description || '',
+          scenario: data.scenario || json.scenario || '',
+          catchphrase: data.catchphrase || json.catchphrase || '',
+          taboos: data.taboos || json.taboos || '',
+          greeting: data.first_mes || json.greeting || data.greeting || formData.greeting,
+          additionalNotes: json.additionalNotes || '',
+          mesExample: data.mes_example || json.mesExample || '',
+          systemPromptOverride: data.system_prompt || json.systemPromptOverride || '',
+          postHistoryInstructions: data.post_history_instructions || json.postHistoryInstructions || '',
+          alternateGreetings: Array.isArray(data.alternate_greetings) ? data.alternate_greetings.map((s: unknown) => String(s)) : undefined,
+          creatorNotes: data.creator_notes || json.creatorNotes || '',
+          tags: Array.isArray(data.tags) ? data.tags.map((t: unknown) => String(t)) : undefined,
+          embeddedWorldBook: parsedBookEntries.length > 0 ? parsedBookEntries : formData.embeddedWorldBook,
+          statusText: formData.statusText || '在线',
+          roleplayStyle: formData.roleplayStyle || 'action_brackets',
+        };
+
+        setFormData(imported);
+        if (parsedBookEntries.length > 0 && onImportWorldBookEntries) {
+          onImportWorldBookEntries(parsedBookEntries, imported.id);
+          setWbSyncTip(`已自动提取并导入 ${parsedBookEntries.length} 条角色专属世界书`);
+        }
+        setImportModalOpen(false);
+        setImportText('');
+        return;
+      }
+
+      const lines = rawContent.split('\n');
+      const parsed: Partial<CharacterCard> = {};
+
+      lines.forEach(line => {
+        const colonIdx = line.indexOf('：') !== -1 ? line.indexOf('：') : line.indexOf(':');
+        if (colonIdx > 0) {
+          const key = line.slice(0, colonIdx).trim();
+          const val = line.slice(colonIdx + 1).trim();
+          if (/(名字|姓名|角色|称呼)/.test(key) && !parsed.name) parsed.name = val;
+          if (/(称呼我|叫我|我的称呼|用户)/.test(key)) parsed.userNickname = val;
+          if (/(性格|特点|说话方式|风格)/.test(key)) parsed.personality = (parsed.personality ? parsed.personality + '\n' : '') + val;
+          if (/(口头禅|常说|习惯用语)/.test(key)) parsed.catchphrase = val;
+          if (/(雷区|禁忌|不说|绝不说)/.test(key)) parsed.taboos = val;
+          if (/(开场白|第一句|打招呼)/.test(key)) parsed.greeting = val;
+          if (/(背景|经历|关系|备注)/.test(key)) parsed.additionalNotes = (parsed.additionalNotes ? parsed.additionalNotes + '\n' : '') + val;
+        }
+      });
+
+      if (!parsed.name && !parsed.personality) {
+        parsed.personality = rawContent.trim();
+      }
+
+      setFormData(prev => ({ ...prev, ...parsed }));
+      setImportModalOpen(false);
+      setImportText('');
+    } catch {
+      setImportError('解析失败，请确保格式正确 (SillyTavern JSON 或键值对文本)');
+    }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.name.toLowerCase().endsWith('.png') || file.type === 'image/png') {
+      try {
+        const extracted = await extractPngCharaJson(file);
+        if (!extracted) {
+          setImportError('该 PNG 图片中未检测到 SillyTavern 角色卡元数据 (chara)');
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = ev => {
+          parseAndApplyImport(extracted, ev.target?.result as string);
+        };
+        reader.readAsDataURL(file);
+      } catch {
+        setImportError('读取 PNG 角色卡失败');
+      }
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const content = ev.target?.result as string;
+      parseAndApplyImport(content);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleAvatarImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const base64 = await compressImageFile(file, 512, 0.84);
+      setFormData(prev => ({ ...prev, avatarUrl: base64 }));
+    } catch {
+      // ignore invalid image
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-transparent text-slate-800">
+      {/* 顶栏（带显式微信风格返回按钮） */}
+      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            onClick={onClose}
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-sky-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer shrink-0"
+            title="返回"
+          >
+            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <span className="text-xs font-semibold">返回</span>
+          </button>
+          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
+          <h2 className="font-bold text-sm text-slate-800 truncate">角色人设卡</h2>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => setImportModalOpen(true)}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>导入</span>
+          </button>
+          <button
+            onClick={handleExportJson}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导出</span>
+          </button>
+          {isExisting && onDelete && (
+            <button
+              onClick={() => setConfirmDeleteOpen(true)}
+              className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 transition-colors cursor-pointer"
+              title="从角色库删除该人物"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* 分组导航栏 */}
+      <div className="px-3 py-2 bg-white/40 backdrop-blur-md border-b border-white/40 flex items-center gap-1.5">
+        {[
+          { id: 'basic' as const, label: '基础与人设', icon: User },
+          { id: 'voice' as const, label: '语音与铃声', icon: Volume2 },
+        ].map(tab => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                active
+                  ? 'bg-sky-600 text-white shadow-sm'
+                  : 'bg-white/65 text-slate-600 hover:bg-white'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 表单内容 */}
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {activeTab === 'basic' && (
+          <>
+            <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm flex items-center gap-4">
+              <div className="relative group">
+                <div
+                  className="w-16 h-16 rounded-full flex items-center justify-center font-bold text-lg text-white shadow-md overflow-hidden"
+                  style={{ backgroundColor: formData.avatarColor }}
+                >
+                  {formData.avatarUrl ? (
+                    <img src={formData.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
+                  ) : (
+                    formData.avatarText || formData.name?.[0] || 'TA'
+                  )}
+                </div>
+                <label className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center text-white text-[10px] font-medium opacity-0 group-hover:opacity-100 cursor-pointer transition-opacity">
+                  更换图片
+                  <input type="file" accept="image/*" onChange={handleAvatarImageUpload} className="hidden" />
+                </label>
+              </div>
+
+              <div className="flex-1 space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500 block mb-0.5">文字头像简称</label>
+                    <input
+                      type="text"
+                      maxLength={4}
+                      value={formData.avatarText}
+                      onChange={e => handleChange('avatarText', e.target.value)}
+                      placeholder="如: 淮 / TA"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-500 block mb-0.5">头像底色</label>
+                    <input
+                      type="color"
+                      value={formData.avatarColor}
+                      onChange={e => handleChange('avatarColor', e.target.value)}
+                      className="w-full h-8 rounded-lg cursor-pointer border border-slate-200 p-0.5"
+                    />
+                  </div>
+                </div>
+                {formData.avatarUrl && (
+                  <button
+                    onClick={() => setFormData(prev => ({ ...prev, avatarUrl: '' }))}
+                    className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                  >
+                    移除自定义图片头像，使用文字头像
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    角色姓名 <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.name}
+                    onChange={e => handleChange('name', e.target.value)}
+                    placeholder="输入角色姓名"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    他怎么称呼我（专属爱称）
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.userNickname}
+                    onChange={e => handleChange('userNickname', e.target.value)}
+                    placeholder="对你的称呼"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1.5">角色性别</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'male', label: '男' },
+                    { id: 'female', label: '女' },
+                    { id: 'other', label: '其他 / 自定义' },
+                  ].map(g => (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() =>
+                        setFormData(prev => ({ ...prev, gender: g.id as CharacterCard['gender'] }))
+                      }
+                      className={`py-2 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
+                        (formData.gender || 'male') === g.id
+                          ? 'border-sky-500 bg-sky-50/75 text-sky-900 shadow-2xs'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      {g.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  <span>外貌、发型与穿搭描述</span>
+                </label>
+                <textarea
+                  value={formData.appearance || ''}
+                  onChange={e => handleChange('appearance', e.target.value)}
+                  placeholder="例如：黑色碎发微乱，眼眸深邃冷淡，常穿宽松深灰羊绒毛衣或白衬衫..."
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  <span>完整人设描写</span>
+                </label>
+                <textarea
+                  value={formData.description || ''}
+                  onChange={e => handleChange('description', e.target.value)}
+                  placeholder="可填写完整的人物身世、习惯、心理特征等..."
+                  rows={4}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  性格与说话风格 (Personality) <span className="text-rose-500">*</span>
+                </label>
+                <textarea
+                  value={formData.personality}
+                  onChange={e => handleChange('personality', e.target.value)}
+                  placeholder="详细描述他的性格：外冷内热、傲娇口嫌体正直、嘴硬心软..."
+                  rows={3}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  相处背景与世界观场景 (Scenario)
+                </label>
+                <textarea
+                  value={formData.scenario || ''}
+                  onChange={e => handleChange('scenario', e.target.value)}
+                  placeholder="例如：两人目前合租在市中心公寓；或处于同一个高校社团中..."
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    口头禅 / 标志句
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.catchphrase}
+                    onChange={e => handleChange('catchphrase', e.target.value)}
+                    placeholder="例如：麻烦死了、随你开心..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    当前微信状态小字
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.statusText}
+                    onChange={e => handleChange('statusText', e.target.value)}
+                    placeholder="如: 在线 / 想你中 / 听歌中"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  <span>绝不说的话（雷区与禁忌）</span>
+                </label>
+                <textarea
+                  value={formData.taboos}
+                  onChange={e => handleChange('taboos', e.target.value)}
+                  placeholder="例如：绝不承认自己吃醋；绝不说机械AI套话..."
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  动作描写风格
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'action_brackets', label: '括号微动作', desc: '（揉了揉你的头发）' },
+                    { id: 'natural', label: '纯微信纯聊', desc: '纯真人口吻不带描写' },
+                    { id: 'novel', label: '小说质感', desc: '细腻氛围叙事' },
+                  ].map(opt => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setFormData(prev => ({ ...prev, roleplayStyle: opt.id as CharacterCard['roleplayStyle'] }))}
+                      className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                        formData.roleplayStyle === opt.id
+                          ? 'border-sky-500 bg-sky-50/50 text-sky-950 font-medium'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="text-xs">{opt.label}</div>
+                      <div className="text-[10px] text-slate-400 mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  首条开场白
+                </label>
+                <textarea
+                  value={formData.greeting}
+                  onChange={e => handleChange('greeting', e.target.value)}
+                  placeholder="例如：在干嘛呢？"
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  关系与背景备注
+                </label>
+                <textarea
+                  value={formData.additionalNotes}
+                  onChange={e => handleChange('additionalNotes', e.target.value)}
+                  placeholder="补充设定、人物关系备忘..."
+                  rows={2}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">
+                  角色标签 (逗号分隔)
+                </label>
+                <input
+                  type="text"
+                  value={(formData.tags || []).join(', ')}
+                  onChange={e =>
+                    setFormData(prev => ({
+                      ...prev,
+                      tags: e.target.value
+                        .split(/[，,]/)
+                        .map(s => s.trim())
+                        .filter(Boolean),
+                    }))
+                  }
+                  placeholder="例如：高冷, 校园, 青梅竹马"
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
+                />
+              </div>
+              {wbSyncTip && <div className="text-[11px] text-emerald-700 font-medium">{wbSyncTip}</div>}
+            </div>
+          </>
+        )}
+
+        {activeTab === 'voice' && (
+          <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700 pb-1 border-b border-slate-100">
+              <Volume2 className="w-4 h-4 text-sky-600" />
+              <span>TA 的专属语音、音色与语种</span>
+            </div>
+
+            <div className="space-y-3 pt-1">
+              {/* 语言选择 */}
+              <div>
+                <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                  角色母语 / 交流语种（回复与语音自动对齐）
+                </label>
+                <select
+                  value={formData.voiceLanguage || 'zh-CN'}
+                  onChange={e =>
+                    setFormData(prev => ({
+                      ...prev,
+                      voiceLanguage: e.target.value as CharacterCard['voiceLanguage'],
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+                >
+                  {VOICE_LANG_OPTIONS.map(opt => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* 语言生成提示词与语气规则 */}
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[11px] font-medium text-slate-600">
+                    语言生成提示词 / 语气与用词规则
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const activeLangOpt =
+                        VOICE_LANG_OPTIONS.find(o => o.id === (formData.voiceLanguage || 'zh-CN')) ||
+                        VOICE_LANG_OPTIONS[1];
+                      handleChange('languagePrompt', activeLangOpt.promptPreset);
+                    }}
+                    className="text-[10px] text-sky-600 hover:underline cursor-pointer"
+                  >
+                    填入该语种默认规则
+                  </button>
+                </div>
+                <textarea
+                  rows={3}
+                  value={formData.languagePrompt || ''}
+                  onChange={e => handleChange('languagePrompt', e.target.value)}
+                  placeholder={
+                    (
+                      VOICE_LANG_OPTIONS.find(o => o.id === (formData.voiceLanguage || 'zh-CN')) ||
+                      VOICE_LANG_OPTIONS[1]
+                    ).promptPreset
+                  }
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 resize-y leading-relaxed"
+                />
+              </div>
+
+              {/* 语音引擎选择 */}
+              <div>
+                <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                  该角色使用的语音引擎
+                </label>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[
+                    { id: '', label: '跟随全局' },
+                    { id: 'edge', label: 'Edge 语音' },
+                    { id: 'minimax', label: 'MiniMax 语音' },
+                    { id: 'custom', label: '自定义API' },
+                    { id: 'browser', label: '浏览器' },
+                  ].map(eng => (
+                    <button
+                      key={eng.id || 'global'}
+                      type="button"
+                      onClick={() =>
+                        setFormData(prev => ({
+                          ...prev,
+                          ttsProvider: (eng.id || undefined) as TtsProviderType | undefined,
+                        }))
+                      }
+                      className={`py-2 px-1 rounded-xl border text-[11px] font-medium transition-all cursor-pointer truncate ${
+                        (formData.ttsProvider || '') === eng.id
+                          ? 'border-sky-500 bg-sky-50 text-sky-900'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                      }`}
+                    >
+                      {eng.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* 音色列表选择 */}
+              {effectiveProvider !== 'custom' && effectiveProvider !== 'browser' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-medium text-slate-600">
+                      {effectiveProvider === 'minimax'
+                        ? `MiniMax 语音音色列表 (${minimaxVoices.length})`
+                        : `Edge 语音音色 (${filteredEdgeVoices.length} 个匹配当前语种)`}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleLoadVoicesForChar(effectiveProvider)}
+                      disabled={loadingVoices}
+                      className="text-[11px] text-sky-600 hover:underline flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingVoices ? 'animate-spin' : ''}`} />
+                      <span>刷新音色</span>
+                    </button>
+                  </div>
+
+                  {effectiveProvider === 'minimax' ? (
+                    <select
+                      value={formData.voiceId || ''}
+                      onChange={e => handleChange('voiceId', e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+                    >
+                      <option value="">跟随全局 MiniMax 语音默认音色</option>
+                      {minimaxVoices.map(v => (
+                        <option key={v.voice_id} value={v.voice_id}>
+                          {v.voice_name} ({v.category}) - {v.voice_id}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <select
+                      value={formData.voiceId || ''}
+                      onChange={e => handleChange('voiceId', e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+                    >
+                      <option value="">跟随全局 / 按语种自动匹配</option>
+                      {filteredEdgeVoices.map(v => (
+                        <option key={v.ShortName} value={v.ShortName}>
+                          [{v.Locale} · {v.Gender === 'Female' ? '女' : '男'}] {v.ShortName}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {/* 自定义音色 ID + 语速/音调微调 */}
+              <div className="grid grid-cols-1 gap-2.5">
+                <div>
+                  <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                    自定义音色 ID
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.customVoiceId || ''}
+                    onChange={e => handleChange('customVoiceId', e.target.value)}
+                    placeholder="例如：zh-HK-WanLungNeural / ja-JP-NanamiNeural / 个人复刻音色ID"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 font-mono"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600 block mb-1">语速调节</label>
+                    <select
+                      value={formData.voiceRate || '+0%'}
+                      onChange={e => handleChange('voiceRate', e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none"
+                    >
+                      <option value="-20%">慢速 (-20%)</option>
+                      <option value="-10%">稍慢 (-10%)</option>
+                      <option value="+0%">正常 (+0%)</option>
+                      <option value="+10%">稍快 (+10%)</option>
+                      <option value="+20%">轻快 (+20%)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600 block mb-1">音调高低</label>
+                    <select
+                      value={formData.voicePitch || '+0Hz'}
+                      onChange={e => handleChange('voicePitch', e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none"
+                    >
+                      <option value="-15Hz">低沉 (-15Hz)</option>
+                      <option value="-6Hz">偏低 (-6Hz)</option>
+                      <option value="+0Hz">自然 (+0Hz)</option>
+                      <option value="+6Hz">偏亮 (+6Hz)</option>
+                      <option value="+15Hz">清亮 (+15Hz)</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* 试听角色专属语音 */}
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <button
+                  type="button"
+                  onClick={handleTestCharacterVoice}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 transition-all cursor-pointer ${
+                    isTestingVoice
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-sky-600 hover:bg-sky-700 text-white shadow-2xs'
+                  }`}
+                >
+                  {isTestingVoice ? <Square className="w-3.5 h-3.5 fill-current" /> : <Play className="w-3.5 h-3.5 fill-current" />}
+                  <span>{isTestingVoice ? '停止试听' : '试听该角色音色'}</span>
+                </button>
+                {voiceTestMsg && (
+                  <span className="text-[10px] text-amber-700 truncate flex-1">{voiceTestMsg}</span>
+                )}
+              </div>
+
+              {/* 分角色专属通话等待铃声 */}
+              <div className="pt-3 mt-1 border-t border-slate-100 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-semibold text-slate-700 flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-sky-600" />
+                    <span>TA 的专属通话铃声</span>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'piano', label: '温柔钢琴' },
+                    { id: 'musicbox', label: '八音盒' },
+                    { id: 'chime', label: '梦幻风铃' },
+                    { id: 'classic', label: '经典嘟嘟' },
+                    { id: 'track', label: '歌单音乐' },
+                    { id: 'custom_url', label: '任意歌曲/音频' },
+                  ].map(opt => {
+                    const rawRing = formData.callRingtoneMode;
+                    const currentRing = !rawRing || rawRing === 'inherit' ? 'piano' : rawRing;
+                    const selected = currentRing === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          const nextMode = opt.id as NonNullable<CharacterCard['callRingtoneMode']>;
+                          setFormData(prev => ({
+                            ...prev,
+                            callRingtoneMode: nextMode,
+                          }));
+                          if (isPreviewingRingtone) {
+                            if (nextMode === 'track') {
+                              const tr = musicPlaylist.find(t => t.id === formData.callRingtoneTrackId) || musicPlaylist[0];
+                              sounds.startRingtone('track', resolveTrackStreamUrl(tr, kugouAuth));
+                            } else if (nextMode === 'custom_url') {
+                              sounds.startRingtone('custom_url', formData.callRingtoneUrl);
+                            } else if (nextMode !== 'inherit') {
+                              sounds.startRingtone(nextMode);
+                            }
+                          }
+                        }}
+                        className={`py-2 px-1.5 rounded-xl border text-[11px] font-medium transition-all cursor-pointer truncate ${
+                          selected
+                            ? 'border-sky-500 bg-sky-50 text-sky-900'
+                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {formData.callRingtoneMode === 'track' && (
+                  <select
+                    value={formData.callRingtoneTrackId || musicPlaylist[0]?.id || ''}
+                    onChange={e => {
+                      const tid = e.target.value;
+                      setFormData(prev => ({ ...prev, callRingtoneTrackId: tid }));
+                      if (isPreviewingRingtone) {
+                        const tr = musicPlaylist.find(t => t.id === tid);
+                        sounds.startRingtone('track', resolveTrackStreamUrl(tr, kugouAuth));
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+                  >
+                    {musicPlaylist.length === 0 ? (
+                      <option value="">歌单暂无歌曲，也可切到右侧「任意歌曲/音频」直接搜歌或上传</option>
+                    ) : (
+                      musicPlaylist.map(t => (
+                        <option key={t.id} value={t.id}>
+                          {t.title} - {t.artist}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                )}
+
+                {formData.callRingtoneMode === 'custom_url' && (
+                  <div className="p-2.5 rounded-xl bg-slate-50/90 border border-slate-200/80 space-y-2.5">
+                    {formData.callRingtoneName && (
+                      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-sky-50 border border-sky-200/80 text-[11px] text-sky-900">
+                        <span className="flex items-center gap-1.5 truncate font-medium">
+                          <Music className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                          <span className="truncate">当前铃声：{formData.callRingtoneName}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFormData(prev => ({ ...prev, callRingtoneUrl: '', callRingtoneName: '' }))}
+                          className="text-sky-600 hover:text-rose-500 text-[10px] shrink-0 cursor-pointer"
+                        >
+                          清除
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="flex gap-1.5">
+                      <div className="relative flex-1">
+                        <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={ringSearchQuery}
+                          onChange={e => setRingSearchQuery(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void (async () => {
+                                if (!ringSearchQuery.trim()) return;
+                                setRingSearching(true);
+                                setRingTip(null);
+                                try {
+                                  const res = await fetch(`/api/music/search?q=${encodeURIComponent(ringSearchQuery.trim())}&platform=all`);
+                                  const data = await res.json();
+                                  const list = Array.isArray(data.tracks) ? data.tracks : [];
+                                  setRingSearchResults(list.slice(0, 8));
+                                  if (list.length === 0) setRingTip('未找到该歌曲，可换个关键词或粘贴音频外链');
+                                } catch {
+                                  setRingTip('搜歌请求失败，请检查网络连接');
+                                } finally {
+                                  setRingSearching(false);
+                                }
+                              })();
+                            }
+                          }}
+                          placeholder="搜索全网任意歌曲设铃声..."
+                          className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+                        />
+                      </div>
+                      <button
+                        type="button"
+                        disabled={ringSearching || !ringSearchQuery.trim()}
+                        onClick={async () => {
+                          if (!ringSearchQuery.trim()) return;
+                          setRingSearching(true);
+                          setRingTip(null);
+                          try {
+                            const res = await fetch(`/api/music/search?q=${encodeURIComponent(ringSearchQuery.trim())}&platform=all`);
+                            const data = await res.json();
+                            const list = Array.isArray(data.tracks) ? data.tracks : [];
+                            setRingSearchResults(list.slice(0, 8));
+                            if (list.length === 0) setRingTip('未找到该歌曲，可换个关键词或粘贴音频外链');
+                          } catch {
+                            setRingTip('搜歌请求失败，请检查网络连接');
+                          } finally {
+                            setRingSearching(false);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-sky-600 text-white text-xs font-medium disabled:opacity-50 cursor-pointer flex items-center gap-1 shrink-0"
+                      >
+                        {ringSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <span>搜歌</span>}
+                      </button>
+                    </div>
+
+                    {ringSearchResults.length > 0 && (
+                      <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                        {ringSearchResults.map(tr => {
+                          const url = resolveTrackStreamUrl(tr, kugouAuth);
+                          const picked = formData.callRingtoneUrl === url;
+                          return (
+                            <button
+                              key={tr.id}
+                              type="button"
+                              onClick={() => {
+                                sounds.unlockAudio();
+                                const name = `${tr.title} - ${tr.artist}`;
+                                setFormData(prev => ({
+                                  ...prev,
+                                  callRingtoneMode: 'custom_url',
+                                  callRingtoneUrl: url,
+                                  callRingtoneName: name,
+                                }));
+                                setRingTip(`已选铃声：${name}`);
+                                if (isPreviewingRingtone) {
+                                  sounds.startRingtone('custom_url', url, tip => setRingTip(tip));
+                                }
+                              }}
+                              className={`w-full text-left px-2.5 py-1.5 rounded-lg border text-[11px] flex items-center justify-between gap-2 cursor-pointer ${
+                                picked
+                                  ? 'bg-sky-100/80 border-sky-400 text-sky-900'
+                                  : 'bg-white border-slate-200/80 text-slate-700 hover:bg-slate-50'
+                              }`}
+                            >
+                              <span className="truncate font-medium">{tr.title} · {tr.artist}</span>
+                              <span className="text-[10px] text-sky-600 shrink-0">{picked ? '已选' : '设为铃声'}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex gap-1.5 items-center">
+                      <input
+                        type="text"
+                        value={
+                          formData.callRingtoneUrl?.startsWith('data:') || formData.callRingtoneUrl?.startsWith('idb://')
+                            ? ''
+                            : formData.callRingtoneUrl || ''
+                        }
+                        onChange={e => {
+                          const val = e.target.value.trim();
+                          setFormData(prev => ({
+                            ...prev,
+                            callRingtoneUrl: val,
+                            callRingtoneName: val ? '自定义外链音频' : '',
+                          }));
+                        }}
+                        placeholder={
+                          formData.callRingtoneUrl?.startsWith('idb://')
+                            ? `已导入本地音频：${formData.callRingtoneName || '本地铃声'}`
+                            : '或直接粘贴音频直链 (.mp3 / .m4a)'
+                        }
+                        className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] font-mono text-slate-700 outline-none focus:border-sky-500"
+                      />
+                      <input
+                        ref={ringAudioInputRef}
+                        type="file"
+                        accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.flac"
+                        className="hidden"
+                        onChange={async e => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (!file) return;
+                          if (file.size > 15 * 1024 * 1024) {
+                            setRingTip('本地铃声文件请控制在 15MB 以内');
+                            return;
+                          }
+                          sounds.unlockAudio();
+                          try {
+                            const ringId = `ring_${formData.id || character.id || 'char'}`;
+                            const idbUri = await saveRingtoneBlob(ringId, file);
+                            setFormData(prev => ({
+                              ...prev,
+                              callRingtoneMode: 'custom_url',
+                              callRingtoneUrl: idbUri,
+                              callRingtoneName: file.name,
+                            }));
+                            setRingTip(`已存入本地铃声库：${file.name}`);
+                            if (isPreviewingRingtone) {
+                              sounds.startRingtone('custom_url', idbUri, tip => setRingTip(tip));
+                            }
+                          } catch (err) {
+                            setRingTip(`本地音频导入失败：${err instanceof Error ? err.message : '存储异常'}`);
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => ringAudioInputRef.current?.click()}
+                        className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-medium text-slate-700 flex items-center gap-1 shrink-0 cursor-pointer"
+                      >
+                        <Upload className="w-3 h-3 text-sky-600" />
+                        <span>本地音频</span>
+                      </button>
+                    </div>
+
+                    {ringTip && <div className="text-[10px] text-sky-700">{ringTip}</div>}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    sounds.unlockAudio();
+                    if (isPreviewingRingtone) {
+                      sounds.stopRingtone();
+                      setIsPreviewingRingtone(false);
+                      return;
+                    }
+                    setRingTip(null);
+                    const rawMode = formData.callRingtoneMode;
+                    const effectiveMode = !rawMode || rawMode === 'inherit' ? 'piano' : rawMode;
+                    if (effectiveMode === 'track') {
+                      const tr = musicPlaylist.find(t => t.id === formData.callRingtoneTrackId) || musicPlaylist[0];
+                      sounds.startRingtone('track', resolveTrackStreamUrl(tr, kugouAuth), tip => setRingTip(tip));
+                    } else if (effectiveMode === 'custom_url') {
+                      if (!formData.callRingtoneUrl) {
+                        setRingTip('请先搜索一首歌曲、粘贴音频外链或导入本地音频文件');
+                      }
+                      sounds.startRingtone('custom_url', formData.callRingtoneUrl, tip => setRingTip(tip));
+                    } else {
+                      sounds.startRingtone(effectiveMode, undefined, tip => setRingTip(tip));
+                    }
+                    setIsPreviewingRingtone(true);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-all ${
+                    isPreviewingRingtone
+                      ? 'bg-rose-500 border-rose-500 text-white'
+                      : 'bg-white border-slate-200 text-slate-700 hover:border-sky-400'
+                  }`}
+                >
+                  {isPreviewingRingtone ? <Square className="w-3 h-3 fill-current" /> : <Play className="w-3 h-3 fill-current text-sky-600" />}
+                  <span>{isPreviewingRingtone ? '停止试听铃声' : '试听该角色等待铃声'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 底部保存按钮 */}
+      <div className="p-4 bg-white/55 backdrop-blur-xl border-t border-white/50 flex items-center justify-between">
+        <div className="text-xs text-slate-500">
+          {savedTip && (
+            <span className="text-emerald-600 font-medium flex items-center gap-1">
+              <CheckCircle2 className="w-4 h-4" /> 人设已保存
+            </span>
+          )}
+        </div>
+        <button
+          onClick={handleSave}
+          className="flex items-center gap-1.5 px-6 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white font-medium text-xs shadow-md active:scale-95 transition-all cursor-pointer"
+        >
+          <Save className="w-4 h-4" />
+          <span>保存人设</span>
+        </button>
+      </div>
+
+      {/* 导入弹窗 */}
+      {importModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
+                <Upload className="w-4 h-4 text-sky-600" />
+                导入已有角色卡 (SillyTavern JSON / 文本)
+              </h3>
+              <button
+                onClick={() => setImportModalOpen(false)}
+                className="p-1 rounded-full text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-500">
+              支持 SillyTavern PNG / JSON / 人设文本导入
+            </p>
+
+            <div>
+              <input
+                type="file"
+                ref={fileInputRef}
+                accept=".json,.txt,.png,image/png"
+                onChange={handleFileUpload}
+                className="hidden"
+              />
+              <button
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2.5 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 text-xs text-slate-600 hover:text-sky-600 flex items-center justify-center gap-1.5 bg-slate-50 transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>选择 PNG / JSON / TXT 角色卡上传</span>
+              </button>
+            </div>
+
+            <div>
+              <div className="text-[11px] text-slate-400 mb-1">或直接粘贴内容：</div>
+              <textarea
+                value={importText}
+                onChange={e => setImportText(e.target.value)}
+                placeholder="粘贴 SillyTavern JSON 或人设文本"
+                rows={6}
+                className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 font-mono resize-none"
+              />
+            </div>
+
+            {importError && (
+              <div className="flex items-center gap-1.5 text-xs text-rose-500 bg-rose-50 p-2 rounded-lg">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{importError}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                onClick={() => setImportModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => parseAndApplyImport(importText)}
+                disabled={!importText.trim()}
+                className="px-4 py-2 rounded-xl bg-sky-600 text-white text-xs font-medium hover:bg-sky-700 disabled:opacity-50 cursor-pointer"
+              >
+                立即解析并填入
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 删除角色二次确认 */}
+      {confirmDeleteOpen && onDelete && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-white rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center gap-2 text-rose-600 font-bold text-sm">
+              <AlertTriangle className="w-5 h-5 shrink-0" />
+              <span>确定删除人物「{formData.name || '未命名'}」？</span>
+            </div>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              该操作会从角色库删除此角色卡，并清空与TA的聊天记录和专属记忆。
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                onClick={() => setConfirmDeleteOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs text-slate-600 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  setConfirmDeleteOpen(false);
+                  onDelete(formData.id);
+                  onClose();
+                }}
+                className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

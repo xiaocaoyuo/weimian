@@ -1,0 +1,519 @@
+export interface UserProfile {
+  name: string;
+  avatarText: string;
+  avatarUrl?: string;
+  avatarColor: string;
+  wechatId: string;
+  statusText: string;
+  personaNote?: string;
+}
+
+export interface CharacterCard {
+  id: string;
+  name: string;
+  avatarText: string;
+  avatarUrl?: string;
+  avatarColor: string;
+  userNickname: string; // 该角色对“我”的专属称呼
+  // SillyTavern V2/V3 标准字段
+  description?: string; // 完整人设描写 (Description)
+  personality: string; // 性格摘要 (Personality)
+  scenario?: string; // 相处背景与场景 (Scenario)
+  catchphrase: string; // 口头禅/说话习惯（兼容旧字段）
+  taboos: string; // 禁忌/雷区（兼容旧字段）
+  greeting: string; // 首条开场白 (first_mes)
+  additionalNotes: string; // 补充备注（兼容旧字段）
+  mesExample?: string; // SillyTavern 对话示例 (<START> {{char}}/{{user}})
+  systemPromptOverride?: string; // 角色专属系统指令 (system_prompt)
+  postHistoryInstructions?: string; // 后置历史强指令 (post_history_instructions / UJB)
+  alternateGreetings?: string[]; // 备选开场白列表 (alternate_greetings)
+  creatorNotes?: string; // 作者/卡主备注 (creator_notes)
+  tags?: string[]; // 角色标签 (tags)
+  embeddedWorldBook?: WorldBookEntry[]; // 内嵌世界书 (character_book)
+  // 微信仿真专属字段
+  statusText: string;
+  roleplayStyle: 'natural' | 'action_brackets' | 'novel';
+  chatDisplayMode?: 'wechat' | 'novel'; // 微信对话模式 vs 小说阅读模式
+  showThoughtChain?: boolean; // 仅控制当前角色的思考链显隐
+  gender?: 'male' | 'female' | 'other';
+  appearance?: string; // 角色外貌描述（发型、穿搭、气质，用于视频通话生图）
+  voiceLanguage?:
+    | 'auto'
+    | 'zh-CN'
+    | 'zh-HK'
+    | 'zh-TW'
+    | 'en-US'
+    | 'de-DE'
+    | 'ja-JP'
+    | 'ko-KR'
+    | 'fr-FR'
+    | 'es-ES'
+    | 'ru-RU';
+  languagePrompt?: string; // 专属语言生成提示词与语气规则
+  ttsProvider?: TtsProviderType;
+  voiceId?: string;
+  customVoiceId?: string;
+  voiceRate?: string;
+  voicePitch?: string;
+  callRingtoneMode?: 'inherit' | 'classic' | 'piano' | 'musicbox' | 'chime' | 'track' | 'custom_url';
+  callRingtoneTrackId?: string;
+  callRingtoneUrl?: string;
+  callRingtoneName?: string;
+  isPinned?: boolean;
+  lastMessage?: string;
+  lastMessageTime?: number;
+}
+
+export interface GroupChat {
+  id: string;
+  name: string;
+  memberIds: string[];
+  avatarColor?: string;
+  notice?: string;
+  isPinned?: boolean;
+  lastMessage?: string;
+  lastMessageTime?: number;
+  createdAt: number;
+}
+
+export type PromptMode = 'wechat' | 'novel';
+export type WorldBookPosition =
+  | 'before_char'
+  | 'after_char'
+  | 'before_example'
+  | 'after_example'
+  | 'at_depth';
+export type WorldBookSelectiveLogic = 'AND_ANY' | 'NOT_ALL' | 'NOT_ANY' | 'AND_ALL';
+
+export interface WorldBookEntry {
+  id: string;
+  title: string;
+  keywords: string[];
+  secondaryKeys?: string[];
+  selectiveLogic?: WorldBookSelectiveLogic;
+  content: string;
+  isConstant: boolean; // 常驻 (蓝灯)
+  enabled?: boolean; // 是否启用，默认 true
+  modeScope?: 'all' | 'wechat' | 'novel'; // 适用模式：全模式 / 仅微信 / 仅小说
+  position?: WorldBookPosition; // 注入位置：角色前、角色后、对话示例前/后、@D深度
+  depth?: number; // @D 深度数值
+  injectionRole?: 'system' | 'user' | 'assistant'; // @D 注入角色身份
+  order?: number; // 优先级顺序
+  probability?: number; // 触发概率 0~100，默认 100
+  scanDepth?: number; // 条目单独扫描深度（留空则沿用预设）
+  sticky?: number; // 触发后持续生效轮数
+  cooldown?: number; // 触发后冷却轮数
+  delay?: number; // 对话满 N 轮后才可触发
+  recursive?: boolean; // 是否参与递归互相触发扫描（默认 true）
+  caseSensitive?: boolean;
+  matchWholeWords?: boolean;
+  characterId?: string; // 为空表示全局生效，否则绑定特定角色
+  updatedAt: number;
+}
+
+export interface MemoryEntry {
+  id: string;
+  characterId?: string; // 关联特定角色
+  content: string;
+  category: '约定' | '习惯' | '重要事件' | '秘密' | '玩家信息';
+  importance: 'high' | 'medium' | 'low';
+  createdAt: number;
+  // 艾宾浩斯人脑记忆系统字段
+  lastReviewedAt?: number;
+  reviewCount?: number;
+  stabilityHours?: number;
+  isPinned?: boolean;
+}
+
+export interface MessageQuote {
+  id: string;
+  senderName: string;
+  content: string;
+}
+
+export interface Message {
+  id: string;
+  characterId?: string; // 归属的角色卡 ID
+  groupId?: string; // 归属的群聊 ID（为空表示 1v1 私聊）
+  senderCharacterId?: string; // 群聊中具体发言的角色卡 ID
+  senderName?: string;
+  senderAvatarText?: string;
+  senderAvatarUrl?: string;
+  senderAvatarColor?: string;
+  sender: 'user' | 'character' | 'system';
+  type: 'text' | 'image' | 'voice' | 'transfer' | 'red_packet' | 'call_log' | 'poke' | 'meme' | 'sing';
+  content: string;
+  thoughtContent?: string; // 模型思考链内容（仅在该角色开启思考链时展示）
+  translatedContent?: string; // 非中文消息的中文译文缓存
+  showTranslation?: boolean; // 是否展开译文
+  swipes?: string[]; // SillyTavern 多版本候选回复 (Swipes)
+  swipeThoughts?: (string | undefined)[]; // 对应版本的思考链
+  activeSwipeIndex?: number; // 当前选中的 Swipe 索引
+  singTitle?: string; // MiniMax 唱歌标题
+  singStyle?: string; // MiniMax 唱歌风格描述
+  memeTag?: string; // 表情包标识
+  memeImageUrl?: string; // 自定义上传表情包图片 URL
+  timestamp: number;
+  imageUrl?: string;
+  audioUrl?: string;
+  transcriptVisible?: boolean;
+  voiceSeconds?: number;
+  transferAmount?: number;
+  transferRemark?: string;
+  transferStatus?: 'pending' | 'received' | 'rejected';
+  redPacketAmount?: number;
+  redPacketWish?: string;
+  redPacketStatus?: 'unread' | 'opened' | 'rejected';
+  redPacketClaims?: { characterId: string; name: string; amount: number }[];
+  quote?: MessageQuote;
+  isFavorite?: boolean;
+  attachedWorkbenchIds?: string[];
+  callType?: 'voice' | 'video';
+  callDurationSeconds?: number;
+  callStatus?: 'completed' | 'missed' | 'rejected';
+}
+
+export interface CustomMemeSticker {
+  id: string;
+  keyword: string;
+  imageUrl: string;
+  createdAt: number;
+}
+
+export interface MomentComment {
+  id: string;
+  author: string;
+  content: string;
+  timestamp: number;
+  isCharacter?: boolean;
+}
+
+export interface MomentPost {
+  id: string;
+  characterId?: string;
+  author: 'character' | 'user';
+  authorName: string;
+  authorAvatarText: string;
+  authorAvatarUrl?: string;
+  content: string;
+  images?: string[];
+  timestamp: number;
+  likes: string[];
+  comments: MomentComment[];
+}
+
+export type ApiProviderType = 'openai' | 'claude' | 'gemini' | 'ollama' | 'custom';
+
+export interface ConnectionProfile {
+  id: string;
+  name: string;
+  apiType: ApiProviderType;
+  chatEndpoint: string;
+  modelName: string;
+  apiKey: string;
+}
+
+export type TtsProviderType = 'edge' | 'minimax' | 'browser' | 'custom';
+export type SttProviderType = 'browser' | 'openai' | 'groq' | 'siliconflow' | 'custom';
+export type ImageGenProviderType = 'pollinations' | 'openai' | 'siliconflow' | 'custom';
+
+export interface JailbreakPreset {
+  id: string;
+  name: string;
+  content: string;
+  modeScope?: 'all' | 'wechat' | 'novel';
+}
+
+export type PromptBlockKind =
+  | 'main'
+  | 'thought_chain'
+  | 'world_before'
+  | 'char_card'
+  | 'user_persona'
+  | 'world_after'
+  | 'memory'
+  | 'moments'
+  | 'workbench'
+  | 'minimax_rule'
+  | 'chat_history'
+  | 'author_note'
+  | 'jailbreak'
+  | 'custom';
+
+export interface PromptBlockItem {
+  id: string;
+  name: string;
+  role: 'system' | 'user' | 'assistant';
+  enabled: boolean;
+  kind: PromptBlockKind;
+  content?: string; // 仅 custom 块可携带独立内容
+}
+
+export interface QuickReplyItem {
+  id: string;
+  label: string;
+  message: string;
+  modeScope?: 'all' | 'wechat' | 'novel';
+  enabled: boolean;
+}
+
+export interface RegexScriptItem {
+  id: string;
+  name: string;
+  findRegex: string;
+  replaceString: string;
+  enabled: boolean;
+  placement: 'user_input' | 'ai_output' | 'display_only';
+}
+
+export interface ModeSamplingPreset {
+  temperature: number;
+  topP: number;
+  topK: number;
+  repetitionPenalty: number;
+  frequencyPenalty: number;
+  presencePenalty: number;
+  maxTokens: number;
+  maxContextTokens?: number;
+  worldBookScanDepth: number;
+  systemPromptOverride: string;
+  enableAuthorNote: boolean;
+  authorNote: string;
+  authorNoteDepth: number;
+  enableJailbreak: boolean;
+  activeJailbreakPresetId: string;
+  stripThoughtTags: boolean;
+  promptBlocks?: PromptBlockItem[];
+}
+
+export interface ApiConfig {
+  mode: 'local' | 'api';
+  apiType?: ApiProviderType;
+  chatEndpoint: string;
+  modelName: string;
+  apiKey: string;
+  temperature: number;
+  // SillyTavern 采样与提示词参数（兼容微信模式主字段）
+  topP?: number;
+  topK?: number;
+  repetitionPenalty?: number;
+  frequencyPenalty?: number;
+  presencePenalty?: number;
+  maxTokens?: number;
+  maxContextTokens?: number;
+  worldBookScanDepth?: number;
+  systemPromptOverride?: string;
+  enableAuthorNote?: boolean;
+  enableJailbreak?: boolean;
+  jailbreakPresets?: JailbreakPreset[];
+  activeJailbreakPresetId?: string;
+  jailbreakPrompt?: string;
+  authorNote?: string;
+  authorNoteDepth?: number;
+  stripThoughtTags?: boolean;
+  // 分模式独立预设（微信模式 vs 小说模式）
+  wechatPreset?: ModeSamplingPreset;
+  novelPreset?: ModeSamplingPreset;
+  // SillyTavern 扩展工具：快捷回复 & 正则脚本
+  quickReplies?: QuickReplyItem[];
+  regexScripts?: RegexScriptItem[];
+  connectionProfiles?: ConnectionProfile[];
+  // 语音配置 (EdgeTTS / MiniMax 语音 / 浏览器 / 自定义)
+  ttsProvider?: TtsProviderType;
+  edgeVoice?: string;
+  edgeRate?: string;
+  edgePitch?: string;
+  minimaxApiKey?: string;
+  minimaxGroupId?: string;
+  minimaxEndpoint?: string;
+  minimaxModel?: string;
+  minimaxVoiceId?: string;
+  minimaxSpeed?: number;
+  minimaxPitch?: number;
+  minimaxEmotion?: string;
+  minimaxPromptRule?: string;
+  minimaxSingEnabled?: boolean;
+  minimaxMusicModel?: string;
+  ttsCustomVoiceId?: string;
+  voiceEndpoint?: string;
+  voiceApiKey?: string;
+  // 语音识别 STT 配置 (浏览器原生 / Whisper / Groq / 硅基流动 / 自定义)
+  sttProvider?: SttProviderType;
+  sttEndpoint?: string;
+  sttModel?: string;
+  sttApiKey?: string;
+  // 画图生图 API 配置 (Pollinations 免费 / OpenAI DALL-E / 硅基流动 Flux / 自定义)
+  imageProvider?: ImageGenProviderType;
+  imageEndpoint?: string;
+  imageApiKey?: string;
+  imageModel?: string;
+  imageSize?: string;
+  // 语音 / 视频通话铃声与背景音乐配置
+  callRingtoneMode?: 'classic' | 'piano' | 'musicbox' | 'chime' | 'track';
+  callRingtoneTrackId?: string;
+  callBgmEnabled?: boolean;
+  callBgmTrackId?: string;
+  callBgmVolume?: number;
+  // 模型记忆与上下文参数
+  contextWindowSize: number; // 最近保留条数，默认 10
+  maxMemoryCount: number; // 记忆上限
+  enableAutoSummarize: boolean; // 压缩摘要
+  enableEbbinghausMemory?: boolean; // 艾宾浩斯遗忘曲线记忆机制
+  enableProactiveMessage: boolean; // 主动发信息
+  proactiveIntervalMinutes: number; // 主动发信平均时间间隔
+  enableTestAssistant?: boolean; // 是否开启内置测试小助手角色
+}
+
+export interface ThemeColors {
+  backgroundMode: 'color' | 'image';
+  bgColorMode?: 'gradient' | 'solid';
+  solidBgColor?: string;
+  gradientStart?: string;
+  gradientMid?: string;
+  gradientEnd?: string;
+  gradientAngle?: number;
+  backgroundColor: string;
+  backgroundImage?: string;
+  wallpaperBlurPx?: number;
+  wallpaperOverlayOpacity?: number;
+  pureTransparent?: boolean;
+  // APP 尺寸与视觉边界（屏幕外边距和边框改为自适应）
+  appWidthPx?: number;
+  appHeightVh?: number;
+  appBezelWidthPx?: number;
+  appOuterPaddingPx?: number;
+  appContentPaddingPx?: number;
+  appRadiusPx?: number;
+  appBorderColor?: string;
+  // 文字颜色与字号排版自定义
+  titleColor: string;
+  subtitleColor: string;
+  titleFontSizePx?: number;
+  subtitleFontSizePx?: number;
+  bubbleFontSizePx?: number;
+  bubbleLineHeight?: number;
+  bubblePaddingX?: number;
+  bubblePaddingY?: number;
+  messageGapPx?: number;
+  bubbleTextColor: string;
+  charBubbleTextColor?: string;
+  userBubbleColor: string;
+  charBubbleColor: string;
+  quoteTextColor: string;
+  quoteSenderColor: string;
+  placeholderColor: string;
+  // 输入框与导航栏定制
+  inputBgColor?: string;
+  inputBgOpacity?: number;
+  inputTextColor?: string;
+  inputBorderColor?: string;
+  navBgOpacity?: number;
+  navTextColor?: string;
+  // 透明玻璃层与边框定制
+  glassBgColor: string;
+  glassOpacity?: number; // 透明基底不透明度 (0 ~ 0.95)
+  avatarDashedColor: string;
+  quoteLineColor: string;
+  bubbleBorderColor: string;
+  bubbleHighlightColor: string;
+  glassBlurPx: number;
+  // 气泡圆角与透明度自定义
+  bubbleBorderRadius: number;
+  bubbleGlassOpacity: number;
+  bubbleBlurPx: number;
+  // 红包外观定制（经典 / 纯透明 / 自定义配色）
+  redPacketMode?: 'classic' | 'transparent' | 'custom';
+  redPacketBgColor?: string;
+  redPacketAccentColor?: string;
+  redPacketTextColor?: string;
+  redPacketGlassOpacity?: number;
+  redPacketBlurPx?: number;
+}
+
+export interface WalletTransaction {
+  id: string;
+  title: string;
+  amount: number;
+  timestamp: number;
+  type: 'transfer_out' | 'transfer_in' | 'red_packet_out' | 'red_packet_in' | 'recharge';
+}
+
+export interface CallRecord {
+  id: string;
+  characterId?: string;
+  type: 'voice' | 'video';
+  direction: 'incoming' | 'outgoing';
+  durationSeconds: number;
+  timestamp: number;
+  status: 'completed' | 'missed' | 'rejected';
+  outcomeReason?: 'user_cancelled' | 'char_rejected' | 'no_answer';
+}
+
+export interface WorkbenchItem {
+  id: string;
+  characterId?: string;
+  characterName?: string;
+  title: string;
+  kind: 'theme_beautify' | 'code_file' | 'beautify' | 'widget';
+  language: string;
+  content: string;
+  themePatch?: Partial<ThemeColors>;
+  applied?: boolean;
+  pinned?: boolean;
+  createdAt: number;
+}
+
+export interface KugouAuthState {
+  userid?: string;
+  token?: string;
+  cookie?: string;
+  nickname?: string;
+  avatar?: string;
+  dfid?: string;
+  updatedAt?: number;
+}
+
+export interface MusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  coverUrl?: string;
+  durationMs?: number;
+  source: 'netease' | 'kugou' | 'itunes' | 'custom';
+  kugouHash?: string;
+  kugouAlbumId?: string;
+  feeHint?: string;
+  streamUrl: string;
+  lyricUrl?: string;
+}
+
+export interface AppState {
+  userProfile: UserProfile;
+  characters: CharacterCard[];
+  activeCharacterId: string;
+  groups?: GroupChat[];
+  activeGroupId?: string;
+  character?: CharacterCard;
+  worldBook: WorldBookEntry[];
+  memories: MemoryEntry[];
+  messages: Message[];
+  customMemes?: CustomMemeSticker[];
+  moments: MomentPost[];
+  momentsCoverImage?: string;
+  workbenchItems?: WorkbenchItem[];
+  pinnedWidgetId?: string;
+  appliedWorkbenchCss?: string;
+  musicPlaylist?: MusicTrack[];
+  kugouAuth?: KugouAuthState;
+  musicPlayerPos?: { x: number; y: number };
+  callFloatingPos?: { x: number; y: number };
+  apiConfig: ApiConfig;
+  theme: ThemeColors;
+  walletBalance: number;
+  walletTransactions: WalletTransaction[];
+  callRecords: CallRecord[];
+  favorites: Message[];
+  chatBackground?: string;
+  migratedCleanPresetsV1?: boolean;
+}

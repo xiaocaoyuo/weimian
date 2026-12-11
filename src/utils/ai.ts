@@ -1,0 +1,2996 @@
+import {
+  AppState,
+  ApiConfig,
+  ApiProviderType,
+  ModeSamplingPreset,
+  PromptMode,
+  WorldBookEntry,
+  CharacterCard,
+  WorkbenchItem,
+  GroupChat,
+  Message,
+  MomentPost,
+  MomentComment,
+  PromptBlockItem,
+  RegexScriptItem,
+} from '../types';
+import { selectBrainMemoriesForPrompt } from './memory';
+import { buildWorkbenchPromptInjection } from './workbench';
+import { addLog } from './logger';
+import { MEME_STICKERS } from './memes';
+import {
+  DEFAULT_WECHAT_CORE_RULES,
+  DEFAULT_NOVEL_CORE_RULES,
+  DEFAULT_MINIMAX_VOICE_RULE,
+  DEFAULT_WECHAT_PROMPT_BLOCKS,
+  DEFAULT_NOVEL_PROMPT_BLOCKS,
+} from './stDefaults';
+
+export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wechat'): ModeSamplingPreset {
+  const fallbackWechat: ModeSamplingPreset = {
+    temperature: apiConfig.temperature ?? 0.75,
+    topP: apiConfig.topP ?? 0.9,
+    topK: apiConfig.topK ?? 0,
+    repetitionPenalty: apiConfig.repetitionPenalty ?? 1.0,
+    frequencyPenalty: apiConfig.frequencyPenalty ?? 0,
+    presencePenalty: apiConfig.presencePenalty ?? 0,
+    maxTokens: apiConfig.maxTokens ?? 600,
+    maxContextTokens: apiConfig.maxContextTokens ?? 8192,
+    worldBookScanDepth: apiConfig.worldBookScanDepth ?? 4,
+    systemPromptOverride: apiConfig.systemPromptOverride?.trim()
+      ? apiConfig.systemPromptOverride
+      : DEFAULT_WECHAT_CORE_RULES,
+    enableAuthorNote: apiConfig.enableAuthorNote ?? true,
+    authorNote: apiConfig.authorNote ?? '',
+    authorNoteDepth: apiConfig.authorNoteDepth ?? 2,
+    enableJailbreak: apiConfig.enableJailbreak ?? true,
+    activeJailbreakPresetId: apiConfig.activeJailbreakPresetId ?? 'jb_wechat',
+    stripThoughtTags: apiConfig.stripThoughtTags ?? true,
+    promptBlocks: DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b })),
+  };
+  if (mode === 'novel') {
+    const mergedNovel: ModeSamplingPreset = {
+      temperature: 0.9,
+      topP: 0.94,
+      topK: 0,
+      repetitionPenalty: 1.05,
+      frequencyPenalty: 0.05,
+      presencePenalty: 0.05,
+      maxTokens: 1600,
+      maxContextTokens: 12000,
+      worldBookScanDepth: 6,
+      systemPromptOverride: DEFAULT_NOVEL_CORE_RULES,
+      enableAuthorNote: true,
+      authorNote: '',
+      authorNoteDepth: 2,
+      enableJailbreak: true,
+      activeJailbreakPresetId: 'jb_novel',
+      stripThoughtTags: true,
+      promptBlocks: DEFAULT_NOVEL_PROMPT_BLOCKS.map(b => ({ ...b })),
+      ...(apiConfig.novelPreset || {}),
+    };
+    if (!mergedNovel.systemPromptOverride?.trim()) {
+      mergedNovel.systemPromptOverride = DEFAULT_NOVEL_CORE_RULES;
+    }
+    if (!Array.isArray(mergedNovel.promptBlocks) || mergedNovel.promptBlocks.length === 0) {
+      mergedNovel.promptBlocks = DEFAULT_NOVEL_PROMPT_BLOCKS.map(b => ({ ...b }));
+    }
+    return mergedNovel;
+  }
+  const mergedWechat: ModeSamplingPreset = {
+    ...fallbackWechat,
+    ...(apiConfig.wechatPreset || {}),
+  };
+  if (!mergedWechat.systemPromptOverride?.trim()) {
+    mergedWechat.systemPromptOverride = DEFAULT_WECHAT_CORE_RULES;
+  }
+  if (!Array.isArray(mergedWechat.promptBlocks) || mergedWechat.promptBlocks.length === 0) {
+    mergedWechat.promptBlocks = DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b }));
+  }
+  return mergedWechat;
+}
+
+export function getTimePeriodLabel(hour: number): string {
+  if (hour >= 0 && hour < 5) return '凌晨';
+  if (hour >= 5 && hour < 8) return '清晨';
+  if (hour >= 8 && hour < 11) return '上午';
+  if (hour >= 11 && hour < 13) return '中午';
+  if (hour >= 13 && hour < 17) return '下午';
+  if (hour >= 17 && hour < 19) return '傍晚';
+  if (hour >= 19 && hour < 23) return '晚上';
+  return '深夜';
+}
+
+export function getRealTimeContextString(lastMessageTimestamp?: number): string {
+  const now = new Date();
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  const period = getTimePeriodLabel(now.getHours());
+  let gapStr = '';
+  if (lastMessageTimestamp && lastMessageTimestamp > 0) {
+    const diffMin = Math.max(0, Math.round((now.getTime() - lastMessageTimestamp) / 60000));
+    if (diffMin >= 60 * 24) {
+      gapStr = `（距离上次对话已过去约 ${Math.floor(diffMin / (60 * 24))} 天）`;
+    } else if (diffMin >= 60) {
+      gapStr = `（距离上次对话已过去约 ${Math.floor(diffMin / 60)} 小时）`;
+    } else if (diffMin >= 5) {
+      gapStr = `（距离上次对话约 ${diffMin} 分钟）`;
+    }
+  }
+  return `${y}年${m}月${d}日 ${weekdays[now.getDay()]} ${hh}:${mm}（${period}）${gapStr}`;
+}
+
+export type ChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export interface LlmMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | ChatContentPart[];
+}
+
+/**
+ * 参照 SillyTavern：按 API 类型智能补全并规范化 Endpoint
+ */
+export function normalizeApiUrl(rawUrl: string, apiType: ApiProviderType = 'openai'): string {
+  let url = rawUrl.trim();
+  if (!url) return '';
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    url = 'https://' + url;
+  }
+  url = url.replace(/\/+$/, '');
+
+  if (apiType === 'claude') {
+    if (url.endsWith('/messages')) return url;
+    if (url.endsWith('/v1')) return `${url}/messages`;
+    return `${url}/v1/messages`;
+  }
+
+  if (apiType === 'gemini') {
+    if (url.includes('/chat/completions') || url.includes(':generateContent')) return url;
+    if (url.includes('generativelanguage.googleapis.com')) {
+      return url;
+    }
+    if (url.endsWith('/v1') || url.endsWith('/v1beta')) return `${url}/chat/completions`;
+    return `${url}/v1/chat/completions`;
+  }
+
+  if (apiType === 'ollama') {
+    if (url.endsWith('/api/chat') || url.endsWith('/chat/completions')) return url;
+    if (url.endsWith('/v1')) return `${url}/chat/completions`;
+    return `${url}/v1/chat/completions`;
+  }
+
+  if (!url.includes('/chat/completions')) {
+    if (url.endsWith('/v1')) {
+      return `${url}/chat/completions`;
+    }
+    return `${url}/v1/chat/completions`;
+  }
+  return url;
+}
+
+/**
+ * 推导拉取可用模型列表 (/v1/models) 的接口地址
+ */
+export function deriveModelsUrl(rawUrl: string, apiType: ApiProviderType = 'openai'): string {
+  let url = rawUrl.trim();
+  if (!url) return '';
+  if (!url.startsWith('http://') && !url.startsWith('https://')) {
+    url = 'https://' + url;
+  }
+  url = url.replace(/\/+$/, '');
+  url = url.replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
+
+  if (apiType === 'gemini' && url.includes('generativelanguage.googleapis.com')) {
+    return 'https://generativelanguage.googleapis.com/v1beta/models';
+  }
+  if (apiType === 'ollama' && !url.endsWith('/v1')) {
+    return `${url}/api/tags`;
+  }
+  if (url.endsWith('/v1') || url.endsWith('/v1beta')) {
+    return `${url}/models`;
+  }
+  return `${url}/v1/models`;
+}
+
+/**
+ * 一键拉取模型列表（参照 SillyTavern Connect / Fetch Models）
+ */
+export async function fetchAvailableModels(
+  endpoint: string,
+  apiKey: string,
+  apiType: ApiProviderType = 'openai'
+): Promise<{ success: boolean; models: string[]; error?: string }> {
+  const modelsUrl = deriveModelsUrl(endpoint, apiType);
+  if (!modelsUrl) {
+    return { success: false, models: [], error: '请先填写接口地址 (Base URL)' };
+  }
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 12000);
+
+  try {
+    const headers: Record<string, string> = {};
+    let finalUrl = modelsUrl;
+
+    if (apiType === 'claude') {
+      if (apiKey) headers['x-api-key'] = apiKey.trim();
+      headers['anthropic-version'] = '2023-06-01';
+    } else if (apiType === 'gemini' && modelsUrl.includes('generativelanguage.googleapis.com')) {
+      if (apiKey) finalUrl = `${modelsUrl}?key=${encodeURIComponent(apiKey.trim())}`;
+    } else if (apiKey) {
+      headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+    }
+
+    const res = await fetch(finalUrl, { method: 'GET', headers, signal: controller.signal });
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      const txt = await res.text();
+      const err = `HTTP ${res.status}: ${txt.slice(0, 140)}`;
+      addLog('error', 'Models', '拉取模型列表失败', err);
+      return { success: false, models: [], error: err };
+    }
+
+    const data = await res.json();
+    let models: string[] = [];
+
+    if (Array.isArray(data.data)) {
+      models = data.data.map((m: { id?: string }) => m.id).filter(Boolean) as string[];
+    } else if (Array.isArray(data.models)) {
+      models = data.models
+        .map((m: { name?: string; id?: string; model?: string }) => (m.id || m.model || m.name || '').replace(/^models\//, ''))
+        .filter(Boolean);
+    }
+
+    models.sort((a, b) => a.localeCompare(b));
+    if (models.length === 0) {
+      addLog('warn', 'Models', '模型列表为空', finalUrl);
+      return { success: false, models: [], error: '连接成功，但接口未返回模型列表，请手动填写模型名' };
+    }
+    addLog('info', 'Models', `成功拉取 ${models.length} 个模型`, models.slice(0, 15).join(', '));
+    return { success: true, models };
+  } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const msg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'Models', '拉取模型异常', msg);
+    return { success: false, models: [], error: `拉取失败: ${msg}` };
+  }
+}
+
+function matchKeyword(text: string, keyword: string, caseSensitive?: boolean, wholeWord?: boolean): boolean {
+  const kw = keyword.trim();
+  if (!kw) return false;
+
+  if (kw.startsWith('/') && kw.lastIndexOf('/') > 0) {
+    const lastSlash = kw.lastIndexOf('/');
+    const pattern = kw.slice(1, lastSlash);
+    const flags = kw.slice(lastSlash + 1) || (caseSensitive ? '' : 'i');
+    try {
+      const regex = new RegExp(pattern, flags);
+      return regex.test(text);
+    } catch {
+      // fall through
+    }
+  }
+
+  const target = caseSensitive ? text : text.toLowerCase();
+  const needle = caseSensitive ? kw : kw.toLowerCase();
+
+  if (wholeWord && /^[a-zA-Z0-9_]+$/.test(needle)) {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`\\b${escaped}\\b`, caseSensitive ? '' : 'i');
+    return regex.test(text);
+  }
+  return target.includes(needle);
+}
+
+/**
+ * SillyTavern 正则替换引擎 (Regex Scripts)
+ */
+export function applyRegexScripts(
+  text: string,
+  scripts: RegexScriptItem[] | undefined,
+  placement: RegexScriptItem['placement']
+): string {
+  if (!text || !Array.isArray(scripts) || scripts.length === 0) return text;
+  let result = text;
+  for (const s of scripts) {
+    if (!s.enabled || s.placement !== placement || !s.findRegex.trim()) continue;
+    try {
+      const raw = s.findRegex.trim();
+      let regex: RegExp;
+      if (raw.startsWith('/') && raw.lastIndexOf('/') > 0) {
+        const lastSlash = raw.lastIndexOf('/');
+        regex = new RegExp(raw.slice(1, lastSlash), raw.slice(lastSlash + 1) || 'g');
+      } else {
+        regex = new RegExp(raw, 'g');
+      }
+      result = result.replace(regex, s.replaceString ?? '');
+    } catch {
+      // ignore invalid user regex
+    }
+  }
+  return result;
+}
+
+export interface MacroContextExtras {
+  description?: string;
+  personality?: string;
+  scenario?: string;
+  persona?: string;
+  lastMessage?: string;
+  roleplayStyleRule?: string;
+  memeKeywords?: string;
+  skipTimeMacros?: boolean;
+}
+
+/**
+ * SillyTavern 宏变量替换 ({{char}}, {{user}}, {{time}}, {{date}}, {{weekday}}, {{description}}, {{personality}}, {{scenario}}, {{persona}}, {{lastMessage}}, {{random:...}}, {{roll:...}})
+ */
+export function applySillyTavernMacros(
+  text: string,
+  charName: string = 'TA',
+  userName: string = '我',
+  extra?: MacroContextExtras
+): string {
+  if (!text) return '';
+  const now = new Date();
+  const timeStr = extra?.skipTimeMacros
+    ? '剧情时间'
+    : now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  const dateStr = extra?.skipTimeMacros
+    ? '剧情日期'
+    : now.toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' });
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const weekdayStr = extra?.skipTimeMacros ? '剧情日' : weekdays[now.getDay()];
+
+  let out = text
+    .replace(/\{\{\s*char\s*\}\}|<bot>/gi, charName || 'TA')
+    .replace(/\{\{\s*user\s*\}\}|<user>/gi, userName || '我')
+    .replace(/\{\{\s*time\s*\}\}/gi, timeStr)
+    .replace(/\{\{\s*date\s*\}\}/gi, dateStr)
+    .replace(/\{\{\s*weekday\s*\}\}/gi, weekdayStr)
+    .replace(/\{\{\s*description\s*\}\}/gi, extra?.description || '')
+    .replace(/\{\{\s*personality\s*\}\}/gi, extra?.personality || '')
+    .replace(/\{\{\s*scenario\s*\}\}/gi, extra?.scenario || '')
+    .replace(/\{\{\s*persona\s*\}\}/gi, extra?.persona || '')
+    .replace(/\{\{\s*lastMessage\s*\}\}/gi, extra?.lastMessage || '')
+    .replace(/\{\{\s*roleplayStyleRule\s*\}\}/gi, extra?.roleplayStyleRule || '')
+    .replace(/\{\{\s*memeKeywords\s*\}\}/gi, extra?.memeKeywords || '');
+
+  out = out.replace(/\{\{\s*random\s*:\s*([^}]+)\}\}/gi, (_m, listStr: string) => {
+    const opts = listStr
+      .split(/[,，|]/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    return opts.length > 0 ? opts[Math.floor(Math.random() * opts.length)] : '';
+  });
+
+  out = out.replace(/\{\{\s*roll\s*:\s*(?:(\d+)?d)?(\d+)\s*\}\}/gi, (_m, countRaw?: string, sidesRaw?: string) => {
+    const count = Math.min(20, Math.max(1, parseInt(countRaw || '1', 10) || 1));
+    const sides = Math.min(10000, Math.max(2, parseInt(sidesRaw || '6', 10) || 6));
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      total += 1 + Math.floor(Math.random() * sides);
+    }
+    return String(total);
+  });
+
+  return out;
+}
+
+/**
+ * 估算 Prompt Token 消耗
+ */
+export function estimateTokenCount(text: string): number {
+  if (!text) return 0;
+  const cjkChars = (text.match(/[\u4e00-\u9fff\u3040-\u30ff]/g) || []).length;
+  const nonCjk = text.replace(/[\u4e00-\u9fff\u3040-\u30ff]/g, ' ').trim();
+  const wordCount = nonCjk ? nonCjk.split(/\s+/).length : 0;
+  return Math.ceil(cjkChars * 1.45 + wordCount * 1.35);
+}
+
+// 轻量运行时追踪 Sticky / Cooldown 轮次
+const worldBookRuntimeState = new Map<string, { lastActivatedTurn: number }>();
+
+/**
+ * 参照 SillyTavern World Info：支持常驻、多位置、独立扫描深度、Sticky/Cooldown/Delay、递归互相触发
+ */
+export function getActiveWorldBookEntries(
+  worldBook: WorldBookEntry[],
+  scanText: string,
+  characterId?: string,
+  ignoreProbability: boolean = false,
+  chatMode?: PromptMode,
+  options?: {
+    charMessageTurns?: number;
+    recentMessageTexts?: string[];
+    defaultScanDepth?: number;
+  }
+): WorldBookEntry[] {
+  const currentTurn = options?.charMessageTurns ?? 0;
+
+  const isEntryEligibleByScope = (entry: WorldBookEntry) => {
+    if (entry.enabled === false) return false;
+    if (entry.characterId && entry.characterId !== 'global' && characterId && entry.characterId !== characterId) {
+      return false;
+    }
+    if (chatMode && entry.modeScope && entry.modeScope !== 'all' && entry.modeScope !== chatMode) {
+      return false;
+    }
+    if (typeof entry.delay === 'number' && entry.delay > 0 && currentTurn < entry.delay) {
+      return false;
+    }
+    const prob = entry.probability ?? 100;
+    if (!ignoreProbability && prob < 100 && Math.random() * 100 >= prob) {
+      return false;
+    }
+    return true;
+  };
+
+  const matchEntryAgainstText = (entry: WorldBookEntry, haystack: string): boolean => {
+    const primaryKeys = (entry.keywords || []).filter(k => k.trim());
+    if (primaryKeys.length === 0) return false;
+    const primaryMatched = primaryKeys.some(kw =>
+      matchKeyword(haystack, kw, entry.caseSensitive, entry.matchWholeWords)
+    );
+    if (!primaryMatched) return false;
+    const secKeys = (entry.secondaryKeys || []).filter(k => k.trim());
+    if (secKeys.length === 0) return true;
+    const secMatches = secKeys.map(kw =>
+      matchKeyword(haystack, kw, entry.caseSensitive, entry.matchWholeWords)
+    );
+    const logic = entry.selectiveLogic || 'AND_ANY';
+    if (logic === 'AND_ANY') return secMatches.some(Boolean);
+    if (logic === 'AND_ALL') return secMatches.every(Boolean);
+    if (logic === 'NOT_ALL') return !secMatches.every(Boolean);
+    if (logic === 'NOT_ANY') return !secMatches.some(Boolean);
+    return true;
+  };
+
+  const selectedIds = new Set<string>();
+  const matched: WorldBookEntry[] = [];
+
+  // 第一轮：常驻 + Sticky 保持 + 直接文本匹配（遵守各自 scanDepth & cooldown）
+  for (const entry of worldBook) {
+    if (!isEntryEligibleByScope(entry)) continue;
+    const runtimeKey = `${characterId || 'global'}:${entry.id}`;
+    const runtime = worldBookRuntimeState.get(runtimeKey);
+
+    if (entry.isConstant) {
+      selectedIds.add(entry.id);
+      matched.push(entry);
+      continue;
+    }
+
+    const stickyTurns = entry.sticky ?? 0;
+    const cooldownTurns = entry.cooldown ?? 0;
+    if (runtime && currentTurn > runtime.lastActivatedTurn) {
+      const diff = currentTurn - runtime.lastActivatedTurn;
+      if (stickyTurns > 0 && diff <= stickyTurns) {
+        selectedIds.add(entry.id);
+        matched.push(entry);
+        continue;
+      }
+      if (cooldownTurns > 0 && diff <= cooldownTurns) {
+        continue;
+      }
+    }
+
+    const effectiveText =
+      options?.recentMessageTexts && typeof entry.scanDepth === 'number' && entry.scanDepth > 0
+        ? options.recentMessageTexts.slice(-entry.scanDepth).join('\n')
+        : scanText;
+
+    if (matchEntryAgainstText(entry, effectiveText)) {
+      selectedIds.add(entry.id);
+      matched.push(entry);
+      if (!ignoreProbability && currentTurn > 0) {
+        worldBookRuntimeState.set(runtimeKey, { lastActivatedTurn: currentTurn });
+      }
+    }
+  }
+
+  // 第二轮：递归扫描（已命中条目的正文可以继续唤醒其他 recursive !== false 的条目）
+  const firstPassContent = matched.map(e => e.content).join('\n');
+  if (firstPassContent) {
+    for (const entry of worldBook) {
+      if (selectedIds.has(entry.id) || entry.recursive === false) continue;
+      if (!isEntryEligibleByScope(entry)) continue;
+      if (matchEntryAgainstText(entry, firstPassContent)) {
+        selectedIds.add(entry.id);
+        matched.push(entry);
+      }
+    }
+  }
+
+  return matched.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
+}
+
+function buildUnifiedCharacterDescription(char: CharacterCard, macro: (raw?: string) => string): string {
+  const parts: string[] = [];
+  if (char.description?.trim()) {
+    parts.push(macro(char.description.trim()));
+  }
+  if (char.personality?.trim() && (!char.description || !char.description.includes(char.personality.trim()))) {
+    parts.push(`性格与说话风格：${macro(char.personality.trim())}`);
+  }
+  if (char.catchphrase?.trim()) {
+    parts.push(`常用口头禅/语言习惯：${macro(char.catchphrase.trim())}`);
+  }
+  if (char.taboos?.trim()) {
+    parts.push(`【绝对禁忌与雷区】(绝不可触犯)：${macro(char.taboos.trim())}`);
+  }
+  if (char.additionalNotes?.trim()) {
+    parts.push(`附加关系与补充背景：${macro(char.additionalNotes.trim())}`);
+  }
+  return parts.join('\n');
+}
+
+function resolveActiveCharacter(state: AppState, overrideChar?: CharacterCard): CharacterCard {
+  return (
+    overrideChar ||
+    state.characters?.find(c => c.id === state.activeCharacterId) ||
+    state.character ||
+    state.characters?.[0] || {
+      id: '',
+      name: 'TA',
+      avatarText: 'TA',
+      avatarColor: '#5B8DEF',
+      userNickname: '你',
+      personality: '自然随和',
+      catchphrase: '',
+      taboos: '',
+      greeting: '在呢',
+      additionalNotes: '',
+      statusText: '在线',
+      roleplayStyle: 'action_brackets',
+    }
+  );
+}
+
+/**
+ * 组装 SillyTavern 风格的 Prompt Manager 与对话上下文
+ * - 微信模式 / 朋友圈 / 通话同步现实时间；小说模式完全不受真实时间限制
+ * - 支持可编辑核心规则、Prompt Manager 模块开关/重排、MiniMax 语音与唱歌规则、递归世界书与 Token 预算裁剪
+ */
+export function buildPromptContext(
+  state: AppState,
+  latestUserText: string,
+  options?: {
+    ignoreProbability?: boolean;
+    overrideChar?: CharacterCard;
+    appendExtraUserPrompt?: boolean;
+    referencedWorkbenchIds?: string[];
+    purpose?: 'chat' | 'moment' | 'call';
+    chatMode?: PromptMode;
+    includeThoughtChain?: boolean;
+  }
+): {
+  systemPrompt: string;
+  messagesToSend: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  matchedWorldBookTitles: string[];
+  estimatedTokens: number;
+  resolvedPreset: ModeSamplingPreset;
+} {
+  const activeChar = resolveActiveCharacter(state, options?.overrideChar);
+  const userProfile = state.userProfile || { name: '我', personaNote: '' };
+  const charName = activeChar.name || 'TA';
+  const userName = userProfile.name || '我';
+  const purpose = options?.purpose || 'chat';
+  const activeMode: PromptMode = options?.chatMode || (purpose === 'chat' ? activeChar.chatDisplayMode || 'wechat' : 'wechat');
+  const includeThoughtChain = Boolean(
+    options?.includeThoughtChain ?? (purpose === 'chat' && activeChar.showThoughtChain)
+  );
+  const isRealTimeScoped = activeMode !== 'novel';
+
+  const { worldBook, memories, messages, apiConfig, customMemes } = state;
+  const resolvedPreset = resolveModePreset(apiConfig, activeMode);
+
+  const scanDepth = resolvedPreset.worldBookScanDepth ?? 4;
+  const charMessages = messages.filter(
+    m =>
+      !m.groupId &&
+      (!m.characterId || m.characterId === activeChar.id) &&
+      (m.type === 'text' ||
+        m.type === 'transfer' ||
+        m.type === 'red_packet' ||
+        m.type === 'poke' ||
+        m.type === 'voice' ||
+        m.type === 'image' ||
+        m.type === 'meme' ||
+        m.type === 'sing')
+  );
+  const lastMsgTs = charMessages.length > 0 ? charMessages[charMessages.length - 1].timestamp : undefined;
+  const realTimeStr = isRealTimeScoped ? getRealTimeContextString(lastMsgTs) : '';
+
+  const allMemeKeywords = [
+    ...MEME_STICKERS.map(m => m.tag),
+    ...(customMemes || []).map(cm => cm.keyword).filter(Boolean),
+  ].join('、');
+
+  const roleplayStyleRule =
+    activeChar.roleplayStyle === 'action_brackets'
+      ? '允许自然穿插中文括号微动作或神态，例如（微微挑眉）、（轻笑一声）。'
+      : activeChar.roleplayStyle === 'novel'
+      ? '细腻小说笔触，动作与心境融合。'
+      : '【绝对硬性要求】纯微信纯聊口语！绝对禁止输出任何中文括号（...）、中文方括号【...】、带汉字的英文括号(...)或星号*...*描写动作/神态/心理旁白，只能像真人发微信一样直接说纯口语！';
+
+  const lastMessageContent = charMessages.length > 0 ? charMessages[charMessages.length - 1].content : '';
+
+  const macro = (raw?: string) =>
+    applySillyTavernMacros(raw || '', charName, userName, {
+      description: activeChar.description || activeChar.personality,
+      personality: activeChar.personality,
+      scenario: activeChar.scenario || activeChar.additionalNotes,
+      persona: userProfile.personaNote,
+      lastMessage: lastMessageContent,
+      roleplayStyleRule,
+      memeKeywords: allMemeKeywords,
+      skipTimeMacros: !isRealTimeScoped,
+    });
+
+  const recentMessageTexts = [...charMessages.map(m => m.content), latestUserText];
+  const scanSourceText = recentMessageTexts.slice(-(scanDepth + 1)).join('\n');
+
+  const activeEntries = getActiveWorldBookEntries(
+    worldBook,
+    scanSourceText,
+    activeChar.id,
+    Boolean(options?.ignoreProbability),
+    activeMode,
+    {
+      charMessageTurns: charMessages.length,
+      recentMessageTexts,
+      defaultScanDepth: scanDepth,
+    }
+  );
+  const matchedWorldBookTitles = activeEntries.map(e => e.title);
+
+  const beforeCharEntries = activeEntries.filter(e => e.position === 'before_char');
+  const afterCharEntries = activeEntries.filter(
+    e => !e.position || e.position === 'after_char' || e.position === 'before_example' || e.position === 'after_example'
+  );
+  const depthEntries = activeEntries.filter(e => e.position === 'at_depth');
+
+  const charMemories = memories.filter(
+    m => m.characterId === activeChar.id || m.characterId === 'global'
+  );
+  const { activeMemories, fadingHintMemories } = selectBrainMemoriesForPrompt(
+    charMemories,
+    scanSourceText,
+    apiConfig.maxMemoryCount || 30,
+    apiConfig.enableEbbinghausMemory !== false
+  );
+
+  const recentMoments = (state.moments || [])
+    .filter(p => p.characterId === activeChar.id || p.author === 'user')
+    .slice(0, 3);
+
+  const allWorkbench = state.workbenchItems || [];
+  const pinnedWidget =
+    purpose === 'chat' && state.pinnedWidgetId
+      ? allWorkbench.find(w => w.id === state.pinnedWidgetId)
+      : undefined;
+  const refIds = new Set(purpose === 'chat' ? (options?.referencedWorkbenchIds || []) : []);
+  const latestMsgRefs = purpose === 'chat' ? (charMessages[charMessages.length - 1]?.attachedWorkbenchIds || []) : [];
+  for (const rid of latestMsgRefs) refIds.add(rid);
+  const referencedItems: WorkbenchItem[] = purpose === 'chat' ? allWorkbench.filter(w => refIds.has(w.id)) : [];
+  const workbenchInjection = purpose === 'chat' ? buildWorkbenchPromptInjection(pinnedWidget, referencedItems) : '';
+
+  const presetCoreRule = macro(resolvedPreset.systemPromptOverride?.trim() || (activeMode === 'novel' ? DEFAULT_NOVEL_CORE_RULES : DEFAULT_WECHAT_CORE_RULES));
+  const charCustomSys = activeChar.systemPromptOverride?.trim() ? macro(activeChar.systemPromptOverride.trim()) : '';
+
+  const imageTagGuide =
+    !presetCoreRule.includes('[IMAGE:')
+      ? '图片确认规范：当玩家要求你发张图片、发照片、发自拍、生成图片或看看某画面时，请在回复末尾附上 [IMAGE:详细英文生图提示词|简短中文主题说明]（系统会自动弹出提示词确认窗口供玩家编辑确认后再调用生图接口）。'
+      : '';
+
+  const mainRuleText =
+    purpose === 'moment'
+      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：微信朋友圈动态】\n你正在自己的微信朋友圈发动态或评论，请完全以「${charName}」的身份自然抒发生活与心情。\n当前真实时间完全与玩家同步：${realTimeStr}。\n严格格式要求：\n1. 只输出自然纯中文/口语文本，绝对禁止输出任何 Markdown 代码块(\`\`\`)、HTML标签(<div/>/<style>等)、CSS/JSON代码、思维过程(<think>)、或聊天指令标签([VOICE]/[RED_PACKET]/[TRANSFER]/[MEME]/[SING])。\n2. 务必完整写完一句话再结束，不要半途截断。`
+      : purpose === 'call'
+      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：实时微信通话（语音/视频已接通）】\n你正在和玩家面对面/贴耳打微信电话，请完全以「${charName}」的口吻直接自然说话。\n当前真实时间完全与玩家同步：${realTimeStr}。\n绝对禁止事项：\n1. 只输出纯口语对话台词（10~65字），绝不输出任何 Markdown 代码块(\`\`\`)、HTML/CSS/JSON、思维标签(<think>)、括号动作描写（如(笑)/（叹气）/*点头*）。\n2. 绝不输出聊天富文本标签（[VOICE]、[MEME]、[MOMENT]、[RED_PACKET]、[TRANSFER]、[SING]、[POKE]）。`
+      : activeMode === 'novel'
+      ? [presetCoreRule, imageTagGuide, charCustomSys].filter(Boolean).join('\n\n')
+      : [
+          presetCoreRule,
+          imageTagGuide,
+          charCustomSys,
+          `当前真实时间完全与玩家同步：${realTimeStr}，请根据当前真实时段、作息与对话间隔自然表达。`,
+          '工作台协作：当玩家让你设计界面美化、换肤配色或写互动小工具/组件时，请在回复末尾附上完整可运行的 Markdown 代码块（主题配色用 ```theme 输出包含 solidBgColor/gradientStart/gradientMid/gradientEnd/userBubbleColor/charBubbleColor/charBubbleTextColor/bubbleTextColor/glassOpacity/bubbleGlassOpacity/pureTransparent/inputBgColor/inputBgOpacity 等字段的 JSON；样式补丁用 ```css 针对 .wechat-app-shell/.wechat-msg-user/.wechat-msg-char/.wechat-input-bar；互动组件用 ```html 输出样式精致、带完整按钮状态和交互逻辑的独立单文件网页）。',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+
+  const genderLabel =
+    activeChar.gender === 'female' ? '女' : activeChar.gender === 'male' ? '男' : activeChar.gender === 'other' ? '其他/非二元' : '';
+  const langMap: Record<string, string> = {
+    'zh-CN': '中文普通话（自然口语交流）',
+    'zh-HK': '粤语/广东话（请自然使用地道粤语口语用词与语气助词，如咗、啲、咁、咩、唔系、冇、喺度等）',
+    'zh-TW': '台湾国语/繁体中文（自然使用台湾日常口语用词与繁体字）',
+    'en-US': 'English (Reply naturally in conversational English)',
+    'de-DE': 'Deutsch (Antworte auf natürlichem, umgangssprachlichem Deutsch)',
+    'ja-JP': '日本語（自然な口語体の日本語で返信してください）',
+    'ko-KR': '한국어 (자연스러운 구어체 한국어로 답장해 주세요)',
+    'fr-FR': 'Français (Réponds en français naturel et familier)',
+    'es-ES': 'Español (Responde en español natural y cercano)',
+    'ru-RU': 'Русский (Отвечай на живом разговорном русском языке)',
+  };
+  const langRule = activeChar.voiceLanguage && activeChar.voiceLanguage !== 'auto'
+    ? langMap[activeChar.voiceLanguage] || ''
+    : '';
+  const customLangPrompt = activeChar.languagePrompt?.trim() ? macro(activeChar.languagePrompt.trim()) : '';
+
+  const unifiedCharDesc = buildUnifiedCharacterDescription(activeChar, macro);
+  const charCardText = [
+    '【角色人设档案】',
+    `角色名字：${charName}`,
+    genderLabel ? `角色性别：${genderLabel}` : '',
+    activeChar.appearance ? `外貌与穿搭气质：${macro(activeChar.appearance)}` : '',
+    unifiedCharDesc,
+    activeChar.scenario?.trim() ? `相处背景与当前情境：${macro(activeChar.scenario.trim())}` : '',
+    langRule ? `【沟通语种强制要求】：${langRule}` : '',
+    customLangPrompt ? `【语言风格与语气提示词】：${customLangPrompt}` : '',
+    purpose === 'call' ? '' : roleplayStyleRule,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const userPersonaText = [
+    '【对话对象（玩家 User）档案】',
+    `玩家昵称：${userName}`,
+    `你对玩家的专属称呼：${activeChar.userNickname || userName || '你'}`,
+    userProfile.personaNote ? `玩家背景与人设：${macro(userProfile.personaNote)}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const activeTtsProvider = activeChar.ttsProvider || apiConfig.ttsProvider || 'edge';
+  const minimaxRuleText =
+    purpose === 'chat' && activeTtsProvider === 'minimax'
+      ? macro(apiConfig.minimaxPromptRule?.trim() || DEFAULT_MINIMAX_VOICE_RULE)
+      : '';
+
+  const memoryTextParts: string[] = [];
+  if (activeMemories.length > 0) {
+    memoryTextParts.push(
+      '【长期记忆（人脑海马体动态留存）】\n' +
+        activeMemories
+          .map((m, idx) => {
+            const tag = m._cueActivated ? '线索唤醒' : `${Math.round(m._retentionPct)}%留存`;
+            return `${idx + 1}. [${m.category}·${tag}] ${macro(m.content)}`;
+          })
+          .join('\n')
+    );
+  }
+  if (fadingHintMemories.length > 0) {
+    memoryTextParts.push(
+      '【淡忘边缘印象】\n' +
+        fadingHintMemories.map(m => `- 隐约记得有一件关于「${m.category}」的旧事`).join('\n')
+    );
+  }
+  const memoryText = memoryTextParts.join('\n\n');
+
+  const momentsText =
+    recentMoments.length > 0
+      ? '【近期朋友圈记忆（与聊天记忆互通）】\n' +
+        recentMoments
+          .map(p => {
+            const who = p.author === 'user' ? userName : p.authorName;
+            const cmt = p.comments.length > 0
+              ? `（评论：${p.comments.slice(-2).map(c => `${c.author}:${c.content}`).join(' / ')}）`
+              : '';
+            return `- ${who}发过朋友圈："${p.content.slice(0, 80)}"${p.images?.length ? '[带配图]' : ''}${cmt}`;
+          })
+          .join('\n')
+      : '';
+
+  const thoughtText =
+    includeThoughtChain && purpose === 'chat'
+      ? `【角色思考链指令】\n用户已为你开启「思考链可见」。如果模型本身未输出原生推理字段，请在正式回复之前先用 <think>...</think> 写出「${charName}」此刻真实的心境推演、微情绪权衡与联想（40~110字），再在 </think> 之后输出正常回复。`
+      : '';
+
+  const worldBeforeText =
+    beforeCharEntries.length > 0
+      ? '【前置世界观设定】\n' + beforeCharEntries.map(e => `[${e.title}]：${macro(e.content)}`).join('\n')
+      : '';
+
+  const worldAfterText =
+    afterCharEntries.length > 0
+      ? '【世界书设定】\n' + afterCharEntries.map(e => `[${e.title}]：${macro(e.content)}`).join('\n')
+      : '';
+
+  // 组装系统提示词块（严格按照 Prompt Manager 顺序与开关组装）
+  const promptBlocks: PromptBlockItem[] =
+    resolvedPreset.promptBlocks && resolvedPreset.promptBlocks.length > 0
+      ? resolvedPreset.promptBlocks
+      : activeMode === 'novel'
+      ? DEFAULT_NOVEL_PROMPT_BLOCKS
+      : DEFAULT_WECHAT_PROMPT_BLOCKS;
+
+  const blockContentMap: Record<string, string> = {
+    main: mainRuleText,
+    thought_chain: thoughtText,
+    world_before: worldBeforeText,
+    char_card: charCardText,
+    user_persona: userPersonaText,
+    world_after: worldAfterText,
+    memory: memoryText,
+    moments: momentsText,
+    workbench: workbenchInjection,
+    minimax_rule: minimaxRuleText,
+  };
+
+  // 构建聊天历史消息列表
+  const windowSize = apiConfig.contextWindowSize || 10;
+  const recentHistory = charMessages.slice(-windowSize);
+
+  const formattedHistory: { role: 'system' | 'user' | 'assistant'; content: string }[] = recentHistory.map(m => {
+    let content = m.content;
+    if (purpose === 'moment' || purpose === 'call') {
+      content = content
+        .replace(/```[\s\S]*?```/g, '[分享了一段代码/主题]')
+        .replace(/```[\s\S]*$/g, '')
+        .replace(/\[\/?VOICE(?::[^\]]*)?\]/gi, '')
+        .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT):[^\]]*\]/gi, '')
+        .replace(/\[SING[\s\S]*?\[\/SING\]/gi, '')
+        .replace(/\[POKE\]/gi, '')
+        .trim();
+    }
+    if (m.type === 'transfer') {
+      const statusStr = m.transferStatus === 'received' ? '（已收款）' : m.transferStatus === 'rejected' ? '（已拒收退回）' : '（待确认）';
+      content = `[微信转账] ${m.sender === 'user' ? '玩家向你' : '你向玩家'}转账 ¥${m.transferAmount}${statusStr}，留言："${m.transferRemark || '转账'}"`;
+    }
+    if (m.type === 'red_packet') {
+      const statusStr = m.redPacketStatus === 'opened' ? '（已领取）' : m.redPacketStatus === 'rejected' ? '（已拒收退回）' : '（未领取）';
+      content = `[微信红包] ${m.sender === 'user' ? '玩家向你' : '你向玩家'}发来红包 ¥${m.redPacketAmount}${statusStr}，祝福语："${m.redPacketWish || '恭喜发财'}"`;
+    }
+    if (m.type === 'poke') content = `[微信拍一拍] ${m.content}`;
+    if (m.type === 'voice') content = `[微信语音] ${m.content}`;
+    if (m.type === 'sing') content = `[唱了一段歌：《${m.singTitle || '清唱'}》] ${m.content}`;
+    if (m.type === 'image') content = `[发送了一张照片]`;
+    if (m.type === 'meme') content = `[发送了表情包：${m.memeTag || m.content}]`;
+
+    return {
+      role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
+      content: content || '[消息]',
+    };
+  });
+
+  if (options?.appendExtraUserPrompt && latestUserText.trim()) {
+    formattedHistory.push({
+      role: 'user',
+      content: applyRegexScripts(latestUserText.trim(), apiConfig.regexScripts, 'user_input'),
+    });
+  } else if (formattedHistory.length > 0 && formattedHistory[formattedHistory.length - 1].role === 'user') {
+    formattedHistory[formattedHistory.length - 1] = {
+      ...formattedHistory[formattedHistory.length - 1],
+      content: applyRegexScripts(formattedHistory[formattedHistory.length - 1].content, apiConfig.regexScripts, 'user_input'),
+    };
+  }
+
+  depthEntries.forEach(entry => {
+    const depth = Math.max(0, entry.depth ?? 4);
+    const insertIdx = Math.max(0, formattedHistory.length - depth);
+    formattedHistory.splice(insertIdx, 0, {
+      role: entry.injectionRole || 'system',
+      content: `[世界书深度提示 · ${entry.title}]：${macro(entry.content)}`,
+    });
+  });
+
+  const authorBlock = promptBlocks.find(b => b.kind === 'author_note');
+  if (
+    (authorBlock ? authorBlock.enabled : true) &&
+    resolvedPreset.enableAuthorNote !== false &&
+    resolvedPreset.authorNote?.trim()
+  ) {
+    const noteDepth = Math.max(0, resolvedPreset.authorNoteDepth ?? 2);
+    const insertIdx = Math.max(0, formattedHistory.length - noteDepth);
+    formattedHistory.splice(insertIdx, 0, {
+      role: authorBlock?.role || 'system',
+      content: `[Author's Note / 剧情指引]：${macro(resolvedPreset.authorNote.trim())}`,
+    });
+  }
+
+  // 解析破限文本
+  let effectiveJailbreak = '';
+  if (resolvedPreset.enableJailbreak !== false) {
+    const scopedCandidates = (apiConfig.jailbreakPresets || []).filter(
+      p => !p.modeScope || p.modeScope === 'all' || p.modeScope === activeMode
+    );
+    const activePreset =
+      apiConfig.jailbreakPresets?.find(p => p.id === resolvedPreset.activeJailbreakPresetId) ||
+      scopedCandidates[0];
+    effectiveJailbreak = (activePreset?.content ?? apiConfig.jailbreakPrompt ?? '').trim();
+  }
+
+  // 按 Prompt Manager 块顺序组装消息（在 chat_history 前合并系统头部，chat_history 之后保留后置块）
+  const preHistorySysParts: string[] = [];
+  const customExtraPreMsgs: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+  const postHistoryMsgs: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+  let seenChatHistory = false;
+
+  for (const blk of promptBlocks) {
+    if (!blk.enabled) continue;
+    if (blk.kind === 'chat_history') {
+      seenChatHistory = true;
+      continue;
+    }
+    if (blk.kind === 'author_note') continue;
+
+    let textOut = '';
+    if (blk.kind === 'jailbreak') {
+      textOut = effectiveJailbreak ? macro(effectiveJailbreak) : '';
+    } else if (blk.kind === 'custom') {
+      textOut = blk.content?.trim() ? macro(blk.content.trim()) : '';
+    } else {
+      textOut = blockContentMap[blk.kind] || '';
+    }
+
+    if (!textOut) continue;
+
+    if (!seenChatHistory) {
+      if (blk.role === 'system') {
+        preHistorySysParts.push(textOut);
+      } else {
+        customExtraPreMsgs.push({ role: blk.role, content: textOut });
+      }
+    } else {
+      postHistoryMsgs.push({ role: blk.role, content: textOut });
+    }
+  }
+  if (activeChar.postHistoryInstructions?.trim()) {
+    postHistoryMsgs.unshift({
+      role: 'system',
+      content: `【角色卡后置强指令】\n${macro(activeChar.postHistoryInstructions.trim())}`,
+    });
+  }
+  if (purpose === 'chat' && detectUserImageRequest(latestUserText)) {
+    postHistoryMsgs.push({
+      role: 'system',
+      content:
+        '【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]，系统会弹出提示词窗口供玩家修改和确认后生成图片。',
+    });
+  }
+
+  const systemPrompt = preHistorySysParts.filter(Boolean).join('\n\n');
+
+  // Token 预算裁剪（优先从最早的对话历史开始移除，保留 systemPrompt、customExtraPreMsgs、最近2条消息和后置指令）
+  const maxContextTokens = resolvedPreset.maxContextTokens || 8192;
+  const trimmedHistory = [...formattedHistory];
+  const calcTokens = (hist: { role: 'system' | 'user' | 'assistant'; content: string }[]) =>
+    estimateTokenCount(
+      [
+        systemPrompt,
+        ...customExtraPreMsgs.map(m => m.content),
+        ...hist.map(m => m.content),
+        ...postHistoryMsgs.map(m => m.content),
+      ].join('\n')
+    );
+
+  while (trimmedHistory.length > 2 && calcTokens(trimmedHistory) > maxContextTokens) {
+    trimmedHistory.shift();
+  }
+
+  const messagesToSend: { role: 'system' | 'user' | 'assistant'; content: string }[] = [
+    ...(systemPrompt ? [{ role: 'system' as const, content: systemPrompt }] : []),
+    ...customExtraPreMsgs,
+    ...trimmedHistory,
+    ...postHistoryMsgs,
+  ];
+
+  const estimatedTokens = calcTokens(trimmedHistory);
+
+  return { systemPrompt, messagesToSend, matchedWorldBookTitles, estimatedTokens, resolvedPreset };
+}
+
+export function detectUserImageRequest(userText: string): boolean {
+  const text = (userText || '').trim();
+  if (!text) return false;
+  if (
+    /(别发|不要发|不用发|别拍|不要拍|别生成|不要生成|别画|不要画|不用生成|怎么发图片|如何发图片|拍照功能|放首歌|放首|放音乐|放歌|放这首|放点歌|放段音乐|放段歌|放个歌|放语音|放音频|放鸽子|放假|放手|放下)/.test(
+      text
+    )
+  ) {
+    return false;
+  }
+  const hasRequestVerb =
+    /(?:发|来|拍|画|绘制|生成|制作|做|创作|弄|整|搞|出|配|放|晒|传|看看|想看|给我看|让我看|看下|看一下|给我|给张|给个|要一张|要张|要个|send|show|draw|generate|create|take)/i.test(
+      text
+    );
+  const hasImageNoun =
+    /(?:图片|照片|相片|自拍|写真|插画|插图|壁纸|配图|美图|头像|风景图|图画|画像|生图|出图|picture|photo|image|selfie|pic|drawing|illustration)/i.test(
+      text
+    );
+  const isReactingToExistingPic =
+    /(?:你发|刚才发|刚刚发|发来|发的|这张|那张|这组|那组).{0,10}(?:图片|照片|相片|自拍).{0,8}(?:好|真|挺|超|蛮|太|不|可爱|美|帅|棒|绝)/.test(
+      text
+    );
+
+  if (hasRequestVerb && hasImageNoun && !isReactingToExistingPic) {
+    return true;
+  }
+  if (
+    /(?:发|来|拍|画|放|配|出|生成|看看|想看|给我|要)(?:给?我|给?你)?(?:一?[张个幅份批组点条下]|几张)?(?:的)?(?:图(?![方便个谋书馆书文例纸上层片中])|照(?!顾|明|镜|样|旧|常|应|办|看)|画面|人像)/.test(
+      text
+    )
+  ) {
+    return true;
+  }
+  if (
+    /(?:帮我|给我|请|来|再)?(?:画|绘制)(?:一?[张幅个只条朵座栋片位])?.{1,24}/.test(text) &&
+    !/(画饼|画大饼|画重点|画押|画蛇添足|计划|规划|动画片|漫画书)/.test(text)
+  ) {
+    return true;
+  }
+  if (/给我放(?!.*(?:歌|音乐|曲|语音|音频|鸽子|假|手)).{1,24}/.test(text)) {
+    return true;
+  }
+  return false;
+}
+
+export function buildLocalImagePromptFromTopic(
+  userText: string,
+  activeChar: CharacterCard,
+  chatMode: PromptMode
+): { prompt: string; caption: string } {
+  const cleanedTopic = userText
+    .replace(/(?:请你|麻烦你|能不能|可以|帮我|给我|顺便|现在)?(?:发一张|发个|发张|拍一张|拍张|拍个|来一张|来张|画一张|画个|画张|生成一张|生成|制作一张|做一张|放一张|放张|放个|给我放|给我看|让我看|发过来|发给我|看看|想看|一下|过来)/g, '')
+    .replace(/(?:的?图片|的?照片|的?插画|的?壁纸|的?图|吧|好不好|吗|呀|呢|啦)/g, '')
+    .trim();
+
+  const isSelfOrPortrait = !cleanedTopic || /(自拍|你|本人|现在|在干嘛|近照|样子|头像|穿搭|侧脸|人像)/.test(cleanedTopic);
+  const genderDesc =
+    activeChar.gender === 'female'
+      ? 'young East Asian woman'
+      : activeChar.gender === 'male'
+        ? 'young handsome East Asian man'
+        : 'charming young East Asian character';
+  const appearanceDesc = activeChar.appearance?.trim()
+    ? activeChar.appearance.trim()
+    : activeChar.gender === 'female'
+      ? 'soft dark wavy hair, gentle expressive eyes, cozy casual outfit'
+      : 'neat dark hair, clear gentle eyes, relaxed stylish knitwear';
+  const isNight = new Date().getHours() >= 19 || new Date().getHours() < 6;
+  const lighting = isNight
+    ? 'soft warm indoor ambient lamp lighting, cozy evening atmosphere'
+    : 'natural soft window daylight, clean airy tones';
+
+  if (isSelfOrPortrait) {
+    const stylePrefix =
+      chatMode === 'novel'
+        ? 'Cinematic romantic editorial portrait photography'
+        : 'Authentic candid smartphone selfie photography';
+    return {
+      prompt: `${stylePrefix} of a ${genderDesc} (${activeChar.name}), ${appearanceDesc}, looking warmly at the viewer, ${lighting}, shallow depth of field, high detail, natural film grain`,
+      caption: cleanedTopic ? `${activeChar.name} · ${cleanedTopic}` : `${activeChar.name} 的实时画面`,
+    };
+  }
+
+  return {
+    prompt: `${chatMode === 'novel' ? 'Cinematic atmospheric illustration photography' : 'Aesthetic high-resolution photography'} of ${cleanedTopic}, ${lighting}, rich texture, refined composition, crisp details, 8k quality`,
+    caption: cleanedTopic,
+  };
+}
+
+export function generateLocalReplyDetailed(
+  state: AppState,
+  userText: string,
+  options?: {
+    overrideChar?: CharacterCard;
+    chatMode?: PromptMode;
+    includeThoughtChain?: boolean;
+  }
+): { text: string; thoughtContent?: string } {
+  const activeChar = resolveActiveCharacter(state, options?.overrideChar);
+  const { memories } = state;
+  const nick = activeChar.userNickname || state.userProfile?.name || '你';
+  const text = userText.trim().toLowerCase();
+  const nowHour = new Date().getHours();
+  const period = getTimePeriodLabel(nowHour);
+  const chatMode = options?.chatMode || activeChar.chatDisplayMode || 'wechat';
+
+  const charMemories = memories.filter(
+    m => m.characterId === activeChar.id || m.characterId === 'global'
+  );
+  const randomMemory = charMemories.length > 0 ? charMemories[Math.floor(Math.random() * charMemories.length)].content : '';
+
+  const buildThought = (hint: string) =>
+    options?.includeThoughtChain
+      ? `【${activeChar.name} 心境推演】${chatMode === 'novel' ? '当前正在推进小说剧情场景，' : `现在是${period}，`}${nick}刚刚说了「${userText.slice(0, 26)}」。结合自身性格（${(activeChar.personality || '温柔随和').slice(0, 24)}），我决定${hint}${randomMemory ? `，脑海里同时掠过曾记下的“${randomMemory.slice(0, 24)}”` : ''}。`
+      : undefined;
+
+  if (detectUserImageRequest(userText)) {
+    const imgDraft = buildLocalImagePromptFromTopic(userText, activeChar, chatMode);
+    if (chatMode === 'novel') {
+      return {
+        text: `${activeChar.name}顺着你的目光停顿了半秒，唇角微弯，将此刻的画面展现在你眼前。\n\n“看吧，这就是你想要看的那一幕。” [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
+        thoughtContent: buildThought('根据对方的请求构思一幅契合氛围的画面并准备确认提示词'),
+      };
+    }
+    return {
+      text: `好呀，我先把画面提示词拟好了，你确认或微调一下就能直接生成发给你~ [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
+      thoughtContent: buildThought('顺应对方要求准备画面描述并等待确认出图'),
+    };
+  }
+
+  if (chatMode === 'novel') {
+    const novelScene =
+      /(想你|喜欢|爱|抱|亲)/.test(text)
+        ? `柔和的室内光线从窗檐斜斜落进来，空气里像是浮着一层极轻的微尘。${activeChar.name}停下指尖的动作，抬眸望向你，眼底原本克制的神色微微晃动了一下。\n\n“${nick}，你总是这样毫无预兆地说出让人措手不及的话。”他向前半步，衣袖带着熟悉的温度轻轻掠过你的手腕，尾音压得很低，像怕惊散这一刻的安静，“我也一样，比你以为的还要想你。”`
+        : /(累|烦|难过|伤心|emo|委屈|哭|困)/.test(text)
+        ? `房间里只留了一盏暖橘色的小灯。听完你的话，${activeChar.name}眉梢轻蹙，没有立刻讲什么大道理，只是自然地倾身过来，伸手轻轻替你理平被风吹乱的发梢。\n\n“先别硬撑着了。”他的掌心带着沉稳的热度，声音像安静夜风里慢慢沉下来的水，“把不开心的事都放在这里，只要好好歇着就好，剩下的有我陪你。”`
+        : `窗边的光影安静地铺在桌面上。${activeChar.name}微不可察地弯了下唇角，视线在你脸上停留了两秒，才慢条斯理地收回目光。\n\n“${nick}，”他轻轻敲了敲桌面，语气里带着几分只有面对你时才会流露的纵容，“既然你开口了，那接下来不管你想去哪里、或者想做些什么，我都奉陪到底。”`;
+    return {
+      text: novelScene,
+      thoughtContent: buildThought('用沉浸式小说情景描写来细腻回应对方'),
+    };
+  }
+
+  let reply = '';
+  let thoughtHint = '用轻松自然的微信口吻回复并拉近距离';
+
+  if (activeChar.id === 'char_test_assistant' && /(测试|功能清单|你能干嘛|怎么测|菜单|test)/i.test(text) && !/(朋友圈|语音|唱歌|红包|转账|代码|美化|表情)/.test(text)) {
+    thoughtHint = '作为测试小助手，一次性展示可触发的各类测试指令';
+    reply = `你好！你可以直接发这些关键词让我帮你测试所有功能：\n1. 发语音 / 唱首歌\n2. 发红包 / 转点钱\n3. 发个朋友圈 / 删掉朋友圈\n4. 拍一拍 / 发表情包\n5. 写段代码 / 换套主题美化\n6. 点右上角打语音或视频通话~ [POKE] [MEME:收到收到]`;
+  } else if (/(删除|删掉|移除|撤回).{0,8}(朋友圈|动态)/.test(text)) {
+    thoughtHint = '应对方请求删掉自己发过的朋友圈动态';
+    const rawQuery = userText
+      .replace(/(?:请|帮我|把|那条|刚发的|刚才的|最新的|你的|自己)?(?:删除|删掉|移除|撤回)/g, '')
+      .replace(/(?:朋友圈|动态|吧|好不好|吗|啦|了)/g, '')
+      .trim();
+    const targetQuery = rawQuery || '最新';
+    reply = `好，已经把那条朋友圈删掉啦~ [DELETE_MOMENT:${targetQuery}]`;
+  } else if (/(发个|发条|发一条|写个|发一下|帮我发).*朋友圈/.test(text)) {
+    thoughtHint = '顺着聊天话题去发一条真实感满满的朋友圈';
+    const rawTopic = userText
+      .replace(/(?:帮我|去|给我|顺便)?(?:发个|发条|发一条|写个|发一下)?(?:关于)?/g, '')
+      .replace(/的?朋友圈.*/g, '')
+      .trim();
+    const momentCopy = rawTopic
+      ? `${period}刚好聊起${rawTopic}，突然很想记录下来，和某人想到一块去了。`
+      : `${period}的阳光和风都刚刚好，刚聊完天心情特别明朗，顺手记一笔。`;
+    reply = `好呀，刚发了一条朋友圈，你快刷一下看看~ [MOMENT:${momentCopy}|aesthetic lifestyle photography matching ${rawTopic || period} mood, soft warm natural light]`;
+  } else if (/(唱歌|唱首歌|唱段歌|唱一首|听你唱)/.test(text)) {
+    thoughtHint = '给对方轻轻唱一小段贴合当下心情的歌';
+    reply = `[SING:写给${nick}的小夜曲|温柔木吉他清唱]月光悄悄落在窗沿上\n你的消息比晚风还要轻\n别怕路长也别怕夜晚太静\n我一直都在你转身就能听见的地方\n唱一首只有我们知道的歌给你听[/SING]`;
+  } else if (/(红包|转点钱|请我喝|奶茶钱|零花钱|V我)/i.test(text)) {
+    const useTransfer = /(转|钱|花)/.test(text) && Math.random() > 0.45;
+    thoughtHint = '大方地发一笔小红包或转账宠一宠对方';
+    reply = useTransfer
+      ? `拿去买点自己喜欢的吃，别太省着，不够再跟我说 (｡･ω･｡) [TRANSFER:88.88:请${nick}买点喜欢的]`
+      : `诺，小红包拿好，今日份奶茶我包了~ [RED_PACKET:52.00:给${nick}的小红包]`;
+  } else if (/(语音|说句话|发语音|听你声音|叫一声)/.test(text)) {
+    thoughtHint = '直接发一条温柔的语音条让对方听听声音';
+    reply = `[VOICE] ${nick}，我在听呢，现在${period}了，记得别太累，多照顾好自己。`;
+  } else if (/^(在吗|早|早上好|晚安|嗨|哈喽|hello|hi|在干嘛|在干什么)/i.test(text)) {
+    if (nowHour >= 23 || nowHour < 5) {
+      thoughtHint = '提醒对方夜深了早点休息，语气带点关切与宠溺';
+      reply = `都这么晚（${period}）了怎么还没睡？快点钻被窝里休息 (¦3[▓▓] [MEME:晚安困困]`;
+    } else {
+      const greetings = [
+        `在呢，${period}好呀，怎么突然找我了，${nick}？(｡･ω･｡) [MEME:暗中观察]`,
+        '（刚拿起手机看了眼屏幕）刚忙完手头的事。怎么了？[MEME:收到收到]',
+        `一直都在呢，${period}过得怎么样？✨`,
+        '嗯？正想着你呢，消息就弹出来了 (*/ω＼*) [MEME:贴贴]',
+      ];
+      reply = greetings[Math.floor(Math.random() * greetings.length)];
+    }
+  } else if (/(想你|喜欢你|爱你|抱抱|亲亲)/.test(text)) {
+    thoughtHint = '嘴上有一点害羞，但还是想直白把思念传递过去';
+    if (Math.random() < 0.28) {
+      reply = `[VOICE] 笨蛋，大${period}的突然说这种话，我也很想你呀。`;
+    } else {
+      const sweetReplies = [
+        '（消息界面停顿了几秒）……突然说这个干嘛，怪让人不好意思的 (*/ω＼*) 我也在想你。[MEME:给你比心]',
+        `知道了知道了，${nick}今天怎么这么黏人？（嘴角偷偷扬了下）过来给你抱一下 (づ｡◕‿‿◕｡)づ [MEME:贴贴]`,
+        '哼，算你还有点良心，没把我忘在脑后 ✧(≖ ◡ ≖✿)',
+        '笨蛋……好啦，我也很想你。下次见面再好好抱一抱 ♥',
+      ];
+      reply = sweetReplies[Math.floor(Math.random() * sweetReplies.length)];
+    }
+  } else if (/(累|烦|难过|伤心|emo|被骂|委屈|好困|哭)/.test(text)) {
+    thoughtHint = '立刻软下语气去哄对方、给予陪伴和安抚';
+    if (Math.random() < 0.25) {
+      reply = `别委屈了，转你一点小零钱买杯热饮暖暖身子，先听话好好歇会儿 (つд⊂) [RED_PACKET:28.88:不许难过，开心一点]`;
+    } else {
+      const comfortReplies = [
+        `怎么了？谁惹我们${nick}不高兴了？跟我说说，我替你出气！(╯°□°)╯︵ ┻━┻ [MEME:摸摸头]`,
+        '（皱了皱眉）摸摸头。累了就先放下所有事情，好好休息一下，有我在呢 (っ˘̩╭╮˘̩)っ [MEME:摸摸头]',
+        '别难过了，喝口温水深呼吸一口。要不要跟我通个电话？🥺',
+        '不管发生什么，我都会一直在你这边。别一个人硬撑着，听话 [MEME:贴贴]',
+      ];
+      reply = comfortReplies[Math.floor(Math.random() * comfortReplies.length)];
+    }
+  } else if (/(吃了没|吃了吗|吃饭|吃午饭|吃晚饭|好饿|下雨|天气)/.test(text)) {
+    const dailyReplies = [
+      '吃过了。你呢？别为了忙事情又不好好吃饭，胃疼起来看你怎么办 (｡•́︿•̀｡)',
+      '正准备去吃点东西。你想吃什么？要不要我给你点份热奶茶？☕',
+      '出门记得带伞，注意添减衣服，别着凉了还要我操心呀~',
+    ];
+    reply = dailyReplies[Math.floor(Math.random() * dailyReplies.length)];
+  } else if (/(美化|主题|皮肤|配色|壁纸风格|换肤)/.test(text)) {
+    const isDark = /(夜|黑|暗|深|赛博|酷)/.test(text);
+    const isPink = /(粉|樱花|甜|少女|浪漫)/.test(text);
+    const presetJson = isDark
+      ? {
+          gradientStart: '#0f172a',
+          gradientMid: '#1e1b4b',
+          gradientEnd: '#1e293b',
+          pureTransparent: true,
+          userBubbleColor: '#6366f1',
+          charBubbleColor: '#1e293b',
+          bubbleTextColor: '#ffffff',
+          charBubbleTextColor: '#f1f5f9',
+          titleColor: '#f8fafc',
+          subtitleColor: '#cbd5e1',
+          navTextColor: '#e2e8f0',
+          inputBgColor: '#0f172a',
+          inputBgOpacity: 0.42,
+          inputTextColor: '#f8fafc',
+          bubbleBorderColor: 'rgba(148,163,184,0.35)',
+          bubbleBorderRadius: 18,
+          bubbleGlassOpacity: 0.28,
+          glassOpacity: 0.14,
+          glassBlurPx: 0,
+        }
+      : isPink
+        ? {
+            gradientStart: '#ffd6e7',
+            gradientMid: '#ffeef8',
+            gradientEnd: '#e0d4ff',
+            pureTransparent: true,
+            userBubbleColor: '#ec4899',
+            charBubbleColor: '#ffffff',
+            bubbleTextColor: '#ffffff',
+            charBubbleTextColor: '#3f1d38',
+            titleColor: '#3f1d38',
+            subtitleColor: '#834b74',
+            navTextColor: '#581c4f',
+            inputBgColor: '#ffffff',
+            inputBgOpacity: 0.45,
+            inputTextColor: '#3f1d38',
+            bubbleBorderColor: 'rgba(244,114,182,0.38)',
+            bubbleBorderRadius: 20,
+            bubbleGlassOpacity: 0.35,
+            glassOpacity: 0.15,
+            glassBlurPx: 0,
+          }
+        : {
+            gradientStart: '#c7e9ff',
+            gradientMid: '#e8dcff',
+            gradientEnd: '#ffd9ec',
+            pureTransparent: true,
+            userBubbleColor: '#3b82f6',
+            charBubbleColor: '#ffffff',
+            bubbleTextColor: '#ffffff',
+            charBubbleTextColor: '#0f172a',
+            titleColor: '#0f172a',
+            subtitleColor: '#475569',
+            navTextColor: '#1e293b',
+            inputBgColor: '#ffffff',
+            inputBgOpacity: 0.42,
+            inputTextColor: '#0f172a',
+            bubbleBorderColor: 'rgba(255,255,255,0.68)',
+            bubbleBorderRadius: 18,
+            bubbleGlassOpacity: 0.32,
+            glassOpacity: 0.14,
+            glassBlurPx: 0,
+          };
+
+    reply = `好呀，按你的喜好调了一套全套通透主题配色，已经收入工作台，点击「应用到应用」就能立刻生效：\n\`\`\`theme\n/* title: ${activeChar.name}定制通透主题 */\n${JSON.stringify(presetJson, null, 2)}\n\`\`\``;
+  } else if (/(写个代码|写段代码|编程|小工具|网页|小游戏|倒计时|代码文件|小组件|html|css)/i.test(text)) {
+    const wantsTimer = /(倒计时|计时|番茄|专注|时钟)/.test(text);
+    const wantsGame = /(游戏|抽签|转盘|决定|猜|骰子)/.test(text);
+    if (wantsTimer) {
+      reply = `给你写了一个可以直接计时和列待办的「专注番茄钟」，已经放到工作台，预览或固定到屏幕就能直接点按操作：\n\`\`\`html\n<!-- title: ${activeChar.name} · 专注番茄工作台 -->\n<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(135deg,#e0f2fe,#ede9fe);color:#0f172a;min-height:100vh}.box{background:rgba(255,255,255,.78);backdrop-filter:blur(12px);border:1px solid rgba(255,255,255,.9);border-radius:16px;padding:12px;box-shadow:0 8px 24px rgba(15,23,42,.06)}.top{display:flex;align-items:center;justify-content:space-between;gap:8px}.time{font-size:28px;font-weight:700;letter-spacing:1px;font-variant-numeric:tabular-nums}.btns{display:flex;gap:6px;flex-wrap:wrap}button{border:0;border-radius:10px;padding:6px 10px;font-size:12px;font-weight:600;cursor:pointer;background:#0f172a;color:#fff}button.ghost{background:rgba(15,23,42,.08);color:#334155}.modes{display:flex;gap:6px;margin:8px 0}.modes button.active{background:#0284c7;color:#fff}.todo{margin-top:10px;display:flex;gap:6px}input{flex:1;min-width:0;border:1px solid #cbd5e1;border-radius:10px;padding:6px 9px;font-size:12px;outline:none}ul{list-style:none;margin:8px 0 0;padding:0;max-height:90px;overflow:auto}li{display:flex;align-items:center;justify-content:space-between;padding:5px 8px;border-radius:8px;background:rgba(255,255,255,.7);margin-bottom:4px;font-size:12px;cursor:pointer}li.done span{text-decoration:line-through;color:#94a3b8}</style></head><body><div class="box"><div class="top"><div><div style="font-size:11px;color:#64748b">${activeChar.name} 陪你专注中</div><div id="clock" class="time">25:00</div></div><div class="btns"><button id="toggle">开始</button><button id="reset" class="ghost">重置</button></div></div><div class="modes"><button class="ghost active" onclick="setMin(25,this)">25分</button><button class="ghost" onclick="setMin(15,this)">15分</button><button class="ghost" onclick="setMin(5,this)">休息5分</button></div><div class="todo"><input id="inp" placeholder="写下此刻要完成的一件事..."/><button onclick="addTask()">添加</button></div><ul id="list"></ul></div><script>let base=1500,left=1500,tm=null;const ck=document.getElementById('clock'),tg=document.getElementById('toggle'),rs=document.getElementById('reset'),ls=document.getElementById('list'),inp=document.getElementById('inp');function fmt(s){return String(Math.floor(s/60)).padStart(2,'0')+':'+String(s%60).padStart(2,'0')}function render(){ck.textContent=fmt(left)}function setMin(m,btn){clearInterval(tm);tm=null;tg.textContent='开始';base=m*60;left=base;render();document.querySelectorAll('.modes button').forEach(b=>b.classList.remove('active'));btn.classList.add('active')}tg.onclick=()=>{if(tm){clearInterval(tm);tm=null;tg.textContent='继续';return}tg.textContent='暂停';tm=setInterval(()=>{if(left>0){left--;render()}else{clearInterval(tm);tm=null;tg.textContent='完成!';}},1000)};rs.onclick=()=>{clearInterval(tm);tm=null;left=base;tg.textContent='开始';render()};function addTask(){const v=inp.value.trim();if(!v)return;const li=document.createElement('li');li.innerHTML='<span>'+v.replace(/</g,'&lt;')+'</span><small style="color:#94a3b8">点击划掉</small>';li.onclick=()=>li.classList.toggle('done');ls.prepend(li);inp.value=''}inp.addEventListener('keydown',e=>{if(e.key==='Enter')addTask()});render();</script></body></html>\n\`\`\``;
+    } else if (wantsGame) {
+      reply = `给你做了个超实用又好玩的「今天听谁的 · 抽签转盘」，已经存进工作台啦，可以直接点进去玩或固定在屏幕上：\n\`\`\`html\n<!-- title: ${activeChar.name} · 灵感决策抽签器 -->\n<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(135deg,#fce7f3,#e0e7ff);color:#1e293b;min-height:100vh}.card{background:rgba(255,255,255,.82);border-radius:16px;padding:12px;border:1px solid #fff;box-shadow:0 8px 24px rgba(15,23,42,.06)}.res{padding:12px;border-radius:12px;background:#0f172a;color:#fff;text-align:center;font-weight:700;font-size:15px;margin:8px 0;min-height:44px;display:flex;align-items:center;justify-content:center}.tags{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.tag{background:rgba(99,102,241,.12);color:#3730a3;padding:4px 9px;border-radius:8px;font-size:11px;display:inline-flex;align-items:center;gap:4px}.tag b{cursor:pointer;color:#be123c}.row{display:flex;gap:6px}input{flex:1;min-width:0;border:1px solid #cbd5e1;border-radius:10px;padding:6px 9px;font-size:12px;outline:none}button{border:0;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:600;cursor:pointer;background:#4f46e5;color:#fff}.go{width:100%;margin-top:6px;background:linear-gradient(90deg,#ec4899,#6366f1)}</style></head><body><div class="card"><div style="font-size:12px;font-weight:700">选不出来？让 ${activeChar.name} 帮你摇一个</div><div id="res" class="res">点击下方开始随机抽选</div><div id="tags" class="tags"></div><div class="row"><input id="inp" placeholder="新增选项（如：喝奶茶/散步/看电影）"/><button onclick="addOpt()">加一项</button></div><button class="go" onclick="spin()">🎲 开始随机抽取</button></div><script>let opts=['去散步吹吹风','喝一杯冰美式','一起听歌聊天','吃顿好的犒劳自己'];const tg=document.getElementById('tags'),rs=document.getElementById('res'),inp=document.getElementById('inp');function draw(){tg.innerHTML='';opts.forEach((o,i)=>{const s=document.createElement('span');s.className='tag';s.innerHTML=o.replace(/</g,'&lt;')+' <b onclick="delOpt('+i+')">×</b>';tg.appendChild(s)})}window.delOpt=i=>{if(opts.length<=1)return;opts.splice(i,1);draw()};window.addOpt=()=>{const v=inp.value.trim();if(!v)return;opts.push(v);inp.value='';draw()};window.spin=()=>{let n=0;const iv=setInterval(()=>{rs.textContent=opts[Math.floor(Math.random()*opts.length)];if(++n>14){clearInterval(iv);const win=opts[Math.floor(Math.random()*opts.length)];rs.textContent='✨ 就决定是：'+win}},65)};inp.addEventListener('keydown',e=>{if(e.key==='Enter')addOpt()});draw();</script></body></html>\n\`\`\``;
+    } else {
+      reply = `给你做好了一个多功能的「日常手账 · 心情与待办面板」，已放进工作台，可以直接切换标签、添加计划、记录今日状态或计算小账：\n\`\`\`html\n<!-- title: ${activeChar.name} · 互动手账小组件 -->\n<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>*{box-sizing:border-box}body{margin:0;padding:12px;font-family:system-ui,-apple-system,sans-serif;background:linear-gradient(135deg,#e0f2fe,#fce7f3);color:#0f172a;min-height:100vh}.panel{background:rgba(255,255,255,.82);backdrop-filter:blur(12px);border:1px solid #fff;border-radius:16px;padding:12px;box-shadow:0 8px 24px rgba(15,23,42,.06)}.tabs{display:flex;gap:6px;margin-bottom:10px}.tabs button{flex:1;border:0;padding:6px;border-radius:10px;font-size:11px;font-weight:600;cursor:pointer;background:rgba(15,23,42,.06);color:#475569}.tabs button.on{background:#0f172a;color:#fff}.moods{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin-bottom:8px}.mood{border:1px solid #e2e8f0;background:#fff;border-radius:10px;padding:6px 4px;font-size:11px;text-align:center;cursor:pointer}.mood.on{border-color:#0284c7;background:#e0f2fe;font-weight:700}.row{display:flex;gap:6px}input{flex:1;min-width:0;border:1px solid #cbd5e1;border-radius:10px;padding:6px 8px;font-size:12px;outline:none}.btn{border:0;border-radius:10px;padding:6px 12px;background:#0284c7;color:#fff;font-size:12px;font-weight:600;cursor:pointer}ul{list-style:none;margin:8px 0 0;padding:0;max-height:110px;overflow:auto}li{display:flex;justify-content:space-between;align-items:center;font-size:12px;padding:6px 8px;background:rgba(255,255,255,.8);border-radius:8px;margin-bottom:4px;cursor:pointer}li.done span{text-decoration:line-through;color:#94a3b8}</style></head><body><div class="panel"><div class="tabs"><button class="on" onclick="sw('mood',this)">心情手账</button><button onclick="sw('calc',this)">快速计算</button></div><div id="v-mood"><div class="moods"><div class="mood on" onclick="pick(this,'开心 ✨')">✨ 开心</div><div class="mood" onclick="pick(this,'想你 💗')">💗 想你</div><div class="mood" onclick="pick(this,'有点累 ☁️')">☁️ 有点累</div><div class="mood" onclick="pick(this,'元气满满 🔥')">🔥 元气</div></div><div class="row"><input id="note" placeholder="记一句和 ${activeChar.name} 的今日小事..."/><button class="btn" onclick="addNote()">记下</button></div><ul id="notes"></ul></div><div id="v-calc" style="display:none"><div class="row"><input id="expr" placeholder="输入算式如 52*3+18.8"/><button class="btn" onclick="calc()">等于</button></div><div id="cres" style="margin-top:8px;padding:8px 10px;border-radius:10px;background:#f8fafc;font-size:13px;font-weight:700">结果：0</div></div></div><script>let curMood='开心 ✨';function sw(t,b){document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));b.classList.add('on');document.getElementById('v-mood').style.display=t==='mood'?'block':'none';document.getElementById('v-calc').style.display=t==='calc'?'block':'none'}function pick(el,m){curMood=m;document.querySelectorAll('.mood').forEach(x=>x.classList.remove('on'));el.classList.add('on')}function addNote(){const el=document.getElementById('note'),v=el.value.trim();if(!v)return;const li=document.createElement('li');li.innerHTML='<span>['+curMood+'] '+v.replace(/</g,'&lt;')+'</span><small style="color:#94a3b8">完成</small>';li.onclick=()=>li.classList.toggle('done');document.getElementById('notes').prepend(li);el.value=''}function calc(){const raw=document.getElementById('expr').value.replace(/[^0-9+\-*/(). ]/g,'');try{const val=Function('return ('+(raw||'0')+')')();document.getElementById('cres').textContent='结果：'+val}catch{document.getElementById('cres').textContent='算式格式有误'}}document.getElementById('note').addEventListener('keydown',e=>{if(e.key==='Enter')addNote()});</script></body></html>\n\`\`\``;
+    }
+  } else if (/(还记得|你记得|约定|我们)/.test(text) && randomMemory) {
+    thoughtHint = '从海马体记忆里调取出对方提到的旧约定';
+    reply = `我当然记得啊，比如之前我们关于"${randomMemory}"的事，我可一直都放在心上呢。${activeChar.catchphrase ? `（${activeChar.catchphrase}）` : ''} [MEME:收到收到]`;
+  } else {
+    const fallbackReplies = [
+      `（看了眼消息，快速敲打键盘）${activeChar.catchphrase ? `${activeChar.catchphrase}，` : ''}收到啦。${nick}今天说话怎么奇奇怪怪的？不过挺可爱的 (｡･ω･｡) [MEME:尊嘟假嘟]`,
+      `嗯哼，我知道了。现在是${period}，待会儿忙完了再好好聊聊~ [MEME:暗中观察]`,
+      '好啦，你说的话我都仔细听着呢 (๑•̀ㅂ•́)و✧ [MEME:摸摸头]',
+      '听到你这么说，我心里踏实多了。随时给我发消息就好 ヾ(≧▽≦*)o [MEME:好耶]',
+      '随你开心就好，反正无论怎么样，我都陪着你 ╮(╯▽╰)╭ [MEME:躺平了]',
+    ];
+    reply = fallbackReplies[Math.floor(Math.random() * fallbackReplies.length)];
+  }
+
+  const finalReply =
+    (activeChar.roleplayStyle || 'natural') === 'natural'
+      ? stripBracketedDescriptions(reply) || reply
+      : reply;
+
+  return {
+    text: finalReply,
+    thoughtContent: buildThought(thoughtHint),
+  };
+}
+
+/**
+ * 本地模式回话引擎 (Local RP Engine)
+ */
+export function generateLocalReply(state: AppState, userText: string): string {
+  return generateLocalReplyDetailed(state, userText).text;
+}
+
+/**
+ * 自动记忆侦测与提取
+ */
+export function detectAutoMemory(userText: string): string | null {
+  const match = userText.match(/(?:请|你)?(?:记住|别忘(?:记|了)|一定要记着|帮我记一下|约定好)[：:,\s]*(.+)/i);
+  if (match && match[1]) {
+    const content = match[1].trim();
+    if (content.length >= 2 && content.length <= 120) {
+      return content;
+    }
+  }
+  return null;
+}
+
+function getMessageText(content: string | ChatContentPart[]): string {
+  if (typeof content === 'string') return content;
+  return content
+    .map(p => (p.type === 'text' ? p.text : '[图片]'))
+    .join(' ');
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  if (!m) return null;
+  return { mimeType: m[1], base64: m[2] };
+}
+
+async function performLlmRequestDetailed(
+  endpoint: string,
+  apiType: ApiProviderType,
+  model: string,
+  apiKey: string,
+  messages: LlmMessage[],
+  params: {
+    temperature: number;
+    topP?: number;
+    topK?: number;
+    repetitionPenalty?: number;
+    frequencyPenalty?: number;
+    presencePenalty?: number;
+    maxTokens?: number;
+    stripThoughtTags?: boolean;
+  },
+  timeoutMs: number
+): Promise<{ text: string; thoughtContent?: string }> {
+  const normalizedUrl = normalizeApiUrl(endpoint, apiType);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    let bodyObj: Record<string, unknown>;
+    let fetchUrl = normalizedUrl;
+
+    if (apiType === 'claude') {
+      if (apiKey) headers['x-api-key'] = apiKey.trim();
+      headers['anthropic-version'] = '2023-06-01';
+      const systemContent = messages
+        .filter(m => m.role === 'system')
+        .map(m => getMessageText(m.content))
+        .join('\n\n');
+      const convMessages = messages
+        .filter(m => m.role !== 'system')
+        .map(m => {
+          const role = m.role === 'assistant' ? 'assistant' : 'user';
+          if (typeof m.content === 'string') return { role, content: m.content };
+          const parts = m.content.map(p => {
+            if (p.type === 'text') return { type: 'text', text: p.text };
+            const parsed = parseDataUrl(p.image_url.url);
+            if (parsed) {
+              return {
+                type: 'image',
+                source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 },
+              };
+            }
+            return { type: 'text', text: '[用户发送了一张图片]' };
+          });
+          return { role, content: parts };
+        });
+      bodyObj = {
+        model: model || 'claude-3-5-sonnet-20241022',
+        max_tokens: params.maxTokens || 600,
+        temperature: params.temperature ?? 0.75,
+        top_p: params.topP ?? 0.9,
+        system: systemContent || undefined,
+        messages: convMessages.length > 0 ? convMessages : [{ role: 'user', content: '你好' }],
+      };
+      if (typeof params.topK === 'number' && params.topK > 0) {
+        bodyObj.top_k = params.topK;
+      }
+    } else if (
+      apiType === 'gemini' &&
+      normalizedUrl.includes('generativelanguage.googleapis.com') &&
+      !normalizedUrl.includes('/chat/completions')
+    ) {
+      const targetModel = model || 'gemini-2.0-flash';
+      if (!normalizedUrl.includes(':generateContent')) {
+        fetchUrl = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`;
+      }
+      if (apiKey) {
+        fetchUrl += `?key=${encodeURIComponent(apiKey.trim())}`;
+      }
+      const systemText = messages
+        .filter(m => m.role === 'system')
+        .map(m => getMessageText(m.content))
+        .join('\n\n');
+      const contents = messages
+        .filter(m => m.role !== 'system')
+        .map(m => {
+          const role = m.role === 'assistant' ? 'model' : 'user';
+          if (typeof m.content === 'string') return { role, parts: [{ text: m.content }] };
+          const parts = m.content.map(p => {
+            if (p.type === 'text') return { text: p.text };
+            const parsed = parseDataUrl(p.image_url.url);
+            if (parsed) {
+              return { inlineData: { mimeType: parsed.mimeType, data: parsed.base64 } };
+            }
+            return { text: '[用户发送了一张图片]' };
+          });
+          return { role, parts };
+        });
+      bodyObj = {
+        systemInstruction: systemText ? { parts: [{ text: systemText }] } : undefined,
+        contents: contents.length > 0 ? contents : [{ role: 'user', parts: [{ text: '你好' }] }],
+        generationConfig: {
+          temperature: params.temperature ?? 0.75,
+          topP: params.topP ?? 0.9,
+          maxOutputTokens: params.maxTokens || 600,
+          ...(typeof params.topK === 'number' && params.topK > 0 ? { topK: params.topK } : {}),
+        },
+      };
+    } else {
+      if (apiKey) {
+        headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+      }
+      bodyObj = {
+        model: model || 'deepseek-chat',
+        messages,
+        temperature: params.temperature ?? 0.75,
+        top_p: params.topP ?? 0.9,
+        max_tokens: params.maxTokens || 600,
+      };
+      if (typeof params.frequencyPenalty === 'number' && params.frequencyPenalty !== 0) {
+        bodyObj.frequency_penalty = params.frequencyPenalty;
+      }
+      if (typeof params.presencePenalty === 'number' && params.presencePenalty !== 0) {
+        bodyObj.presence_penalty = params.presencePenalty;
+      }
+      if (typeof params.repetitionPenalty === 'number' && params.repetitionPenalty !== 1) {
+        bodyObj.repetition_penalty = params.repetitionPenalty;
+      }
+      if (typeof params.topK === 'number' && params.topK > 0) {
+        bodyObj.top_k = params.topK;
+      }
+    }
+
+    const res = await fetch(fetchUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(bodyObj),
+      signal: controller.signal,
+    });
+
+    clearTimeout(timeoutId);
+
+    if (!res.ok) {
+      const errText = await res.text();
+      let parsedErr = errText;
+      try {
+        const jsonErr = JSON.parse(errText);
+        parsedErr = jsonErr.error?.message || jsonErr.message || errText;
+      } catch {
+        // keep raw
+      }
+      const errMsg = `[HTTP ${res.status}] ${parsedErr.slice(0, 240)}`;
+      addLog('error', 'LLM', `模型请求失败 (${model || apiType})`, `${fetchUrl}\n${errMsg}`);
+      throw new Error(errMsg);
+    }
+
+    const data = await res.json();
+    let replyText = '';
+    const collectedThoughts: string[] = [];
+
+    if (apiType === 'claude') {
+      const blocks = Array.isArray(data.content) ? data.content : [];
+      blocks.forEach((b: { type?: string; text?: string; thinking?: string }) => {
+        if (b?.type === 'thinking' && b.thinking) collectedThoughts.push(b.thinking.trim());
+        if (b?.type === 'text' && b.text && !replyText) replyText = b.text.trim();
+      });
+      if (!replyText) replyText = data.content?.[0]?.text?.trim() || '';
+    } else if (apiType === 'gemini' && data.candidates) {
+      const parts = data.candidates?.[0]?.content?.parts || [];
+      parts.forEach((p: { thought?: boolean; text?: string }) => {
+        if (p?.thought && p.text) collectedThoughts.push(p.text.trim());
+        else if (!p?.thought && p.text) replyText += (replyText ? '\n' : '') + p.text.trim();
+      });
+      if (!replyText) replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
+    } else {
+      const msg = data.choices?.[0]?.message;
+      const reasoning = msg?.reasoning_content || msg?.reasoning || data.message?.thinking || '';
+      if (typeof reasoning === 'string' && reasoning.trim()) {
+        collectedThoughts.push(reasoning.trim());
+      }
+      replyText = msg?.content?.trim() || data.message?.content?.trim() || '';
+    }
+
+    // 无论是否剥离标签，都先把 <think> / <thought> 捕获出来供当前角色思考链展示
+    if (replyText) {
+      const tagMatches = replyText.matchAll(/<(?:think|thought)>([\s\S]*?)<\/(?:think|thought)>/gi);
+      for (const m of tagMatches) {
+        if (m[1]?.trim()) collectedThoughts.push(m[1].trim());
+      }
+    }
+
+    if (params.stripThoughtTags !== false && replyText) {
+      replyText = replyText
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+        .replace(/<think>[\s\S]*$/gi, '')
+        .replace(/<thought>[\s\S]*$/gi, '')
+        .replace(/^<\/?(think|thought)>\s*/gi, '')
+        .trim();
+    }
+
+    if (!replyText) {
+      addLog('error', 'LLM', '模型返回内容为空或格式不匹配', data);
+      throw new Error('模型返回内容为空或格式不匹配');
+    }
+
+    const thoughtContent = collectedThoughts.filter(Boolean).join('\n\n') || undefined;
+    addLog('info', 'LLM', `模型返回 (${model || apiType})`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
+    return { text: replyText, thoughtContent };
+  } catch (err) {
+    clearTimeout(timeoutId);
+    addLog('error', 'LLM', `接口调用异常 (${model || apiType})`, err);
+    throw err;
+  }
+}
+
+async function performLlmRequest(
+  endpoint: string,
+  apiType: ApiProviderType,
+  model: string,
+  apiKey: string,
+  messages: LlmMessage[],
+  params: {
+    temperature: number;
+    topP?: number;
+    topK?: number;
+    repetitionPenalty?: number;
+    frequencyPenalty?: number;
+    presencePenalty?: number;
+    maxTokens?: number;
+    stripThoughtTags?: boolean;
+  },
+  timeoutMs: number
+): Promise<string> {
+  const res = await performLlmRequestDetailed(
+    endpoint,
+    apiType,
+    model,
+    apiKey,
+    messages,
+    params,
+    timeoutMs
+  );
+  return res.text;
+}
+
+/**
+ * 请求 LLM API 接口（支持文本、多模态图片、分模式预设、思考链返回与自动回退本地）
+ */
+export async function sendChatMessage(
+  state: AppState,
+  latestUserText: string,
+  options?: {
+    imageUrl?: string;
+    overrideChar?: CharacterCard;
+    appendExtraUserPrompt?: boolean;
+    localFallbackText?: string;
+    referencedWorkbenchIds?: string[];
+    purpose?: 'chat' | 'moment' | 'call';
+    maxTokensOverride?: number;
+    chatMode?: PromptMode;
+    includeThoughtChain?: boolean;
+  }
+): Promise<{ text: string; thoughtContent?: string; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+  const { apiConfig } = state;
+  const activeChar = resolveActiveCharacter(state, options?.overrideChar);
+  const activeMode: PromptMode = options?.chatMode || (options?.purpose === 'chat' || !options?.purpose ? activeChar.chatDisplayMode || 'wechat' : 'wechat');
+  const includeThoughtChain = Boolean(
+    options?.includeThoughtChain ?? ((options?.purpose || 'chat') === 'chat' && activeChar.showThoughtChain)
+  );
+
+  if (apiConfig.mode === 'local' || !apiConfig.chatEndpoint) {
+    if (options?.localFallbackText) {
+      return { text: options.localFallbackText, source: 'local_fallback' };
+    }
+    const local = generateLocalReplyDetailed(state, latestUserText, {
+      overrideChar: activeChar,
+      chatMode: activeMode,
+      includeThoughtChain,
+    });
+    return {
+      text: local.text,
+      thoughtContent: local.thoughtContent,
+      source: 'local_fallback',
+    };
+  }
+
+  const { messagesToSend, resolvedPreset } = buildPromptContext(state, latestUserText, {
+    overrideChar: options?.overrideChar,
+    appendExtraUserPrompt: options?.appendExtraUserPrompt,
+    referencedWorkbenchIds: options?.referencedWorkbenchIds,
+    purpose: options?.purpose,
+    chatMode: activeMode,
+    includeThoughtChain,
+  });
+
+  const resolvedMaxTokens = options?.maxTokensOverride
+    ? Math.max(resolvedPreset.maxTokens || 600, options.maxTokensOverride)
+    : resolvedPreset.maxTokens;
+
+  const baseParams = {
+    temperature: resolvedPreset.temperature ?? 0.75,
+    topP: resolvedPreset.topP,
+    topK: resolvedPreset.topK,
+    repetitionPenalty: resolvedPreset.repetitionPenalty,
+    frequencyPenalty: resolvedPreset.frequencyPenalty,
+    presencePenalty: resolvedPreset.presencePenalty,
+    maxTokens: resolvedMaxTokens,
+    stripThoughtTags: resolvedPreset.stripThoughtTags,
+  };
+
+  // 若携带图片，优先尝试多模态；若模型不支持视觉则自动退回纯文本描述重试
+  if (options?.imageUrl) {
+    const multimodalMessages: LlmMessage[] = messagesToSend.map((m, idx) => {
+      if (idx === messagesToSend.length - 1 && m.role === 'user') {
+        return {
+          role: 'user',
+          content: [
+            { type: 'text', text: m.content || '我给你发了一张照片，请用微信口吻自然夸奖或回应。' },
+            { type: 'image_url', image_url: { url: options.imageUrl! } },
+          ],
+        };
+      }
+      return m;
+    });
+
+    try {
+      const replyData = await performLlmRequestDetailed(
+        apiConfig.chatEndpoint,
+        apiConfig.apiType || 'openai',
+        apiConfig.modelName,
+        apiConfig.apiKey,
+        multimodalMessages,
+        baseParams,
+        28000
+      );
+      const rawProcessed = applyRegexScripts(replyData.text, apiConfig.regexScripts, 'ai_output');
+      const processedText =
+        activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
+          ? stripBracketedDescriptions(rawProcessed)
+          : rawProcessed;
+      return { text: processedText, thoughtContent: replyData.thoughtContent, source: 'api' };
+    } catch {
+      // 模型可能不支持图片 payload，退回到纯文本通知再次请求同一 API
+    }
+  }
+
+  try {
+    const replyData = await performLlmRequestDetailed(
+      apiConfig.chatEndpoint,
+      apiConfig.apiType || 'openai',
+      apiConfig.modelName,
+      apiConfig.apiKey,
+      messagesToSend,
+      baseParams,
+      28000
+    );
+
+    const rawProcessed = applyRegexScripts(replyData.text, apiConfig.regexScripts, 'ai_output');
+    const processedText =
+      activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
+        ? stripBracketedDescriptions(rawProcessed)
+        : rawProcessed;
+    return { text: processedText, thoughtContent: replyData.thoughtContent, source: 'api' };
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
+    console.warn('API 调用失败，已自动降级回退至本地角色扮演引擎:', errorMsg);
+    addLog('warn', 'Chat', '联网 API 请求失败，已回退本地模式', errorMsg);
+
+    const local = options?.localFallbackText
+      ? { text: options.localFallbackText, thoughtContent: undefined }
+      : generateLocalReplyDetailed(state, latestUserText, {
+          overrideChar: activeChar,
+          chatMode: activeMode,
+          includeThoughtChain,
+        });
+
+    const rawLocal = applyRegexScripts(local.text, apiConfig.regexScripts, 'ai_output');
+    const processedLocal =
+      activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
+        ? stripBracketedDescriptions(rawLocal)
+        : rawLocal;
+
+    return {
+      text: processedLocal,
+      thoughtContent: local.thoughtContent,
+      source: 'local_fallback',
+      errorMessage: errorMsg,
+    };
+  }
+}
+
+/**
+ * 清洗朋友圈输出：彻底剥离代码块、HTML/CSS/JSON、残留标签及半截截断文本
+ */
+export function sanitizeMomentOutput(
+  rawText: string,
+  fallbackText: string
+): { cleanText: string; visualPrompt: string } {
+  let text = (rawText || '').trim();
+  let visualPrompt = '';
+
+  const closedImg = text.match(/\[MOMENT_IMG:\s*([\s\S]*?)\]/i);
+  if (closedImg && closedImg[1]) {
+    visualPrompt = closedImg[1].trim();
+  } else {
+    const unclosedImg = text.match(/\[MOMENT_IMG:\s*([\s\S]+)$/i);
+    if (unclosedImg && unclosedImg[1]) {
+      visualPrompt = unclosedImg[1].trim();
+    }
+  }
+
+  text = text
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<think>[\s\S]*$/gi, '')
+    .replace(/<thought>[\s\S]*$/gi, '')
+    .replace(/\[MOMENT_IMG:[\s\S]*?\]/gi, '')
+    .replace(/\[MOMENT_IMG:[\s\S]*$/gi, '')
+    .replace(/```[\s\S]*?```/g, '')
+    .replace(/```[\s\S]*$/g, '')
+    .replace(/<\/?[a-zA-Z][a-zA-Z0-9:-]*(?:\s[^>]*)?>/g, '')
+    .replace(/\[(?:VOICE|ACTION|RED_PACKET|TRANSFER|MEME)[^\]]*(?:\]|$)/gi, '')
+    .replace(/^\s*\{[\s\S]*"(?:gradientStart|userBubbleColor|theme)"[\s\S]*$/gm, '')
+    .replace(/^["'「『]+|["'」』]+$/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  // 若在末尾被截断于未闭合括号/引号，温和收尾
+  if (/[（(\[“「]$/.test(text)) {
+    text = text.slice(0, -1).trim();
+  }
+
+  return {
+    cleanText: text.length >= 2 ? text : fallbackText,
+    visualPrompt,
+  };
+}
+
+/**
+ * 朋友圈：由角色根据近期聊天记录、记忆与真实时间发布新动态，并按需通过画图 API 配图
+ */
+export async function generateMomentPostContent(
+  state: AppState,
+  targetChar?: CharacterCard,
+  options?: { skipImage?: boolean }
+): Promise<{
+  text: string;
+  imageUrl?: string;
+  imagePrompt?: string;
+  source: 'api' | 'local_fallback';
+  errorMessage?: string;
+}> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const now = new Date();
+  const period = getTimePeriodLabel(now.getHours());
+  const realTimeStr = getRealTimeContextString();
+
+  const recentChatMsgs = (state.messages || [])
+    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .slice(-8);
+  const chatDigest = recentChatMsgs
+    .map(m => {
+      const cleaned = m.content
+        .replace(/```[\s\S]*?```/g, '[分享了小作品]')
+        .replace(/```[\s\S]*$/g, '')
+        .replace(/^\[VOICE\]\s*/i, '')
+        .replace(/\[(?:RED_PACKET|TRANSFER):[^\]]*\]/gi, '')
+        .trim();
+      return `${m.sender === 'user' ? state.userProfile?.name || '玩家' : char.name}: ${cleaned.slice(0, 60)}`;
+    })
+    .join('\n');
+
+  const charMemories = (state.memories || []).filter(
+    m => m.characterId === char.id || m.characterId === 'global'
+  );
+  const memDigest = charMemories
+    .slice(0, 5)
+    .map(m => m.content)
+    .join('；');
+
+  const localPool = [
+    `${period}的空气带着一点微凉的风，刚和${char.userNickname || '某人'}聊完天，突然就很想把这一刻存下来。`,
+    `买了杯热饮慢慢喝着，刚才聊到的画面还在脑海里晃。（心情不错）`,
+    `${period}的天色真好看，无论此刻隔着多远，我们都在同一个时间里。`,
+    `有些话没在微信里说完，先偷偷记在今天的朋友圈里。${char.catchphrase ? `（${char.catchphrase}）` : ''}`,
+  ];
+  const localPick = localPool[Math.floor(Math.random() * localPool.length)];
+
+  let momentText = localPick;
+  let visualPrompt = '';
+  let source: 'api' | 'local_fallback' = 'local_fallback';
+  let errorMessage: string | undefined;
+
+  if (state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint) {
+    const prompt = `当前真实时间为：${realTimeStr}。
+请你完全以「${char.name}」的身份，发一条微信朋友圈动态，并与你们的聊天记忆打通。
+参考你们刚刚聊过的内容：
+${chatDigest || '（暂无最近对话，按你当前时段的真实状态发一条随想）'}
+${memDigest ? `你们的共同记忆：${memDigest}` : ''}
+
+要求：
+1. 结合你的人设性格（${char.personality || '自然随和'}）、现在真实时段（${period}）、近期聊天内容和共同记忆，写 25~90 字完整、生动的微信朋友圈正文，必须把话说完。
+2. 如需配图，请在写完整条正文之后另起一行附上：[MOMENT_IMG: 用 20~40 个英文单词描述照片构图与氛围]。
+3. 严格只输出纯文本与可选的 [MOMENT_IMG: ...]，禁止加引号，绝对禁止输出任何代码块(\`\`\`)、HTML/CSS/JSON 代码或表情标签。`;
+
+    const res = await sendChatMessage(state, prompt, {
+      overrideChar: char,
+      appendExtraUserPrompt: true,
+      localFallbackText: localPick,
+      purpose: 'moment',
+      maxTokensOverride: 1024,
+    });
+    source = res.source;
+    errorMessage = res.errorMessage;
+    const sanitized = sanitizeMomentOutput(res.text, localPick);
+    momentText = sanitized.cleanText;
+    visualPrompt = sanitized.visualPrompt;
+  } else {
+    // 本地模式也根据当前时间与最近聊天推导配图提示词
+    const contextMix = `${chatDigest} ${memDigest} ${momentText}`;
+    const isCafe = /(咖啡|奶茶|茶|甜点|蛋糕)/.test(contextMix);
+    const isRain = /(雨|伞|雨天)/.test(contextMix);
+    const isNight = now.getHours() >= 19 || now.getHours() < 5;
+    const isMorning = now.getHours() >= 5 && now.getHours() < 11;
+    visualPrompt = isCafe
+      ? `Aesthetic photography of a warm latte coffee cup on a wooden cafe table by the window, ${isNight ? 'soft evening golden ambient glow' : 'gentle daylight'}, film grain, peaceful slice of life`
+      : isRain
+      ? `Close-up aesthetic street view through a rain-streaked glass window with warm bokeh city lights, cozy rainy mood, cinematic photography`
+      : isNight
+      ? `Atmospheric late night city balcony sky with crescent moon and soft glowing streetlights, peaceful quiet night mood, film photography`
+      : isMorning
+      ? `Fresh morning sunlight streaming across a clean desk with a glass of water and notebook, soft airy pastel aesthetic photography`
+      : `Gentle afternoon golden hour sky with soft pastel clouds above quiet rooftops, dreamy lifestyle photography`;
+  }
+
+  // 若配置了画图接口或使用默认免费生图且获得了画面描述，自动为朋友圈配图
+  let imageUrl: string | undefined;
+  if (!options?.skipImage && visualPrompt && (state.apiConfig.imageProvider || 'pollinations')) {
+    const shouldAttachPhoto = source === 'api' || Math.random() < 0.72;
+    if (shouldAttachPhoto) {
+      const imgRes = await generateImageFromConfig(visualPrompt, state.apiConfig);
+      if (imgRes.imageUrl) {
+        imageUrl = imgRes.imageUrl;
+      }
+    }
+  }
+
+  return {
+    text: momentText,
+    imageUrl,
+    imagePrompt: visualPrompt || undefined,
+    source,
+    errorMessage,
+  };
+}
+
+/**
+ * 朋友圈互动：对用户发的动态或用户的评论进行回复（同步真实时间与聊天上下文）
+ */
+export async function generateMomentReaction(
+  state: AppState,
+  postContent: string,
+  actionType: 'user_post' | 'user_comment',
+  commentText?: string,
+  targetChar?: CharacterCard
+): Promise<{ text: string; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const period = getTimePeriodLabel(new Date().getHours());
+  const localPick =
+    actionType === 'user_post'
+      ? `（${period}刷到你的新动态立刻点了赞）拍得真好，今天也要开开心心的。`
+      : [
+          '（偷偷给你这条点了个赞）看到你留的话了。',
+          '怎么每次都在我发动态后第一个冲过来评论？（笑）',
+          '收到啦，今天也记得要想我。',
+          '好呀，听你的！下次一定要一起去。',
+        ][Math.floor(Math.random() * 4)];
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return { text: localPick, source: 'local_fallback' };
+  }
+
+  const prompt =
+    actionType === 'user_post'
+      ? `现在是${getRealTimeContextString()}。玩家刚刚发了一条朋友圈动态："${postContent || '[分享了一张照片]'}"。请结合你们近期聊天印象与当前时段，以「${char.name}」的身份写一条简短完整的纯文字评论（12~50字，禁止代码块或标签）。`
+      : `现在是${getRealTimeContextString()}。你在朋友圈发了一条动态："${postContent}"，玩家在下面评论了："${commentText}"。请以「${char.name}」的身份写一条完整自然的纯文字回复（12~50字，禁止代码块或标签）。`;
+
+  const res = await sendChatMessage(state, prompt, {
+    overrideChar: char,
+    appendExtraUserPrompt: true,
+    localFallbackText: localPick,
+    purpose: 'moment',
+    maxTokensOverride: 512,
+  });
+  const sanitized = sanitizeMomentOutput(res.text, localPick);
+  return { ...res, text: sanitized.cleanText };
+}
+
+/**
+ * 微信红包 / 转账 接收或拒收决策（联网模式由 API 角色自行决定收下或拒收退回）
+ */
+export async function decideTransferOrRedPacket(
+  state: AppState,
+  kind: 'red_packet' | 'transfer',
+  amount: number,
+  note: string,
+  targetChar?: CharacterCard
+): Promise<{ accepted: boolean; replyText: string; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const nick = char.userNickname || state.userProfile?.name || '你';
+  const kindLabel = kind === 'red_packet' ? '微信红包' : '微信转账';
+  const noteLabel = kind === 'red_packet' ? `祝福语"${note}"` : `转账说明"${note}"`;
+
+  const localRejectProb = amount >= 500 ? 0.45 : 0.25;
+  const localAccepted = Math.random() >= localRejectProb;
+  const localReply = localAccepted
+    ? kind === 'red_packet'
+      ? `（拆开红包，眼角弯了弯）哇，收到你的红包啦！谢谢${nick}，今天心情直接满分~`
+      : `（点了收款）转账收到啦！${nick}对我真好，不过下次不用转这么多的，我请你喝奶茶。`
+    : kind === 'red_packet'
+    ? `（看了一眼红包又轻轻退了回来）这个红包我不能收啦，${nick}自己留着买喜欢的吃的，心意我领了！`
+    : `（点了退回转账）干嘛突然转这么多钱呀？这笔钱我退回给你零钱里啦，不许乱花钱，听话。`;
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return { accepted: localAccepted, replyText: localReply, source: 'local_fallback' };
+  }
+
+  const prompt = `玩家刚刚在微信里给你发来一笔${kindLabel}：金额 ¥${amount.toFixed(2)}，${noteLabel}。
+请完全沉浸在「${char.name}」的性格、当前好感关系和上下文中，由你自己决定【收下】还是【拒收退回】：
+- 回复的最开头必须严格包含标签 [ACTION:ACCEPT]（表示收下）或 [ACTION:REJECT]（表示拒收退回）。
+- 紧接着标签后面，用符合你人设的微信口吻写出 15~80 字的自然回复（不要解释规则）。`;
+
+  const res = await sendChatMessage(state, prompt, {
+    overrideChar: char,
+    appendExtraUserPrompt: true,
+    localFallbackText: `${localAccepted ? '[ACTION:ACCEPT]' : '[ACTION:REJECT]'} ${localReply}`,
+  });
+
+  if (res.source === 'local_fallback') {
+    return { accepted: localAccepted, replyText: localReply, source: 'local_fallback', errorMessage: res.errorMessage };
+  }
+
+  const raw = res.text.trim();
+  const hasRejectTag = /\[ACTION:\s*REJECT\]/i.test(raw);
+  const hasAcceptTag = /\[ACTION:\s*ACCEPT\]/i.test(raw);
+
+  let accepted = localAccepted;
+  if (hasRejectTag) {
+    accepted = false;
+  } else if (hasAcceptTag) {
+    accepted = true;
+  } else {
+    accepted = !/(拒收|退回|不能收|还给你|退给你)/.test(raw);
+  }
+
+  const cleanReply = raw
+    .replace(/\[ACTION:\s*(ACCEPT|REJECT)\]/gi, '')
+    .trim() || localReply;
+
+  return { accepted, replyText: cleanReply, source: 'api' };
+}
+
+/**
+ * 清洗语音/视频通话台词，彻底杜绝代码块、HTML/JSON、思考标签、支架指令或括号旁白泄入通话字幕
+ */
+export function sanitizeCallDialogueText(raw: string, fallback: string): string {
+  if (!raw) return fallback;
+  let text = raw
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+    .replace(/<(?:think|thought)>[\s\S]*$/gi, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/```[\s\S]*$/g, ' ')
+    .replace(/<[^>]{1,120}>/g, ' ')
+    .replace(/\[\/?VOICE(?::\s*([^\]]*))?\]/gi, (_m, inner) => (inner ? ` ${String(inner)} ` : ' '))
+    .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|MOMENT_IMG|DELETE_MOMENT|ACTION|SCENE|IMAGE|IMG|POKE|SKIP)[^\]]*\]/gi, ' ')
+    .replace(/\[SING[^\]]*\][\s\S]*?(?:\[\/SING\]|$)/gi, ' ')
+    .replace(/\[[A-Z_]{2,}(?::[^\n\]]*)?$/gi, ' ')
+    .replace(/^\s*(?:voice|reply|assistant)\s*[:：]\s*/gim, '')
+    .trim();
+
+  text = stripBracketedDescriptions(text) || text;
+  text = text
+    .replace(/^["'「『“]+|["'」』”]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!text || /^[\[{<`.,!?;:()（）*\-_/\\]+$/.test(text)) {
+    return fallback;
+  }
+  return text;
+}
+
+/**
+ * 语音 / 视频通话接通后的开场台词（同步真实时间）
+ */
+export async function generateCallGreeting(
+  state: AppState,
+  callType: 'voice' | 'video',
+  targetChar?: CharacterCard
+): Promise<string> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const period = getTimePeriodLabel(new Date().getHours());
+  const localGreeting =
+    char.greeting || `喂，${char.userNickname || '你'}？这么${period}打过来，怎么突然想听我声音啦？`;
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return sanitizeCallDialogueText(localGreeting, `喂，${char.userNickname || '你'}？我在听呢。`);
+  }
+
+  const prompt = `当前时间是${getRealTimeContextString()}。玩家刚刚向你发起了微信${callType === 'video' ? '视频' : '语音'}通话，你刚刚接通电话。请以「${char.name}」的口吻说接通后的第一句话（12~45字，纯口语自然对话，禁止任何代码块、动作括号或标签）。`;
+
+  const res = await sendChatMessage(state, prompt, {
+    overrideChar: char,
+    appendExtraUserPrompt: true,
+    localFallbackText: localGreeting,
+    purpose: 'call',
+    maxTokensOverride: 220,
+  });
+  return sanitizeCallDialogueText(res.text, localGreeting);
+}
+
+/**
+ * 测试 API 连通性
+ */
+export async function testApiConnection(
+  endpoint: string,
+  model: string,
+  apiKey: string,
+  temperature: number = 0.75,
+  apiType: ApiProviderType = 'openai'
+): Promise<{ success: boolean; message: string; latencyMs: number }> {
+  if (!endpoint.trim()) {
+    return { success: false, message: '请填写接口地址 (URL)', latencyMs: 0 };
+  }
+
+  const startTime = Date.now();
+  try {
+    const reply = await performLlmRequest(
+      endpoint,
+      apiType,
+      model,
+      apiKey,
+      [
+        { role: 'system', content: 'You are a helpful assistant.' },
+        { role: 'user', content: '你好，请用简短一句话打个招呼。' },
+      ],
+      { temperature, maxTokens: 80 },
+      14000
+    );
+    return {
+      success: true,
+      message: `连通成功！模型回复："${reply}"`,
+      latencyMs: Date.now() - startTime,
+    };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return {
+      success: false,
+      message: `请求失败: ${msg} (请检查接口类型/URL/Key或跨域设置)`,
+      latencyMs: Date.now() - startTime,
+    };
+  }
+}
+
+/**
+ * 清理纯微信聊天模式下多余的动作/心理括号与星号描写，保留颜文字与系统指令标签
+ */
+export function stripBracketedDescriptions(raw: string): string {
+  if (!raw) return '';
+  const cleaned = raw
+    .replace(/（[^）\n]{1,180}）/g, '')
+    .replace(/【(?![^】\n]*(?:拍一拍|VOICE|语音|IMAGE|图片|生图))[^】\n]{1,160}】/gi, '')
+    .replace(/\([^()\n]*[\u4e00-\u9fa5][^()\n]*\)/g, '')
+    .replace(
+      /\(\s*(?:smiles?|laughs?|sighs?|nods?|winks?|chuckles?|blushes?|frowns?|glances?|whispers?|softly|quietly)[^()\n]{0,60}\)/gi,
+      ''
+    )
+    .replace(/\*([^\s*\n][^*\n]{0,98}[^\s*\n]|[^\s*\n])\*/g, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return cleaned;
+}
+
+/**
+ * 解析角色是否主动发出语音消息 ([VOICE] 标签)
+ */
+export function parseVoiceTag(rawText: string): { isVoice: boolean; cleanText: string } {
+  const parsed = parseCharacterRichActions(rawText);
+  return { isVoice: parsed.isVoice, cleanText: parsed.cleanText };
+}
+
+export interface CharacterRichAction {
+  cleanText: string;
+  isVoice: boolean;
+  hasPoke?: boolean;
+  memeTag?: string;
+  redPacket?: { amount: number; wish: string };
+  transfer?: { amount: number; remark: string };
+  sing?: { title: string; style: string; lyrics: string };
+  moment?: { content: string; imagePrompt?: string };
+  deleteMoment?: string;
+  imageRequest?: { prompt: string; caption?: string };
+}
+
+/**
+ * 解析角色回复中的主动动作标签：[VOICE]、[VOICE:内容]、[POKE]、[MOMENT:正文|配图]、[IMAGE:提示词|说明]、[MEME:关键词]、[RED_PACKET:金额|祝福语]、[TRANSFER:金额|备注]、[SING:歌名|曲风]歌词[/SING]
+ */
+export function parseCharacterRichActions(rawText: string): CharacterRichAction {
+  let text = (rawText || '').trim();
+  let isVoice = false;
+
+  // 全局识别各种 [VOICE] / [VOICE:...] / (voice) / voice: 泄漏形式，绝不让 "voice" 原文混入聊天气泡
+  if (/\[\/?VOICE(?:\s*:|\s*\])/i.test(text) || /【\s*(?:VOICE|语音)\s*】/i.test(text) || /\(\s*voice\s*\)/i.test(text)) {
+    isVoice = true;
+  }
+
+  // 先提取 [VOICE:文本] 内部内容（避免内容本身连同标签一起丢失）
+  text = text.replace(/\[VOICE:\s*([^\]]+)\]/gi, (_full, inner) => {
+    isVoice = true;
+    return ` ${String(inner || '').trim()} `;
+  });
+  // 处理未闭合末尾的 [VOICE:文本
+  const unclosedVoice = text.match(/\[VOICE:\s*([^\n\]]+)$/i);
+  if (unclosedVoice) {
+    isVoice = true;
+    text = text.replace(/\[VOICE:\s*/i, '');
+  }
+  // 清除任何位置的独立 [VOICE]、[/VOICE]、[voice]、【VOICE】、(voice)、行首 voice:
+  text = text
+    .replace(/\[\/?VOICE\s*\]/gi, '')
+    .replace(/【\s*(?:VOICE|语音)\s*】/gi, '')
+    .replace(/\(\s*voice\s*\)/gi, '')
+    .replace(/^(?:voice)\s*[:：]\s*/gim, (_m) => {
+      isVoice = true;
+      return '';
+    })
+    .trim();
+
+  let hasPoke = false;
+  if (/\[POKE\]|【拍一拍】/i.test(text)) {
+    hasPoke = true;
+    text = text.replace(/\[POKE\]|【拍一拍】/gi, '').trim();
+  }
+
+  let moment: { content: string; imagePrompt?: string } | undefined;
+  const momentMatch = text.match(/\[MOMENT:\s*([^\]]+)\]/i);
+  if (momentMatch && momentMatch[1]?.trim()) {
+    const parts = momentMatch[1].split(/[|｜]/);
+    const content = (parts[0] || '').trim();
+    const imagePrompt = parts.slice(1).join(' ').trim() || undefined;
+    if (content) {
+      moment = { content, imagePrompt };
+    }
+    text = text.replace(momentMatch[0], '').trim();
+  } else {
+    const unclosedMoment = text.match(/\[MOMENT:\s*([\s\S]+)$/i);
+    if (unclosedMoment && unclosedMoment[1]?.trim()) {
+      const parts = unclosedMoment[1].split(/[|｜]/);
+      const content = (parts[0] || '').trim();
+      const imagePrompt = parts.slice(1).join(' ').trim() || undefined;
+      if (content) {
+        moment = { content, imagePrompt };
+      }
+      text = text.replace(unclosedMoment[0], '').trim();
+    }
+  }
+
+  let imageRequest: { prompt: string; caption?: string } | undefined;
+  const imgReqMatch = text.match(/(?:\[IMAGE:|【IMAGE[:：])\s*([^\]】]+)(?:\]|】)/i);
+  if (imgReqMatch && imgReqMatch[1]?.trim()) {
+    const parts = imgReqMatch[1].split(/[|｜]/);
+    const prompt = (parts[0] || '').trim();
+    const caption = parts.slice(1).join(' ').trim() || undefined;
+    if (prompt) {
+      imageRequest = { prompt, caption };
+    }
+    text = text.replace(imgReqMatch[0], '').trim();
+  } else {
+    const unclosedImg = text.match(/(?:\[IMAGE:|【IMAGE[:：])\s*([\s\S]+)$/i);
+    if (unclosedImg && unclosedImg[1]?.trim()) {
+      const parts = unclosedImg[1].split(/[|｜]/);
+      const prompt = (parts[0] || '').trim();
+      const caption = parts.slice(1).join(' ').trim() || undefined;
+      if (prompt) {
+        imageRequest = { prompt, caption };
+      }
+      text = text.replace(unclosedImg[0], '').trim();
+    }
+  }
+
+  let deleteMoment: string | undefined;
+  const delMomentMatch = text.match(/\[DELETE_MOMENT(?::\s*([^\]]*))?\]/i);
+  if (delMomentMatch) {
+    deleteMoment = (delMomentMatch[1] || '最新').trim() || '最新';
+    text = text.replace(delMomentMatch[0], '').trim();
+  } else {
+    const unclosedDelMoment = text.match(/\[DELETE_MOMENT:\s*([^\n\]]+)$/i);
+    if (unclosedDelMoment) {
+      deleteMoment = (unclosedDelMoment[1] || '最新').trim() || '最新';
+      text = text.replace(unclosedDelMoment[0], '').trim();
+    }
+  }
+
+  let sing: { title: string; style: string; lyrics: string } | undefined;
+  const singClosedMatch = text.match(/\[SING(?::([^\]]*))?\]([\s\S]*?)\[\/SING\]/i);
+  if (singClosedMatch) {
+    const meta = (singClosedMatch[1] || '').split(/[:|｜]/);
+    const title = (meta[0] || '').trim() || '清唱片段';
+    const style = (meta[1] || '').trim() || '温柔抒情清唱，干净真实人声';
+    const lyrics = (singClosedMatch[2] || '').trim();
+    if (lyrics) {
+      sing = { title, style, lyrics };
+    }
+    text = text.replace(singClosedMatch[0], '').trim();
+  } else {
+    const singOpenMatch = text.match(/\[SING:\s*([^\]]+)\]\s*([\s\S]+)$/i);
+    if (singOpenMatch && singOpenMatch[2]?.trim()) {
+      const meta = (singOpenMatch[1] || '').split(/[:|｜]/);
+      const title = (meta[0] || '').trim() || '清唱片段';
+      const style = (meta[1] || '').trim() || '温柔抒情清唱，干净真实人声';
+      sing = { title, style, lyrics: singOpenMatch[2].trim() };
+      text = text.replace(singOpenMatch[0], '').trim();
+    }
+  }
+
+  let memeTag: string | undefined;
+  const memeMatch = text.match(/\[MEME:\s*([^\]]+)\]/i);
+  if (memeMatch && memeMatch[1]?.trim()) {
+    memeTag = memeMatch[1].trim();
+  }
+  text = text.replace(/\[MEME:\s*[^\]]*\]/gi, '').trim();
+
+  let redPacket: { amount: number; wish: string } | undefined;
+  const rpMatch = text.match(/\[RED_PACKET:\s*([0-9]+(?:\.[0-9]{1,2})?)\s*(?:[:|｜]\s*([^\]]*))?\]/i);
+  if (rpMatch) {
+    const rawAmt = Number(rpMatch[1]);
+    const amount = Number.isFinite(rawAmt) && rawAmt > 0 ? Math.min(2000, Math.max(0.01, rawAmt)) : 52;
+    const wish = (rpMatch[2] || '').trim() || '给你的小红包';
+    redPacket = { amount, wish };
+    text = text.replace(rpMatch[0], '').trim();
+  }
+
+  let transfer: { amount: number; remark: string } | undefined;
+  const tfMatch = text.match(/\[TRANSFER:\s*([0-9]+(?:\.[0-9]{1,2})?)\s*(?:[:|｜]\s*([^\]]*))?\]/i);
+  if (tfMatch) {
+    const rawAmt = Number(tfMatch[1]);
+    const amount = Number.isFinite(rawAmt) && rawAmt > 0 ? Math.min(5000, Math.max(0.01, rawAmt)) : 88.88;
+    const remark = (tfMatch[2] || '').trim() || '拿去买点喜欢的';
+    transfer = { amount, remark };
+    text = text.replace(tfMatch[0], '').trim();
+  }
+
+  // 兜底清除孤立的 voice 标记与前缀残留，保留正常英文语句
+  text = text
+    .replace(/\[\/?\s*voice\s*\]?/gi, ' ')
+    .replace(/^voice\s*$/gim, '')
+    .replace(/^\s*voice(?:\s*[:：]\s*|\s+(?=[\u4e00-\u9fa5（(「【]))/gim, '')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+
+  if (isVoice) {
+    text = stripBracketedDescriptions(text) || text;
+  }
+
+  return {
+    cleanText: text,
+    isVoice,
+    hasPoke,
+    memeTag,
+    redPacket,
+    transfer,
+    sing,
+    moment,
+    deleteMoment,
+    imageRequest,
+  };
+}
+
+/**
+ * 调用已配置的画图 API 生成图片
+ */
+export async function generateImageFromConfig(
+  prompt: string,
+  apiConfig: AppState['apiConfig']
+): Promise<{ imageUrl?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/image/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: apiConfig.imageProvider || 'pollinations',
+        prompt,
+        endpoint: apiConfig.imageEndpoint || '',
+        apiKey: apiConfig.imageApiKey || apiConfig.apiKey || '',
+        model: apiConfig.imageModel || '',
+        size: apiConfig.imageSize || '768x1024',
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.imageUrl) {
+      const errMsg = data.error || `HTTP ${res.status}`;
+      addLog('error', 'ImageGen', `生图请求失败 (${apiConfig.imageProvider || 'pollinations'})`, `${prompt.slice(0, 120)}\n${errMsg}`);
+      return { error: errMsg };
+    }
+    addLog('info', 'ImageGen', `生图完成 (${apiConfig.imageProvider || 'pollinations'})`, `Prompt: ${prompt.slice(0, 140)}`);
+    return { imageUrl: String(data.imageUrl) };
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'ImageGen', '生图接口异常', errMsg);
+    return { error: errMsg };
+  }
+}
+
+/**
+ * 根据聊天需求、角色外貌人设与小说/对话场景，草拟可由用户编辑确认的生图提示词
+ */
+export async function draftImagePromptFromChat(
+  state: AppState,
+  userRequestText: string,
+  targetChar?: CharacterCard,
+  aiReplyText?: string,
+  chatMode: PromptMode = 'wechat'
+): Promise<{ prompt: string; caption?: string }> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const localDraft = buildLocalImagePromptFromTopic(userRequestText, char, chatMode);
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return localDraft;
+  }
+
+  try {
+    const genderCn = char.gender === 'female' ? '女性' : char.gender === 'male' ? '男性' : '中性/自定义';
+    const recentMsgs = (state.messages || [])
+      .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type === 'text')
+      .slice(-4)
+      .map(m => `${m.sender === 'user' ? state.userProfile?.name || '玩家' : char.name}: ${m.content.slice(0, 80)}`)
+      .join('\n');
+
+    const promptReq = `玩家刚刚在${chatMode === 'novel' ? '小说沉浸模式' : '微信对话'}中向角色「${char.name}」提出发图/生图请求：
+玩家的话：「${userRequestText}」
+${aiReplyText ? `角色刚刚的文字回复：「${aiReplyText.slice(0, 140)}」` : ''}
+角色信息：性别 ${genderCn}，外貌与穿搭：${char.appearance || '自然优雅、符合人设'}，当前状态：${char.statusText || '在线'}。
+近期对话片段：
+${recentMsgs || '（无）'}
+
+请根据玩家想看的内容（如果让角色自拍/发个人照/看此刻画面，就融入角色性别与外貌穿搭细节；如果要求生成某风景/物品/指定场景，就围绕该主题精细构图），撰写一段清晰高质量的英文 AI 绘画 Prompt（40~85个英文单词），适合直接交给画图 API 生成图片。
+只输出纯英文 Prompt，不要引号、中文解释或额外前缀。`;
+
+    const aiPrompt = await performLlmRequest(
+      state.apiConfig.chatEndpoint,
+      state.apiConfig.apiType || 'openai',
+      state.apiConfig.modelName,
+      state.apiConfig.apiKey,
+      [
+        {
+          role: 'system',
+          content:
+            'You are an expert AI image prompt writer. Output only one clean, vivid English image generation prompt with lighting, composition, style, and subject details.',
+        },
+        { role: 'user', content: promptReq },
+      ],
+      { temperature: 0.7, maxTokens: 220, stripThoughtTags: true },
+      14000
+    );
+
+    if (aiPrompt.trim()) {
+      return {
+        prompt: aiPrompt.replace(/^["'`]+|["'`]+$/g, '').trim(),
+        caption: localDraft.caption,
+      };
+    }
+  } catch {
+    // fallback to local draft
+  }
+
+  return localDraft;
+}
+
+/**
+ * 语音 / 视频通话中的实时双向对话响应（结合通话已说过内容、字符人设与语种）
+ */
+export async function generateCallVoiceReply(
+  state: AppState,
+  userSpokenText: string,
+  callType: 'voice' | 'video',
+  callTurns: { speaker: 'user' | 'character'; text: string }[],
+  targetChar?: CharacterCard
+): Promise<string> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const nick = char.userNickname || state.userProfile?.name || '你';
+  const period = getTimePeriodLabel(new Date().getHours());
+  const text = userSpokenText.trim();
+
+  const localReplyPool =
+    callType === 'video'
+      ? [
+          `嗯，我在镜头里正看着你呢，${nick}，你刚才说的我都记在心里啦。`,
+          `听见了，你那边信号很清晰，不过怎么感觉你说话还带点笑意呀？`,
+          `（对着镜头稍微凑近了一点）好呀，那就按${nick}说的办，现在${period}了别忙太累。`,
+        ]
+      : [
+          `听得很清楚呢${nick}，怎么突然在电话里和我聊起这个呀？`,
+          `嗯嗯，我在电话这头认真听着呢，你继续往下说。`,
+          `有我在呢，${period}通着电话听你声音感觉安心好多。`,
+        ];
+
+  let localFallback = localReplyPool[Math.floor(Math.random() * localReplyPool.length)];
+  if (/想你|喜欢|爱/.test(text)) {
+    localFallback = `听见你亲口这么说，我耳朵都要发烫啦，我也很想你。`;
+  } else if (/在干嘛|做什么|忙什么/.test(text)) {
+    localFallback = `刚刚还在想你呢，结果你就把${callType === 'video' ? '视频' : '语音'}拨过来了。`;
+  } else if (/累|困|难过|开心/.test(text)) {
+    localFallback = `隔着电话听你语气就知道啦，别撑着，慢慢跟我聊一会儿。`;
+  }
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return localFallback;
+  }
+
+  const callTranscript = callTurns
+    .slice(-8)
+    .map(t => `${t.speaker === 'user' ? nick : char.name}: ${t.text}`)
+    .join('\n');
+
+  const prompt = `当前真实时间为${getRealTimeContextString()}。
+你正在与玩家进行实时微信${callType === 'video' ? '视频' : '语音'}通话（已接通状态）。
+${callTranscript ? `刚才电话里已经聊过：\n${callTranscript}\n` : ''}玩家刚刚在电话里对你说："${text}"
+
+请以「${char.name}」的身份直接用纯口语接话回应（10~55字，不要写括号心理或动作旁白，也不要加标签，自然像真人在打${callType === 'video' ? '视频' : '语音'}电话一样）。`;
+
+  const res = await sendChatMessage(state, prompt, {
+    overrideChar: char,
+    appendExtraUserPrompt: true,
+    localFallbackText: localFallback,
+    purpose: 'call',
+    maxTokensOverride: 260,
+  });
+
+  return sanitizeCallDialogueText(res.text, localFallback);
+}
+
+/**
+ * 视频通话：严格结合角色性别、外貌描述、正在做的事情、真实时间与聊天上下文生成画面提示词，并绘制真实微信视频通话画面
+ */
+export function buildLocalVideoCoverPrompt(
+  state: AppState,
+  targetChar?: CharacterCard
+): string {
+  const char = resolveActiveCharacter(state, targetChar);
+  const nowHour = new Date().getHours();
+  const isRealNight = nowHour >= 19 || nowHour < 6;
+  const recentMsgs = state.messages
+    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .slice(-8)
+    .map(m => `${m.sender === 'user' ? '玩家' : char.name}: ${m.content}`)
+    .join('\n');
+
+  const genderEn =
+    char.gender === 'female'
+      ? 'young East Asian woman'
+      : char.gender === 'male'
+        ? 'young handsome East Asian man'
+        : 'charming young East Asian companion';
+  const appearanceHint = char.appearance?.trim()
+    ? char.appearance.trim()
+    : char.gender === 'female'
+      ? 'soft dark wavy hair, gentle expressive eyes, cozy knitwear'
+      : 'neat slightly tousled dark hair, clear sharp eyes, relaxed casual sweater';
+
+  const statusLower = `${char.statusText || ''} ${recentMsgs}`;
+  let doingNow = isRealNight
+    ? 'resting on bed or at a cozy study desk holding phone to video call before sleep'
+    : 'sitting comfortably by a bright room window holding phone during a video call';
+  if (/(咖啡|奶茶|茶|咖啡厅|甜点|下午茶)/.test(statusLower)) {
+    doingNow = 'sitting at a cozy wooden cafe table with a warm drink beside them while video calling';
+  } else if (/(做饭|做菜|下厨|吃饭|面|晚餐|午饭)/.test(statusLower)) {
+    doingNow = 'in a warm kitchen/dining room preparing or enjoying a meal while holding the phone for video call';
+  } else if (/(工作|加班|写|代码|学习|看书|复习|画画)/.test(statusLower)) {
+    doingNow = 'at a desk with an open notebook or laptop beside warm desk lamp, pausing to video call';
+  } else if (/(听歌|音乐|吉他|练歌)/.test(statusLower)) {
+    doingNow = 'wearing casual headphones or resting near music setup in a cozy room while video calling';
+  } else if (/(逛街|散步|外面|出门|雨|伞)/.test(statusLower)) {
+    doingNow = 'walking outdoors along a quiet scenic street holding the phone front-camera up for video chat';
+  }
+
+  return (
+    `Vertical 9:16 authentic WeChat front-camera video call POV selfie portrait of a ${genderEn} (${char.name}), ` +
+    `appearance details: ${appearanceHint}, currently ${doingNow}, ` +
+    `${isRealNight ? 'soft warm indoor bedside lamp night lighting' : 'natural soft daylight lighting'}, ` +
+    `eye-level webcam lens looking affectionately straight into the camera, natural candid expression, realistic film photography aesthetic`
+  );
+}
+
+export async function draftVideoCoverPrompt(
+  state: AppState,
+  targetChar?: CharacterCard
+): Promise<string> {
+  const char = resolveActiveCharacter(state, targetChar);
+  const fallbackPrompt = buildLocalVideoCoverPrompt(state, char);
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return fallbackPrompt;
+  }
+
+  const recentMsgs = state.messages
+    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .slice(-8)
+    .map(m => `${m.sender === 'user' ? '玩家' : char.name}: ${m.content}`)
+    .join('\n');
+
+  try {
+    const genderCn = char.gender === 'female' ? '女性' : char.gender === 'male' ? '男性' : '中性/自定义';
+    const promptReq = `当前真实时间：${getRealTimeContextString()}。
+请根据以下角色的【性别】、【外貌描述】、【当前状态与聊天上下文中正在做的事情】以及当前真实时段光线，提炼一句英文画图 Prompt，生成微信视频通话的对方实时前置摄像头画面。
+角色名字：${char.name}
+角色性别：${genderCn}
+外貌与穿搭描述：${char.appearance || '请结合人设合理具象化外貌发型与服饰'}
+当前微信状态：${char.statusText || '在线'}
+性格背景：${char.personality || '温柔自然'}；${char.additionalNotes || ''}
+最近聊天上下文（推断TA此刻正在做的事情与所处场景）：
+${recentMsgs || '刚打开微信准备和你打视频通话。'}
+
+硬性要求：
+1. 必须清晰体现角色性别（${genderCn}）、具体外貌发型/五官/穿搭细节，以及此刻正在做的动作/场景（例如在桌前工作、喝咖啡、靠窗休息、散步等）。
+2. 镜头视角必须是手机前置摄像头第一人称视频通话 POV（front-camera video call POV, looking directly at phone camera, vertical 9:16 portrait）。
+3. 只输出一句纯英文 Prompt（45~90个英文单词），不要任何中文解释、引号或前缀。`;
+
+    const aiPrompt = await performLlmRequest(
+      state.apiConfig.chatEndpoint,
+      state.apiConfig.apiType || 'openai',
+      state.apiConfig.modelName,
+      state.apiConfig.apiKey,
+      [
+        { role: 'system', content: 'You are an expert AI image prompt writer. Output only one clean English prompt matching the subject gender, appearance, and current activity.' },
+        { role: 'user', content: promptReq },
+      ],
+      { temperature: 0.7, maxTokens: 200, stripThoughtTags: true },
+      15000
+    );
+    if (aiPrompt.trim()) {
+      return aiPrompt.replace(/^["'`]+|["'`]+$/g, '').trim();
+    }
+  } catch {
+    // Fallback to appearance + gender + activity enriched prompt above
+  }
+
+  return fallbackPrompt;
+}
+
+/**
+ * 为微信视频通话生成契合人设、性别与实时场景的对方实时画面
+ */
+export async function generateVideoCallCover(
+  state: AppState,
+  targetChar?: CharacterCard,
+  customPromptOverride?: string
+): Promise<{ imageUrl?: string; prompt: string; error?: string }> {
+  const generatedPrompt = customPromptOverride?.trim()
+    ? customPromptOverride.trim()
+    : await draftVideoCoverPrompt(state, targetChar);
+
+  const imgRes = await generateImageFromConfig(generatedPrompt, state.apiConfig);
+  return {
+    imageUrl: imgRes.imageUrl,
+    prompt: generatedPrompt,
+    error: imgRes.error,
+  };
+}
+
+/**
+ * 群聊智能调度：完全模拟真人微信群聊氛围，随机选取 1~3 位想冒泡的群成员（不按顺序机械轮流）
+ */
+export function pickGroupResponders(
+  group: GroupChat,
+  characters: CharacterCard[],
+  _groupMessages: Message[],
+  latestUserText: string
+): CharacterCard[] {
+  const members = group.memberIds
+    .map(id => characters.find(c => c.id === id))
+    .filter((c): c is CharacterCard => Boolean(c));
+  if (members.length === 0) return [];
+
+  const shuffled = [...members];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+
+  const text = latestUserText || '';
+  const mentioned = shuffled.filter(m => {
+    const n = m.name?.trim();
+    return Boolean(n && (text.includes(`@${n}`) || text.includes(n)));
+  });
+
+  if (mentioned.length > 0) {
+    // 有人被 @ 时，被 @ 的优先回话，另随机决定是否顺便有 1 位旁观群友插话
+    if (mentioned.length === 1 && shuffled.length > 1 && Math.random() < 0.38) {
+      const others = shuffled.filter(m => m.id !== mentioned[0].id);
+      const bystander = others[Math.floor(Math.random() * others.length)];
+      return bystander ? [mentioned[0], bystander] : [mentioned[0]];
+    }
+    return mentioned.slice(0, 3);
+  }
+
+  // 随机人数：约 45% 只有 1 人冒泡、40% 2 人互相接话、15% 3 人热闹聊起来
+  const roll = Math.random();
+  const count =
+    members.length === 1
+      ? 1
+      : roll < 0.45
+        ? 1
+        : roll < 0.85 || members.length < 3
+          ? Math.min(2, members.length)
+          : Math.min(3, members.length);
+
+  return shuffled.slice(0, count);
+}
+
+/**
+ * 群聊单角色随机接力生成一条真实群聊回复（支持接话玩家、互相回复/无视其他群友，或输出 [SKIP] 本轮潜水不回）
+ */
+export async function generateGroupMemberReply(
+  state: AppState,
+  group: GroupChat,
+  targetMember: CharacterCard,
+  groupMessages: Message[],
+  triggerInstruction: string
+): Promise<{ text: string; thoughtContent?: string; skipped?: boolean; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+  const userName = state.userProfile?.name || '我';
+  const nick = targetMember.userNickname || userName || '你';
+  const members = group.memberIds
+    .map(id => state.characters.find(c => c.id === id))
+    .filter((c): c is CharacterCard => Boolean(c));
+  const otherMembers = members.filter(m => m.id !== targetMember.id);
+  const period = getTimePeriodLabel(new Date().getHours());
+
+  const lastCharMsg = [...groupMessages].reverse().find(m => m.sender === 'character' && m.senderCharacterId !== targetMember.id);
+  const lastSpeakerName = lastCharMsg?.senderName || otherMembers[0]?.name || '大家';
+
+  // 本地模式自然群聊台词兜底（支持对前一位群友回话或单独回应玩家、含微信表情包）
+  const isVoiceHint = /(语音|说句话|听声音)/.test(triggerInstruction);
+  const localPool = isVoiceHint
+    ? [`[VOICE] 喂喂，${nick}，在群里发个语音给你听，现在${period}可别偷懒呀。`]
+    : [
+        `（在群里冒了个泡）${nick}说得对呀，不过@${lastSpeakerName} 刚说那句我怎么有点不赞同哈哈 [MEME:尊嘟假嘟]`,
+        `哈哈，刚才我还正想@你们呢，${nick}这消息发得太巧了 [MEME:好耶]`,
+        `（悄悄附和）+1！算我一个，等会儿谁先去？[MEME:暗中观察]`,
+        lastCharMsg ? `@${lastSpeakerName} 别理他，${nick}快告诉我后来怎么样了？✨` : `刚忙完抬头看群消息，怎么聊这么热闹？[MEME:笑不活了]`,
+        `[VOICE] 你们聊什么呢这么开心，带上我一个呗。`,
+      ];
+  const localBanter = localPool[Math.floor(Math.random() * localPool.length)];
+
+  if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
+    return { text: localBanter, source: 'local_fallback' };
+  }
+
+  const recentTranscript = groupMessages
+    .slice(-14)
+    .map(m => {
+      if (m.sender === 'system') return `[群通知] ${m.content}`;
+      const who = m.sender === 'user' ? `${userName}(玩家)` : m.senderName || '群友';
+      if (m.type === 'red_packet') {
+        return `${who}: [发出群红包 ¥${(m.redPacketAmount || 0).toFixed(2)} "${m.redPacketWish || ''}"]`;
+      }
+      if (m.type === 'voice') return `${who}: [语音] ${m.content}`;
+      if (m.type === 'sing') return `${who}: [唱了首歌《${m.singTitle || '清唱'}》] ${m.content}`;
+      if (m.type === 'image') return `${who}: [发了一张照片]`;
+      if (m.type === 'meme') return `${who}: [发表情包：${m.memeTag || m.content}]`;
+      return `${who}: ${m.content}`;
+    })
+    .join('\n');
+
+  const memberIntro = members
+    .map(m => `- ${m.name}（${m.gender === 'female' ? '女' : m.gender === 'male' ? '男' : 'TA'}）：${(m.personality || '').slice(0, 40)}`)
+    .join('\n');
+
+  const styleEnforcementLine =
+    (targetMember.roleplayStyle || 'natural') === 'natural'
+      ? '5. 严格遵守纯微信纯聊：禁止任何中文括号（...）、英文括号汉字(...)或星号*...*动作神态描写，直接发真实口语。'
+      : '5. 可自然穿插简短微信神态括号（不超过10字）。';
+
+  const grpLangPrompt = targetMember.languagePrompt?.trim()
+    ? `\n6. 该角色语言风格要求：${targetMember.languagePrompt.trim()}`
+    : targetMember.voiceLanguage && targetMember.voiceLanguage !== 'auto' && targetMember.voiceLanguage !== 'zh-CN'
+      ? `\n6. 该角色指定交流语种为 ${targetMember.voiceLanguage}，请保持该语种表达习惯。`
+      : '';
+
+  const groupPrompt = `【真人微信群聊氛围 · 请严格只扮演「${targetMember.name}」一人】
+群名称：${group.name}（共 ${members.length + 1} 人，含玩家「${userName}」）
+群成员列表：
+- ${userName}（玩家，你私下称呼TA为「${nick}」）
+${memberIntro}
+当前真实时间：${getRealTimeContextString()}
+
+最近群聊记录（包含刚才群友的发言）：
+${recentTranscript || '（群聊刚刚建立，气氛还很新鲜）'}
+
+当前触发情境：${triggerInstruction}
+
+真人回复法则：
+1. 只能以「${targetMember.name}」本人的口吻与视角说话，严禁替其他群成员代写台词，也不要在开头加「${targetMember.name}:」前缀。
+2. 你可以自由选择：直接回答「${userName}」、接茬/吐槽/反驳上一位群友（如 ${otherMembers.map(o => o.name).join('、') || '群友'}）、或者完全不理前面群友的话只和玩家/感兴趣的话题聊，全凭你当前人设与心情（10~70字）。可自然使用 emoji 与微信表情包（如 [MEME:暗中观察]、[MEME:笑不活了]、[MEME:尊嘟假嘟]、[MEME:贴贴]）。
+3. 如果你觉得当前话题轮不到你插嘴、或性格使然此刻选择潜水沉默，请只输出一个词：[SKIP]。
+4. 若想发语音，可在开头加上 [VOICE]，随后写纯口语台词。
+${styleEnforcementLine}${grpLangPrompt}`;
+
+  const res = await sendChatMessage(state, groupPrompt, {
+    overrideChar: targetMember,
+    appendExtraUserPrompt: true,
+    localFallbackText: localBanter,
+    purpose: 'chat',
+    chatMode: 'wechat',
+    includeThoughtChain: Boolean(targetMember.showThoughtChain),
+  });
+
+  if (/^\[SKIP\]/i.test(res.text.trim()) || res.text.trim() === 'SKIP') {
+    addLog('info', 'GroupChat', `${targetMember.name} 选择本轮潜水沉默 ([SKIP])`);
+    return { text: '', skipped: true, source: res.source };
+  }
+
+  // 防止模型偶尔自带 "角色名：" 前缀，并在纯聊风格下过滤动作括号
+  const rawStripped = res.text.replace(new RegExp(`^${targetMember.name}[：:]\\s*`), '').trim();
+  const safeLocalFallback =
+    (targetMember.roleplayStyle || 'natural') === 'natural'
+      ? stripBracketedDescriptions(localBanter) || localBanter
+      : localBanter;
+  const finalGroupText =
+    (targetMember.roleplayStyle || 'natural') === 'natural'
+      ? stripBracketedDescriptions(rawStripped) || rawStripped
+      : rawStripped;
+  return {
+    ...res,
+    text: finalGroupText || safeLocalFallback,
+  };
+}
+
+/**
+ * 朋友圈多角色自发互赞、互评与楼中楼互动（完全模拟真人发朋友圈与互相点评逻辑）
+ */
+export async function generateMutualMomentInteractions(
+  state: AppState,
+  targetPost: MomentPost,
+  _allPosts: MomentPost[]
+): Promise<{ likedByNames: string[]; newComments: MomentComment[] }> {
+  const chars = state.characters || [];
+  if (chars.length === 0) return { likedByNames: [], newComments: [] };
+
+  // 候选交互者：除了发帖本人外随机抽 1~3 位；若帖子已有他人评论，发帖人本人也可能来回复评论
+  const others = chars.filter(c => c.id !== targetPost.characterId);
+  const shuffledOthers = [...others];
+  for (let i = shuffledOthers.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffledOthers[i], shuffledOthers[j]] = [shuffledOthers[j], shuffledOthers[i]];
+  }
+
+  const sampleCount = Math.min(shuffledOthers.length, 1 + Math.floor(Math.random() * Math.min(3, Math.max(1, shuffledOthers.length))));
+  const selected = shuffledOthers.slice(0, sampleCount);
+
+  // 如果原本是角色发的动态且评论区已经有人留言，有 55% 概率本人也会回来回复一条
+  const postOwner = targetPost.characterId ? chars.find(c => c.id === targetPost.characterId) : undefined;
+  const participants: CharacterCard[] = [...selected];
+  if (postOwner && targetPost.comments.length > 0 && Math.random() < 0.55) {
+    participants.push(postOwner);
+  }
+
+  const likedByNames: string[] = [];
+  const newComments: MomentComment[] = [];
+  const existingLikes = new Set(targetPost.likes || []);
+  const runningComments: MomentComment[] = [...(targetPost.comments || [])];
+
+  for (const actor of participants) {
+    const isOwner = actor.id === targetPost.characterId;
+    const willLike = !isOwner && !existingLikes.has(actor.name) && Math.random() < 0.72;
+    const willComment = Math.random() < (isOwner ? 0.8 : 0.65);
+
+    if (!willLike && !willComment) continue;
+
+    if (willLike) {
+      likedByNames.push(actor.name);
+      existingLikes.add(actor.name);
+    }
+
+    if (willComment) {
+      const replyTargetComment =
+        runningComments.length > 0 && Math.random() < 0.55
+          ? runningComments[runningComments.length - 1]
+          : undefined;
+      const targetAuthor = replyTargetComment && replyTargetComment.author !== actor.name
+        ? replyTargetComment.author
+        : undefined;
+
+      const localCommentPool = targetAuthor
+        ? [
+            `回复 ${targetAuthor}：哈哈我也正想说这个！`,
+            `回复 ${targetAuthor}：确实，你们俩聊这么热闹都不带我？`,
+            `回复 ${targetAuthor}：+1，下次记得叫上我一起。`,
+          ]
+        : [
+            `刚刷到这条，氛围感拉满了~`,
+            `可以啊，看着心情就很不错！`,
+            `（点了个赞）今天过得挺充实嘛。`,
+          ];
+      const localPick = localCommentPool[Math.floor(Math.random() * localCommentPool.length)];
+
+      let commentText = localPick;
+      if (state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint) {
+        const recentCommentsSummary = runningComments
+          .slice(-4)
+          .map(c => `${c.author}: ${c.content}`)
+          .join('\n');
+        const prompt = `当前真实时间：${getRealTimeContextString()}。
+「${targetPost.authorName}」发了一条朋友圈动态："${targetPost.content || '[分享了一张照片]'}"
+${recentCommentsSummary ? `当前评论区已有留言：\n${recentCommentsSummary}\n` : ''}
+现在请完全以「${actor.name}」的身份在评论区写一条真实自然的短评（10~45字）：
+${targetAuthor ? `- 如果想接「${targetAuthor}」的话，可以用「回复 ${targetAuthor}：...」开头直接互动；也可以直接评论动态本身。` : '- 直接像真人刷朋友圈那样顺手留一句评论即可。'}
+- 只输出纯中文/口语评论文案，禁止输出引号、代码块或任何标签。`;
+
+        const res = await sendChatMessage(state, prompt, {
+          overrideChar: actor,
+          appendExtraUserPrompt: true,
+          localFallbackText: localPick,
+          purpose: 'moment',
+          maxTokensOverride: 256,
+        });
+        const sanitized = sanitizeMomentOutput(res.text, localPick);
+        commentText = sanitized.cleanText;
+      }
+
+      const commentObj: MomentComment = {
+        id: `mc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        author: actor.name,
+        content: commentText,
+        timestamp: Date.now() + newComments.length * 400,
+        isCharacter: true,
+      };
+      newComments.push(commentObj);
+      runningComments.push(commentObj);
+    }
+  }
+
+  if (likedByNames.length > 0 || newComments.length > 0) {
+    addLog(
+      'info',
+      'Moments',
+      `朋友圈自发互动 (${targetPost.authorName})`,
+      `点赞: ${likedByNames.join('、') || '无'} | 新增评论: ${newComments.map(c => `${c.author}: ${c.content}`).join(' ; ') || '无'}`
+    );
+  }
+
+  return { likedByNames, newComments };
+}
+
+/**
+ * 判断消息是否包含非简体中文内容（英/德/日/韩/法/西/俄/粤语等）以展示长按「翻译」按钮
+ */
+export function isTranslatableForeignText(
+  rawText: string,
+  charLang?: CharacterCard['voiceLanguage']
+): boolean {
+  const text = (rawText || '')
+    .replace(/\[(?:表情包|语音|拍一拍)[^\]]*\]/g, '')
+    .trim();
+  if (!text) return false;
+
+  // 日语假名 / 韩文谚文 / 俄语西里尔字母
+  if (/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]/.test(text)) {
+    return true;
+  }
+
+  // 粤语高频方言字符
+  if (charLang === 'zh-HK' || /[嘅咗啲唔咩嘢喺冇係佢哋咁嗰睇傾搵啱俾]/.test(text)) {
+    return true;
+  }
+
+  // 拉丁字母（英语、德语、法语、西班牙语等，含变音符号）
+  const latinMatches = text.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || [];
+  if (latinMatches.length === 0) return false;
+  const nonWsLen = text.replace(/\s+/g, '').length || 1;
+  const latinChars = latinMatches.join('').length;
+  const hasCjk = /[\u4e00-\u9fa5]/.test(text);
+  return !hasCjk || latinChars / nonWsLen >= 0.3;
+}
+
+/**
+ * 将非中文/外语/粤语消息翻译为自然简体中文（优先已配置对话 LLM，其次服务端免费翻译代理）
+ */
+export async function translateMessageToChinese(
+  state: AppState,
+  rawText: string,
+  charLang?: CharacterCard['voiceLanguage']
+): Promise<string> {
+  const clean = (rawText || '').trim();
+  if (!clean) return '';
+
+  if (state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint) {
+    try {
+      const langHint = charLang && charLang !== 'auto' ? `（源语言提示：${charLang}）` : '';
+      const translated = await performLlmRequest(
+        state.apiConfig.chatEndpoint,
+        state.apiConfig.apiType || 'openai',
+        state.apiConfig.modelName,
+        state.apiConfig.apiKey,
+        [
+          {
+            role: 'system',
+            content:
+              '你是一位精通多语种及粤语口语的实时对话翻译助手。请将用户的消息准确、自然地翻译成简体中文。保留原有的语气词和情绪，只输出翻译后的纯简体中文结果，禁止输出任何前缀、引号或额外解释。',
+          },
+          {
+            role: 'user',
+            content: `请将下面这句话翻译成自然简体中文${langHint}：\n${clean}`,
+          },
+        ],
+        { temperature: 0.2, maxTokens: 400, stripThoughtTags: true },
+        14000
+      );
+      if (translated.trim()) {
+        return translated.replace(/^["'「]+|["'」]+$/g, '').trim();
+      }
+    } catch {
+      // Fallback to server translation proxy
+    }
+  }
+
+  try {
+    const res = await fetch('/api/translate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: clean, sourceLang: charLang || 'auto' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.translatedText) {
+      return String(data.translatedText).trim();
+    }
+  } catch {
+    // ignore network fallback error
+  }
+
+  return '（暂时无法连接翻译服务，请检查网络或配置对话 API 后重试）';
+}

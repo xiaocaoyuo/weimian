@@ -1,0 +1,858 @@
+import React from 'react';
+import { CharacterCard, PromptMode, WorldBookEntry, WorldBookPosition, WorldBookSelectiveLogic } from '../types';
+import { ArrowLeft, Plus, Trash2, Edit2, BookOpen, Download, Upload, Check, Power, FlaskConical } from 'lucide-react';
+import { exportWorldBookJson } from '../utils/storage';
+import { getActiveWorldBookEntries } from '../utils/ai';
+
+interface Props {
+  worldBook: WorldBookEntry[];
+  characters?: CharacterCard[];
+  activeCharacterId?: string;
+  onUpdate: (entries: WorldBookEntry[]) => void;
+  onClose: () => void;
+}
+
+export const WorldBookView: React.FC<Props> = ({
+  worldBook,
+  characters = [],
+  activeCharacterId,
+  onUpdate,
+  onClose,
+}) => {
+  const defaultCharScope = activeCharacterId || characters[0]?.id || 'global';
+  const [selectedScopeCharId, setSelectedScopeCharId] = React.useState<string>(defaultCharScope);
+  const [selectedModeFilter, setSelectedModeFilter] = React.useState<'all' | PromptMode>('all');
+  const [editingId, setEditingId] = React.useState<string | null>(null);
+  const [title, setTitle] = React.useState('');
+  const [keywordsStr, setKeywordsStr] = React.useState('');
+  const [secondaryKeysStr, setSecondaryKeysStr] = React.useState('');
+  const [selectiveLogic, setSelectiveLogic] = React.useState<WorldBookSelectiveLogic>('AND_ANY');
+  const [content, setContent] = React.useState('');
+  const [isConstant, setIsConstant] = React.useState(false);
+  const [modeScope, setModeScope] = React.useState<'all' | PromptMode>('all');
+  const [position, setPosition] = React.useState<WorldBookPosition>('after_char');
+  const [depth, setDepth] = React.useState(4);
+  const [injectionRole, setInjectionRole] = React.useState<'system' | 'user' | 'assistant'>('system');
+  const [order, setOrder] = React.useState(100);
+  const [probability, setProbability] = React.useState(100);
+  const [scanDepthOverride, setScanDepthOverride] = React.useState<string>('');
+  const [sticky, setSticky] = React.useState(0);
+  const [cooldown, setCooldown] = React.useState(0);
+  const [delay, setDelay] = React.useState(0);
+  const [recursive, setRecursive] = React.useState(true);
+  const [characterId, setCharacterId] = React.useState(defaultCharScope);
+  const [caseSensitive, setCaseSensitive] = React.useState(false);
+  const [matchWholeWords, setMatchWholeWords] = React.useState(false);
+  const [search, setSearch] = React.useState('');
+  const [testScanInput, setTestScanInput] = React.useState('');
+  const [importFeedback, setImportFeedback] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const selectedCharName =
+    selectedScopeCharId === 'global'
+      ? '全局通用'
+      : characters.find(c => c.id === selectedScopeCharId)?.name || '当前角色';
+
+  const resetForm = (scopeOverride?: string, modeOverride?: 'all' | PromptMode) => {
+    setEditingId(null);
+    setTitle('');
+    setKeywordsStr('');
+    setSecondaryKeysStr('');
+    setSelectiveLogic('AND_ANY');
+    setContent('');
+    setIsConstant(false);
+    setModeScope(modeOverride ?? selectedModeFilter);
+    setPosition('after_char');
+    setDepth(4);
+    setInjectionRole('system');
+    setOrder(100);
+    setProbability(100);
+    setScanDepthOverride('');
+    setSticky(0);
+    setCooldown(0);
+    setDelay(0);
+    setRecursive(true);
+    setCharacterId(scopeOverride ?? selectedScopeCharId);
+    setCaseSensitive(false);
+    setMatchWholeWords(false);
+  };
+
+  const handleSave = () => {
+    if (!title.trim() || !content.trim()) return;
+
+    const keywords = keywordsStr
+      .split(/[,，、\n]+/)
+      .map(k => k.trim())
+      .filter(Boolean);
+
+    const secondaryKeys = secondaryKeysStr
+      .split(/[,，、\n]+/)
+      .map(k => k.trim())
+      .filter(Boolean);
+
+    const parsedScanDepth = scanDepthOverride.trim() ? Math.max(1, Number(scanDepthOverride)) : undefined;
+
+    if (editingId) {
+      const updated = worldBook.map(w =>
+        w.id === editingId
+          ? {
+              ...w,
+              title: title.trim(),
+              keywords,
+              secondaryKeys,
+              selectiveLogic,
+              content: content.trim(),
+              isConstant,
+              modeScope,
+              position,
+              depth,
+              injectionRole,
+              order,
+              probability: Math.max(0, Math.min(100, probability)),
+              scanDepth: parsedScanDepth,
+              sticky: Math.max(0, sticky),
+              cooldown: Math.max(0, cooldown),
+              delay: Math.max(0, delay),
+              recursive,
+              characterId: characterId || undefined,
+              caseSensitive,
+              matchWholeWords,
+              updatedAt: Date.now(),
+            }
+          : w
+      );
+      onUpdate(updated);
+    } else {
+      const newEntry: WorldBookEntry = {
+        id: 'wb_' + Date.now(),
+        title: title.trim(),
+        keywords,
+        secondaryKeys,
+        selectiveLogic,
+        content: content.trim(),
+        isConstant,
+        enabled: true,
+        modeScope,
+        position,
+        depth,
+        injectionRole,
+        order,
+        probability: Math.max(0, Math.min(100, probability)),
+        scanDepth: parsedScanDepth,
+        sticky: Math.max(0, sticky),
+        cooldown: Math.max(0, cooldown),
+        delay: Math.max(0, delay),
+        recursive,
+        characterId: characterId || undefined,
+        caseSensitive,
+        matchWholeWords,
+        updatedAt: Date.now(),
+      };
+      onUpdate([newEntry, ...worldBook]);
+    }
+    resetForm();
+  };
+
+  const handleEditClick = (item: WorldBookEntry) => {
+    setEditingId(item.id);
+    setTitle(item.title);
+    setKeywordsStr(item.keywords.join(', '));
+    setSecondaryKeysStr((item.secondaryKeys || []).join(', '));
+    setSelectiveLogic(item.selectiveLogic || 'AND_ANY');
+    setContent(item.content);
+    setIsConstant(item.isConstant);
+    setModeScope(item.modeScope || 'all');
+    setPosition(item.position || 'after_char');
+    setDepth(item.depth ?? 4);
+    setInjectionRole(item.injectionRole || 'system');
+    setOrder(item.order ?? 100);
+    setProbability(item.probability ?? 100);
+    setScanDepthOverride(typeof item.scanDepth === 'number' ? String(item.scanDepth) : '');
+    setSticky(item.sticky ?? 0);
+    setCooldown(item.cooldown ?? 0);
+    setDelay(item.delay ?? 0);
+    setRecursive(item.recursive !== false);
+    setCharacterId(item.characterId || '');
+    setCaseSensitive(Boolean(item.caseSensitive));
+    setMatchWholeWords(Boolean(item.matchWholeWords));
+  };
+
+  const handleToggleEnabled = (id: string) => {
+    onUpdate(worldBook.map(w => (w.id === id ? { ...w, enabled: w.enabled === false } : w)));
+  };
+
+  const handleDelete = (id: string) => {
+    onUpdate(worldBook.filter(w => w.id !== id));
+    if (editingId === id) resetForm();
+  };
+
+  const mapStPosition = (pos: unknown): WorldBookPosition => {
+    if (pos === 0 || pos === 'before_char') return 'before_char';
+    if (pos === 2 || pos === 5 || pos === 'before_example') return 'before_example';
+    if (pos === 3 || pos === 6 || pos === 'after_example') return 'after_example';
+    if (pos === 4 || pos === 'at_depth') return 'at_depth';
+    return 'after_char';
+  };
+
+  const mapStRole = (role: unknown): 'system' | 'user' | 'assistant' => {
+    if (role === 1 || role === 'user') return 'user';
+    if (role === 2 || role === 'assistant') return 'assistant';
+    return 'system';
+  };
+
+  const mapStLogic = (logic: unknown): WorldBookSelectiveLogic => {
+    if (logic === 1 || logic === 'NOT_ALL') return 'NOT_ALL';
+    if (logic === 2 || logic === 'NOT_ANY') return 'NOT_ANY';
+    if (logic === 3 || logic === 'AND_ALL') return 'AND_ALL';
+    return 'AND_ANY';
+  };
+
+  const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = ev => {
+      try {
+        const text = ev.target?.result as string;
+        const parsed = JSON.parse(text);
+
+        // 支持 SillyTavern World Info 标准格式 ({ entries: { "0": {...} } }) 以及数组格式
+        let rawList: Record<string, unknown>[] = [];
+        if (Array.isArray(parsed)) {
+          rawList = parsed;
+        } else if (parsed && typeof parsed === 'object' && parsed.entries) {
+          rawList = Array.isArray(parsed.entries)
+            ? parsed.entries
+            : Object.values(parsed.entries);
+        } else {
+          throw new Error('不支持的 JSON 结构');
+        }
+
+        const valid: WorldBookEntry[] = rawList.map((item, idx) => {
+          const rawKey = item.key ?? item.keys ?? item.keywords;
+          const keywords = Array.isArray(rawKey)
+            ? rawKey.map(String)
+            : typeof rawKey === 'string'
+            ? rawKey.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean)
+            : [];
+
+          const rawSec = item.keysecondary ?? item.secondaryKeys;
+          const secondaryKeys = Array.isArray(rawSec)
+            ? rawSec.map(String)
+            : typeof rawSec === 'string'
+            ? rawSec.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean)
+            : [];
+
+          return {
+            id: String(item.id || `wb_imp_${Date.now()}_${idx}`),
+            title: String(item.comment || item.title || keywords[0] || `酒馆条目 #${idx + 1}`),
+            keywords,
+            secondaryKeys,
+            selectiveLogic: mapStLogic(item.selectiveLogic),
+            content: String(item.content || item.entry || ''),
+            isConstant: Boolean(item.isConstant ?? item.constant),
+            enabled: item.disable === true ? false : item.enabled !== false,
+            modeScope:
+              item.modeScope === 'wechat' || item.modeScope === 'novel'
+                ? item.modeScope
+                : selectedModeFilter,
+            position: mapStPosition(item.position),
+            depth: typeof item.depth === 'number' ? item.depth : 4,
+            injectionRole: mapStRole(item.role ?? item.injectionRole),
+            order: typeof item.order === 'number' ? item.order : 100,
+            probability: typeof item.probability === 'number' ? item.probability : 100,
+            scanDepth: typeof item.scanDepth === 'number' ? item.scanDepth : undefined,
+            sticky: typeof item.sticky === 'number' ? item.sticky : 0,
+            cooldown: typeof item.cooldown === 'number' ? item.cooldown : 0,
+            delay: typeof item.delay === 'number' ? item.delay : 0,
+            recursive: item.excludeRecursion === true ? false : item.recursive !== false,
+            characterId: typeof item.characterId === 'string' && item.characterId ? item.characterId : selectedScopeCharId,
+            caseSensitive: Boolean(item.caseSensitive),
+            matchWholeWords: Boolean(item.matchWholeWords),
+            updatedAt: Date.now(),
+          };
+        });
+
+        onUpdate([...valid, ...worldBook]);
+        setImportFeedback(`成功为「${selectedCharName}」导入 ${valid.length} 条世界书设定（兼容 SillyTavern 格式）`);
+        setTimeout(() => setImportFeedback(null), 3500);
+      } catch {
+        setImportFeedback('导入失败：请确认文件是有效的 SillyTavern 世界书 JSON 或数组 JSON。');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const scopedEntries = React.useMemo(() => {
+    return worldBook.filter(w => {
+      const matchChar =
+        selectedScopeCharId === 'global'
+          ? !w.characterId || w.characterId === 'global'
+          : w.characterId === selectedScopeCharId;
+      if (!matchChar) return false;
+      if (selectedModeFilter === 'all') return true;
+      const scope = w.modeScope || 'all';
+      return scope === 'all' || scope === selectedModeFilter;
+    });
+  }, [worldBook, selectedScopeCharId, selectedModeFilter]);
+
+  const simulatedMatchedIds = React.useMemo(() => {
+    if (!testScanInput.trim()) return new Set<string>();
+    const active = getActiveWorldBookEntries(
+      worldBook,
+      testScanInput,
+      selectedScopeCharId === 'global' ? undefined : selectedScopeCharId,
+      true,
+      selectedModeFilter === 'all' ? undefined : selectedModeFilter
+    );
+    return new Set(active.map(e => e.id));
+  }, [worldBook, testScanInput, selectedScopeCharId, selectedModeFilter]);
+
+  const filteredEntries = scopedEntries.filter(w =>
+    w.title.toLowerCase().includes(search.toLowerCase()) ||
+    w.keywords.some(k => k.toLowerCase().includes(search.toLowerCase())) ||
+    w.content.toLowerCase().includes(search.toLowerCase())
+  );
+
+  const posLabelMap: Record<WorldBookPosition, string> = {
+    before_char: '角色定义前',
+    after_char: '角色定义后',
+    before_example: '对话示例前',
+    after_example: '对话示例后',
+    at_depth: '@D 历史深度',
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-transparent text-slate-800">
+      {/* 顶栏 */}
+      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            onClick={onClose}
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-amber-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <span className="text-xs font-semibold">返回</span>
+          </button>
+          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
+          <BookOpen className="w-4 h-4 text-amber-600 shrink-0" />
+          <h2 className="font-bold text-sm text-slate-800 truncate">
+            {selectedCharName} · 世界书 ({scopedEntries.length})
+          </h2>
+        </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <input
+            type="file"
+            ref={fileInputRef}
+            accept=".json"
+            onChange={handleImportJson}
+            className="hidden"
+          />
+          <button
+            onClick={() => fileInputRef.current?.click()}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/80 bg-white/75 text-xs font-medium text-slate-600 hover:bg-white transition-colors cursor-pointer"
+            title="支持导入 SillyTavern Lorebook JSON"
+          >
+            <Upload className="w-3.5 h-3.5" />
+            <span>导入</span>
+          </button>
+          <button
+            onClick={() => exportWorldBookJson(scopedEntries, 'sillytavern')}
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/80 bg-white/75 text-xs font-medium text-slate-600 hover:bg-white transition-colors cursor-pointer"
+            title="导出兼容 SillyTavern 的 JSON 文件"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>导出酒馆</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 按人物分栏选择器 */}
+      <div className="px-4 py-2.5 bg-white/35 backdrop-blur-md border-b border-white/40 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0">
+        {characters.map(c => {
+          const count = worldBook.filter(w => w.characterId === c.id).length;
+          const active = selectedScopeCharId === c.id;
+          return (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                setSelectedScopeCharId(c.id);
+                resetForm(c.id);
+              }}
+              className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-all cursor-pointer border ${
+                active
+                  ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
+                  : 'bg-white/65 text-slate-700 border-white/80 hover:bg-white/90'
+              }`}
+            >
+              <span
+                className="w-4 h-4 rounded-full text-[10px] flex items-center justify-center text-white font-bold overflow-hidden"
+                style={{ backgroundColor: c.avatarColor }}
+              >
+                {c.avatarUrl ? (
+                  <img src={c.avatarUrl} alt={c.name} className="w-full h-full object-cover" />
+                ) : (
+                  c.avatarText || c.name?.[0] || 'T'
+                )}
+              </span>
+              <span>{c.name || '未命名'}</span>
+              <span className={`text-[10px] ${active ? 'text-amber-100' : 'text-slate-400'}`}>
+                ({count})
+              </span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => {
+            setSelectedScopeCharId('global');
+            resetForm('global');
+          }}
+          className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all cursor-pointer border ${
+            selectedScopeCharId === 'global'
+              ? 'bg-slate-800 text-white border-slate-700 shadow-sm'
+              : 'bg-white/65 text-slate-600 border-white/80 hover:bg-white/90'
+          }`}
+        >
+          全局通用 ({worldBook.filter(w => !w.characterId || w.characterId === 'global').length})
+        </button>
+      </div>
+
+      {/* 适用模式分栏：全部 / 微信模式 / 小说模式 */}
+      <div className="px-4 py-1.5 bg-white/25 border-b border-white/35 flex items-center justify-between gap-2 shrink-0">
+        <span className="text-[11px] font-medium text-slate-600">适用模式筛选</span>
+        <div className="flex items-center gap-1 p-0.5 rounded-xl bg-white/55 border border-white/75 text-[11px]">
+          {([
+            { id: 'all', label: '全部模式' },
+            { id: 'wechat', label: '微信模式' },
+            { id: 'novel', label: '小说模式' },
+          ] as const).map(m => (
+            <button
+              key={m.id}
+              type="button"
+              onClick={() => {
+                setSelectedModeFilter(m.id);
+                if (!editingId) setModeScope(m.id);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-medium transition-all cursor-pointer ${
+                selectedModeFilter === m.id
+                  ? 'bg-amber-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {m.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {importFeedback && (
+          <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+            {importFeedback}
+          </div>
+        )}
+
+        {/* 新增/编辑卡片 */}
+        <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-semibold text-xs text-slate-700">
+              {editingId ? `编辑「${selectedCharName}」世界书条目` : `新建「${selectedCharName}」世界书条目`}
+            </h3>
+            {editingId && (
+              <button onClick={() => resetForm()} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
+                取消编辑
+              </button>
+            )}
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">条目标题 (Title / Memo)</label>
+              <input
+                type="text"
+                value={title}
+                onChange={e => setTitle(e.target.value)}
+                placeholder="例如：两人的秘密基地"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                主关键词 (逗号隔开 / 支持正则)
+              </label>
+              <input
+                type="text"
+                value={keywordsStr}
+                onChange={e => setKeywordsStr(e.target.value)}
+                placeholder="例如：天台, 基地, /钥匙|门锁/i"
+                className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500"
+              />
+            </div>
+          </div>
+
+          {/* 次要过滤关键词 + 逻辑 */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-2">
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">
+                次要筛选词 (Secondary Keys，选填)
+              </label>
+              <input
+                type="text"
+                value={secondaryKeysStr}
+                onChange={e => setSecondaryKeysStr(e.target.value)}
+                placeholder="配合主关键词做 AND / NOT 筛选"
+                className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">逻辑</label>
+              <select
+                value={selectiveLogic}
+                onChange={e => setSelectiveLogic(e.target.value as WorldBookSelectiveLogic)}
+                className="w-full px-2 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none"
+              >
+                <option value="AND_ANY">AND ANY</option>
+                <option value="AND_ALL">AND ALL</option>
+                <option value="NOT_ANY">NOT ANY</option>
+                <option value="NOT_ALL">NOT ALL</option>
+              </select>
+            </div>
+          </div>
+
+          {/* 注入位置、深度、优先级、概率、绑定角色 */}
+          <div className="grid grid-cols-4 gap-2">
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">注入位置</label>
+              <select
+                value={position}
+                onChange={e => setPosition(e.target.value as WorldBookPosition)}
+                className="w-full px-1.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none"
+              >
+                <option value="before_char">角色定义前</option>
+                <option value="after_char">角色定义后</option>
+                <option value="before_example">示例对话前</option>
+                <option value="after_example">示例对话后</option>
+                <option value="at_depth">@D 深度</option>
+              </select>
+            </div>
+            {position === 'at_depth' ? (
+              <div>
+                <label className="text-[11px] font-medium text-slate-600 block mb-1">深度 (@D)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={20}
+                  value={depth}
+                  onChange={e => setDepth(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+                />
+              </div>
+            ) : (
+              <div>
+                <label className="text-[11px] font-medium text-slate-600 block mb-1">优先级</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={999}
+                  value={order}
+                  onChange={e => setOrder(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+                />
+              </div>
+            )}
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">概率 %</label>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={probability}
+                onChange={e => setProbability(Number(e.target.value))}
+                className="w-full px-2 py-1.5 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] font-medium text-slate-600 block mb-1">生效范围</label>
+              <select
+                value={characterId || 'global'}
+                onChange={e => setCharacterId(e.target.value)}
+                className="w-full px-1.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none"
+              >
+                <option value="global">全局通用</option>
+                {characters.map(c => (
+                  <option key={c.id} value={c.id}>
+                    仅: {c.name || '未命名'}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* SillyTavern 时序控制：Sticky / Cooldown / Delay / 扫描深度 / @D 角色 */}
+          <div className="grid grid-cols-4 gap-2">
+            <div>
+              <label className="text-[10px] font-medium text-slate-600 block mb-1">黏着 Sticky</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={sticky}
+                onChange={e => setSticky(Number(e.target.value))}
+                title="触发后持续生效几轮"
+                className="w-full px-2 py-1 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-medium text-slate-600 block mb-1">冷却 Cooldown</label>
+              <input
+                type="number"
+                min={0}
+                max={50}
+                value={cooldown}
+                onChange={e => setCooldown(Number(e.target.value))}
+                title="触发后冷却几轮不再触发"
+                className="w-full px-2 py-1 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-medium text-slate-600 block mb-1">延迟 Delay</label>
+              <input
+                type="number"
+                min={0}
+                max={99}
+                value={delay}
+                onChange={e => setDelay(Number(e.target.value))}
+                title="聊天消息满 N 条后才启用"
+                className="w-full px-2 py-1 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-medium text-slate-600 block mb-1">
+                {position === 'at_depth' ? '@D 角色' : '单条扫描深度'}
+              </label>
+              {position === 'at_depth' ? (
+                <select
+                  value={injectionRole}
+                  onChange={e => setInjectionRole(e.target.value as 'system' | 'user' | 'assistant')}
+                  className="w-full px-1.5 py-1 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none"
+                >
+                  <option value="system">System</option>
+                  <option value="user">User</option>
+                  <option value="assistant">Char</option>
+                </select>
+              ) : (
+                <input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={scanDepthOverride}
+                  onChange={e => setScanDepthOverride(e.target.value)}
+                  placeholder="默认"
+                  className="w-full px-2 py-1 rounded-xl border border-slate-200 text-xs font-mono text-slate-800 outline-none"
+                />
+              )}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-slate-600 block mb-1">适用聊天模式</label>
+            <select
+              value={modeScope}
+              onChange={e => setModeScope(e.target.value as 'all' | PromptMode)}
+              className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none"
+            >
+              <option value="all">全模式通用（微信 + 小说）</option>
+              <option value="wechat">仅微信对话模式生效</option>
+              <option value="novel">仅小说阅读模式生效</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="text-[11px] font-medium text-slate-600 block mb-1">设定详细内容 (Content)</label>
+            <textarea
+              value={content}
+              onChange={e => setContent(e.target.value)}
+              placeholder="详细描述该地点、物品、人物或世界规则..."
+              rows={3}
+              className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500 resize-none"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={isConstant}
+                  onChange={e => setIsConstant(e.target.checked)}
+                  className="w-4 h-4 rounded text-blue-600 border-slate-300"
+                />
+                <span className="text-xs text-slate-700 font-medium">常驻 (蓝灯)</span>
+              </label>
+
+              <label className="flex items-center gap-1 cursor-pointer select-none text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={recursive}
+                  onChange={e => setRecursive(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300"
+                />
+                <span>递归唤醒</span>
+              </label>
+
+              <label className="flex items-center gap-1 cursor-pointer select-none text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={caseSensitive}
+                  onChange={e => setCaseSensitive(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300"
+                />
+                <span>区分大小写</span>
+              </label>
+
+              <label className="flex items-center gap-1 cursor-pointer select-none text-[11px] text-slate-500">
+                <input
+                  type="checkbox"
+                  checked={matchWholeWords}
+                  onChange={e => setMatchWholeWords(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded border-slate-300"
+                />
+                <span>全词匹配</span>
+              </label>
+            </div>
+
+            <button
+              onClick={handleSave}
+              disabled={!title.trim() || !content.trim()}
+              className="flex items-center gap-1 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-medium disabled:opacity-50 transition-all shadow-sm active:scale-95 cursor-pointer"
+            >
+              {editingId ? <Check className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              <span>{editingId ? '保存条目' : '添加到世界书'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 触发模拟测试条 */}
+        <div className="p-3 rounded-2xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-xs space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-semibold text-slate-700 flex items-center gap-1.5">
+              <FlaskConical className="w-3.5 h-3.5 text-amber-600" />
+              关键词触发模拟测试
+            </span>
+            {testScanInput.trim() && (
+              <span className="text-[10px] font-semibold text-emerald-600">
+                命中 {simulatedMatchedIds.size} 条
+              </span>
+            )}
+          </div>
+          <input
+            type="text"
+            value={testScanInput}
+            onChange={e => setTestScanInput(e.target.value)}
+            placeholder="输入测试对话文本（如：一起去咖啡馆喝拿铁吧），下方命中条目会亮起高亮..."
+            className="w-full px-3 py-1.5 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500"
+          />
+        </div>
+
+        {/* 列表区 */}
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-600">已收录的世界设定</span>
+            <input
+              type="text"
+              placeholder="搜索标题/关键词..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="px-3 py-1 rounded-full border border-slate-200 text-xs bg-white text-slate-700 placeholder-slate-400 outline-none focus:border-amber-500 w-36"
+            />
+          </div>
+
+          {filteredEntries.length === 0 ? (
+            <div className="text-center py-8 text-xs text-slate-400 bg-white rounded-2xl border border-dashed border-slate-200">
+              暂无世界书条目，在上方添加新设定或点击“导入”。
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredEntries.map(entry => {
+                const isEnabled = entry.enabled !== false;
+                const isHit = simulatedMatchedIds.has(entry.id);
+                const boundChar = entry.characterId
+                  ? characters.find(c => c.id === entry.characterId)?.name || '指定角色'
+                  : '全局';
+
+                return (
+                  <div
+                    key={entry.id}
+                    className={`p-3.5 rounded-2xl bg-white/68 backdrop-blur-xl border shadow-sm flex items-start justify-between gap-3 transition-all ${
+                      isHit
+                        ? 'border-emerald-400 ring-2 ring-emerald-400/25'
+                        : isEnabled
+                        ? 'border-white/80 hover:bg-white/80'
+                        : 'border-white/50 opacity-60'
+                    }`}
+                  >
+                    <div className="flex-1 space-y-1.5 min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                            entry.isConstant ? 'bg-blue-500' : 'bg-emerald-500'
+                          }`}
+                          title={entry.isConstant ? '蓝灯：常驻生效' : '绿灯：关键词触发'}
+                        />
+                        <span className="font-bold text-xs text-slate-800">{entry.title}</span>
+                        <span className="text-[10px] text-slate-500">
+                          {entry.isConstant ? '常驻' : '关键词'} · {posLabelMap[entry.position || 'after_char']}
+                          {entry.position === 'at_depth' ? `(${entry.depth ?? 4})` : ''}
+                          {(entry.probability ?? 100) < 100 ? ` · ${entry.probability}%概率` : ''} · {boundChar}
+                          {entry.modeScope === 'novel' ? ' · 仅小说' : entry.modeScope === 'wechat' ? ' · 仅微信' : ' · 全模式'}
+                        </span>
+                      </div>
+
+                      {entry.keywords.length > 0 && (
+                        <div className="text-[11px] text-slate-500 truncate">
+                          关键词: {entry.keywords.join(' / ')}
+                        </div>
+                      )}
+
+                      <p className="text-xs text-slate-600 leading-relaxed">{entry.content}</p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      <button
+                        onClick={() => handleToggleEnabled(entry.id)}
+                        className={`p-1.5 rounded-lg transition-colors cursor-pointer backdrop-blur-md border ${
+                          isEnabled
+                            ? 'text-slate-800 bg-white/55 hover:bg-white/80 border-slate-300/70'
+                            : 'text-slate-400 bg-slate-100/80 border-transparent'
+                        }`}
+                        title={isEnabled ? '点击禁用该条目' : '点击启用该条目'}
+                      >
+                        <Power className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleEditClick(entry)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
+                        title="编辑"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => handleDelete(entry.id)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+                        title="删除"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

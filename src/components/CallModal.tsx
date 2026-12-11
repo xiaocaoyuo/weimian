@@ -1,0 +1,1404 @@
+import React from 'react';
+import { AppState, ApiConfig, CharacterCard, CallRecord, MusicTrack } from '../types';
+import {
+  Phone, PhoneOff, Mic, MicOff, Volume2, VolumeX, Video,
+  RefreshCw, Loader2, Minimize2, Music, Keyboard, Send, X,
+  AlertCircle, Image as ImageIcon
+} from 'lucide-react';
+import {
+  sounds,
+  resolveCharacterVoiceConfig,
+  resolveCallRingtoneConfig,
+  resolveTrackStreamUrl,
+  CALL_RINGTONE_LABELS,
+  transcribeAudioWithApi,
+} from '../utils/audio';
+import {
+  generateCallGreeting,
+  generateCallVoiceReply,
+  generateVideoCallCover,
+  buildLocalVideoCoverPrompt,
+  draftVideoCoverPrompt,
+  generateImageFromConfig,
+  sanitizeCallDialogueText,
+} from '../utils/ai';
+
+export interface CallDialogueTurn {
+  speaker: 'user' | 'character';
+  text: string;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+interface SpeechRecognitionInstanceLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+interface Props {
+  state: AppState;
+  character: CharacterCard;
+  type: 'voice' | 'video';
+  direction: 'incoming' | 'outgoing';
+  isMinimized: boolean;
+  floatingPos?: { x: number; y: number };
+  onToggleMinimize: () => void;
+  onFloatingPosChange: (pos: { x: number; y: number }) => void;
+  onUpdateCallMusicConfig: (partial: Partial<ApiConfig>) => void;
+  onEndCall: (record: CallRecord, spokenTurns?: CallDialogueTurn[]) => void;
+}
+
+function resolvePlaylistStreamUrl(track: MusicTrack | undefined, state: AppState): string {
+  return resolveTrackStreamUrl(track, state.kugouAuth);
+}
+
+export const CallModal: React.FC<Props> = ({
+  state,
+  character,
+  type,
+  direction,
+  isMinimized,
+  floatingPos,
+  onToggleMinimize,
+  onFloatingPosChange,
+  onUpdateCallMusicConfig,
+  onEndCall,
+}) => {
+  const [status, setStatus] = React.useState<'ringing' | 'connected' | 'ended_outcome'>('ringing');
+  const [ringEndNotice, setRingEndNotice] = React.useState<string | null>(null);
+  const [seconds, setSeconds] = React.useState(0);
+  const [isMuted, setIsMuted] = React.useState(false);
+  const [isSpeaker, setIsSpeaker] = React.useState(true);
+  const [subtitle, setSubtitle] = React.useState('');
+  const [callTurns, setCallTurns] = React.useState<CallDialogueTurn[]>([]);
+  const [isCharSpeaking, setIsCharSpeaking] = React.useState(false);
+  const [isCharThinking, setIsCharThinking] = React.useState(false);
+
+  // 双向语音回复状态
+  const [isListening, setIsListening] = React.useState(false);
+  const [liveUserSpeech, setLiveUserSpeech] = React.useState('');
+  const [textReplyOpen, setTextReplyOpen] = React.useState(false);
+  const [textReplyInput, setTextReplyInput] = React.useState('');
+  const [speechTip, setSpeechTip] = React.useState<string | null>(null);
+
+  // 视频通话封面状态
+  const [coverImageUrl, setCoverImageUrl] = React.useState<string | null>(null);
+  const [coverLoading, setCoverLoading] = React.useState(false);
+  const [coverError, setCoverError] = React.useState<string | null>(null);
+  const [lastCoverPrompt, setLastCoverPrompt] = React.useState<string>('');
+  const [coverPromptModal, setCoverPromptModal] = React.useState<{
+    prompt: string;
+    isDrafting?: boolean;
+    isGenerating?: boolean;
+    error?: string | null;
+  } | null>(null);
+  const coverPromptEditedRef = React.useRef(false);
+
+  // 通话音乐与铃声设置面板
+  const [musicSheetOpen, setMusicSheetOpen] = React.useState(false);
+
+  // 悬浮小窗拖动状态
+  const floatRef = React.useRef<HTMLDivElement | null>(null);
+  const dragRef = React.useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, origX: 16, origY: 72 });
+  const [localFloatPos, setLocalFloatPos] = React.useState<{ x: number; y: number }>(
+    floatingPos || { x: 16, y: 76 }
+  );
+  const localFloatPosRef = React.useRef(localFloatPos);
+  localFloatPosRef.current = localFloatPos;
+  const [isDraggingFloat, setIsDraggingFloat] = React.useState(false);
+
+  React.useEffect(() => {
+    if (floatingPos) {
+      setLocalFloatPos(floatingPos);
+      localFloatPosRef.current = floatingPos;
+    }
+  }, [floatingPos]);
+
+  // 语音识别 / 录音 refs
+  const speechRecRef = React.useRef<SpeechRecognitionInstanceLike | null>(null);
+  const speechTranscriptRef = React.useRef('');
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = React.useRef<MediaStream | null>(null);
+  const audioChunksRef = React.useRef<BlobPart[]>([]);
+  const isSpeakerRef = React.useRef(isSpeaker);
+  isSpeakerRef.current = isSpeaker;
+  const statusRef = React.useRef(status);
+  statusRef.current = status;
+  const callTurnsRef = React.useRef(callTurns);
+  callTurnsRef.current = callTurns;
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+
+  const playlist = state.musicPlaylist || [];
+
+  const fetchVideoCover = React.useCallback(async () => {
+    if (type !== 'video') return;
+    setCoverLoading(true);
+    setCoverError(null);
+    const res = await generateVideoCallCover(stateRef.current, character);
+    setCoverLoading(false);
+    if (res.prompt) {
+      setLastCoverPrompt(res.prompt);
+    }
+    if (res.imageUrl) {
+      setCoverImageUrl(res.imageUrl);
+    } else if (res.error) {
+      setCoverError(res.error);
+    }
+  }, [type, character]);
+
+  const openRedrawCoverPromptModal = React.useCallback(() => {
+    if (type !== 'video' || coverLoading) return;
+    const initialPrompt = lastCoverPrompt.trim() || buildLocalVideoCoverPrompt(stateRef.current, character);
+    const shouldRefine =
+      !lastCoverPrompt.trim() &&
+      stateRef.current.apiConfig.mode === 'api' &&
+      Boolean(stateRef.current.apiConfig.chatEndpoint);
+
+    coverPromptEditedRef.current = false;
+    setCoverPromptModal({
+      prompt: initialPrompt,
+      isDrafting: shouldRefine,
+      isGenerating: false,
+      error: null,
+    });
+
+    if (shouldRefine) {
+      void draftVideoCoverPrompt(stateRef.current, character)
+        .then(refined => {
+          if (refined?.trim()) {
+            setLastCoverPrompt(refined.trim());
+          }
+          setCoverPromptModal(prev =>
+            prev
+              ? {
+                  ...prev,
+                  prompt: !coverPromptEditedRef.current && refined?.trim() ? refined.trim() : prev.prompt,
+                  isDrafting: false,
+                }
+              : null
+          );
+        })
+        .catch(() => {
+          setCoverPromptModal(prev => (prev ? { ...prev, isDrafting: false } : null));
+        });
+    }
+  }, [type, coverLoading, lastCoverPrompt, character]);
+
+  const handleRedraftCoverPrompt = async () => {
+    if (!coverPromptModal || coverPromptModal.isDrafting || coverPromptModal.isGenerating) return;
+    coverPromptEditedRef.current = false;
+    setCoverPromptModal(prev => (prev ? { ...prev, isDrafting: true, error: null } : null));
+    try {
+      const nextPrompt = await draftVideoCoverPrompt(stateRef.current, character);
+      setLastCoverPrompt(nextPrompt);
+      setCoverPromptModal(prev =>
+        prev ? { ...prev, prompt: nextPrompt || prev.prompt, isDrafting: false } : null
+      );
+    } catch {
+      setCoverPromptModal(prev => (prev ? { ...prev, isDrafting: false } : null));
+    }
+  };
+
+  const handleConfirmRegenerateCover = async () => {
+    if (!coverPromptModal || coverPromptModal.isGenerating) return;
+    const cleanPrompt = coverPromptModal.prompt.trim();
+    if (!cleanPrompt) {
+      setCoverPromptModal(prev => (prev ? { ...prev, error: '请先填写视频画面提示词' } : null));
+      return;
+    }
+
+    setLastCoverPrompt(cleanPrompt);
+    setCoverPromptModal(prev => (prev ? { ...prev, isGenerating: true, error: null } : null));
+    setCoverLoading(true);
+    setCoverError(null);
+
+    const res = await generateImageFromConfig(cleanPrompt, stateRef.current.apiConfig);
+    setCoverLoading(false);
+
+    if (res.imageUrl) {
+      setCoverImageUrl(res.imageUrl);
+      setCoverPromptModal(null);
+    } else {
+      const errMsg = res.error || '重新生成画面失败，请检查画图接口设置或微调提示词重试';
+      setCoverPromptModal(prev =>
+        prev ? { ...prev, isGenerating: false, error: errMsg } : null
+      );
+    }
+  };
+
+  const speakForCall = React.useCallback(
+    (text: string) => {
+      if (!isSpeakerRef.current) return;
+      setIsCharSpeaking(true);
+      const charVoiceCfg = resolveCharacterVoiceConfig(stateRef.current.apiConfig, character);
+      sounds.speakText(
+        text,
+        charVoiceCfg,
+        () => setIsCharSpeaking(false),
+        () => setIsCharSpeaking(false)
+      );
+    },
+    [character]
+  );
+
+  // 初始化等待接听铃声（严格只在接通前响起，支持任意音乐/自定义音频） & 视频封面
+  React.useEffect(() => {
+    const resolvedRing = resolveCallRingtoneConfig(state.apiConfig, character);
+    let ringUrl: string | undefined;
+    if (resolvedRing.mode === 'custom_url') {
+      ringUrl = resolvedRing.customUrl;
+    } else if (resolvedRing.mode === 'track') {
+      const ringTrack = resolvedRing.trackId
+        ? playlist.find(t => t.id === resolvedRing.trackId) || playlist[0]
+        : playlist[0];
+      ringUrl = resolvePlaylistStreamUrl(ringTrack, state);
+    }
+    sounds.startRingtone(resolvedRing.mode, ringUrl, msg => {
+      setSpeechTip(msg);
+    });
+
+    if (type === 'video') {
+      fetchVideoCover();
+    }
+    return () => {
+      sounds.stopRingtone();
+      sounds.stopCallBgm();
+      sounds.stopSpeaking();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  React.useEffect(() => {
+    if (status !== 'ringing') {
+      sounds.stopRingtone();
+    }
+  }, [status]);
+
+  // 接通后播放通话 BGM（若已开启）
+  const syncCallBgm = React.useCallback(
+    (enabled: boolean, trackId?: string, volume = 0.2) => {
+      if (!enabled) {
+        sounds.stopCallBgm();
+        return;
+      }
+      const list = stateRef.current.musicPlaylist || [];
+      const targetTrack = list.find(t => t.id === trackId) || list[0];
+      const url = resolvePlaylistStreamUrl(targetTrack, stateRef.current);
+      if (url) {
+        sounds.startCallBgm(url, volume);
+      }
+    },
+    []
+  );
+
+  const handleAccept = React.useCallback(async () => {
+    sounds.stopRingtone();
+    setStatus('connected');
+    setRingEndNotice(null);
+    setSubtitle('正在接通...');
+    const latestState = stateRef.current;
+    if (latestState.apiConfig.callBgmEnabled) {
+      syncCallBgm(true, latestState.apiConfig.callBgmTrackId, latestState.apiConfig.callBgmVolume ?? 0.2);
+    }
+    const rawGreeting = await generateCallGreeting(latestState, type, character);
+    const greeting = sanitizeCallDialogueText(rawGreeting, `喂，${character.userNickname || '你'}？我在听呢。`);
+    setSubtitle(greeting);
+    setCallTurns(prev => [...prev, { speaker: 'character', text: greeting }]);
+    speakForCall(greeting);
+  }, [type, character, speakForCall, syncCallBgm]);
+
+  React.useEffect(() => {
+    if (direction === 'outgoing' && status === 'ringing') {
+      const waitMs = 2600 + Math.round(Math.random() * 5600);
+      let finishTimer: number | null = null;
+      const ringTimer = window.setTimeout(() => {
+        if (statusRef.current !== 'ringing') return;
+        const roll = Math.random();
+        if (roll < 0.78) {
+          handleAccept();
+          return;
+        }
+        sounds.stopRingtone();
+        const isRejected = roll >= 0.9;
+        const noticeText = isRejected
+          ? `${character.name || '对方'}暂时不方便，挂断了通话`
+          : `${character.name || '对方'}暂时无人接听`;
+        setStatus('ended_outcome');
+        setRingEndNotice(noticeText);
+        finishTimer = window.setTimeout(() => {
+          const record: CallRecord = {
+            id: 'call_' + Date.now(),
+            type,
+            direction,
+            durationSeconds: 0,
+            timestamp: Date.now(),
+            status: isRejected ? 'rejected' : 'missed',
+            outcomeReason: isRejected ? 'char_rejected' : 'no_answer',
+          };
+          onEndCall(record, []);
+        }, 1500);
+      }, waitMs);
+      return () => {
+        clearTimeout(ringTimer);
+        if (finishTimer) clearTimeout(finishTimer);
+      };
+    }
+  }, [direction, status, handleAccept, character.name, type, onEndCall]);
+
+  React.useEffect(() => {
+    let interval: number | null = null;
+    if (status === 'connected') {
+      interval = window.setInterval(() => {
+        setSeconds(s => s + 1);
+      }, 1000);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [status]);
+
+  // 处理玩家在通话中说的话并触发角色实时回复
+  const submitSpokenReplyToCharacter = React.useCallback(
+    async (spokenText: string) => {
+      const clean = spokenText.trim();
+      if (!clean || statusRef.current !== 'connected') return;
+      setSpeechTip(null);
+      const nextTurns: CallDialogueTurn[] = [
+        ...callTurnsRef.current,
+        { speaker: 'user', text: clean },
+      ];
+      setCallTurns(nextTurns);
+      setSubtitle(`你：${clean}`);
+      setIsCharThinking(true);
+      sounds.stopSpeaking();
+
+      const rawReply = await generateCallVoiceReply(
+        stateRef.current,
+        clean,
+        type,
+        nextTurns,
+        character
+      );
+      const reply = sanitizeCallDialogueText(rawReply, '嗯，我在认真听着呢，你继续说。');
+      setIsCharThinking(false);
+      setCallTurns(prev => [...prev, { speaker: 'character', text: reply }]);
+      setSubtitle(reply);
+      speakForCall(reply);
+    },
+    [type, character, speakForCall]
+  );
+
+  // 停止通话语音监听并将识别内容发给角色
+  const stopVoiceCapture = React.useCallback(
+    async (sendResult: boolean) => {
+      setIsListening(false);
+      try {
+        speechRecRef.current?.stop();
+        speechRecRef.current = null;
+      } catch {
+        // ignore
+      }
+
+      const transcriptNow = speechTranscriptRef.current.trim();
+      speechTranscriptRef.current = '';
+      setLiveUserSpeech('');
+
+      const stopStream = () => {
+        mediaStreamRef.current?.getTracks().forEach(t => t.stop());
+        mediaStreamRef.current = null;
+      };
+
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        const recorder = mediaRecorderRef.current;
+        recorder.onstop = async () => {
+          stopStream();
+          if (!sendResult) return;
+          if (transcriptNow) {
+            await submitSpokenReplyToCharacter(transcriptNow);
+            return;
+          }
+          const blob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+          audioChunksRef.current = [];
+          if (blob.size > 400 && state.apiConfig.sttEndpoint) {
+            setIsCharThinking(true);
+            const sttRes = await transcribeAudioWithApi(blob, state.apiConfig);
+            setIsCharThinking(false);
+            if (sttRes.text) {
+              await submitSpokenReplyToCharacter(sttRes.text);
+              return;
+            }
+          }
+          setSpeechTip('未识别到清晰语音，可直接点右侧键盘输入回复 TA');
+          setTextReplyOpen(true);
+        };
+        recorder.stop();
+        mediaRecorderRef.current = null;
+      } else {
+        stopStream();
+        if (sendResult) {
+          if (transcriptNow) {
+            await submitSpokenReplyToCharacter(transcriptNow);
+          } else {
+            setSpeechTip('未捕捉到语音，可直接打字回复或检查麦克风权限');
+            setTextReplyOpen(true);
+          }
+        }
+      }
+    },
+    [state.apiConfig, submitSpokenReplyToCharacter]
+  );
+
+  // 开启通话麦克风语音识别
+  const startVoiceCapture = async () => {
+    if (status !== 'connected') return;
+    if (isMuted) setIsMuted(false);
+    setSpeechTip(null);
+    speechTranscriptRef.current = '';
+    setLiveUserSpeech('');
+    sounds.stopSpeaking();
+    setIsCharSpeaking(false);
+
+    let hasAnyCapture = false;
+
+    const WinSpeech = window as unknown as {
+      SpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+      webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+    };
+    const RecCtor = WinSpeech.SpeechRecognition || WinSpeech.webkitSpeechRecognition;
+    if (RecCtor) {
+      try {
+        const rec = new RecCtor();
+        rec.lang =
+          character.voiceLanguage && character.voiceLanguage !== 'auto'
+            ? character.voiceLanguage
+            : 'zh-CN';
+        rec.interimResults = true;
+        rec.continuous = true;
+        rec.onresult = ev => {
+          let merged = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            merged += ev.results[i][0]?.transcript || '';
+          }
+          speechTranscriptRef.current = merged.trim();
+          setLiveUserSpeech(merged.trim());
+        };
+        rec.onerror = () => {
+          // rely on MediaRecorder fallback
+        };
+        rec.start();
+        speechRecRef.current = rec;
+        hasAnyCapture = true;
+      } catch {
+        // ignore speech rec init error
+      }
+    }
+
+    if (navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
+        audioChunksRef.current = [];
+        const recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = e => {
+          if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+        };
+        recorder.start();
+        mediaRecorderRef.current = recorder;
+        hasAnyCapture = true;
+      } catch {
+        // user denied mic or unavailable
+      }
+    }
+
+    if (!hasAnyCapture) {
+      setSpeechTip('当前环境麦克风不可用，已切换为文字回复');
+      setTextReplyOpen(true);
+      return;
+    }
+
+    setIsListening(true);
+  };
+
+  const handleHangUp = () => {
+    if (isListening) {
+      stopVoiceCapture(false);
+    }
+    sounds.stopRingtone();
+    sounds.stopCallBgm();
+    sounds.stopSpeaking();
+    const record: CallRecord = {
+      id: 'call_' + Date.now(),
+      type,
+      direction,
+      durationSeconds: seconds,
+      timestamp: Date.now(),
+      status: status === 'connected' ? 'completed' : 'rejected',
+      outcomeReason: status === 'connected' ? undefined : 'user_cancelled',
+    };
+    onEndCall(record, callTurns);
+  };
+
+  const formatDuration = (sec: number) => {
+    const m = String(Math.floor(sec / 60)).padStart(2, '0');
+    const s = String(sec % 60).padStart(2, '0');
+    return `${m}:${s}`;
+  };
+
+  // 悬浮窗全屏稳定拖动逻辑（使用 window 全局监听，快速拖动也不脱手，不与边缘返回冲突）
+  React.useEffect(() => {
+    if (!isDraggingFloat) return;
+
+    const handleWinMove = (ev: PointerEvent) => {
+      if (!dragRef.current.active) return;
+      const dx = ev.clientX - dragRef.current.startX;
+      const dy = ev.clientY - dragRef.current.startY;
+      if (Math.hypot(dx, dy) > 6) {
+        dragRef.current.moved = true;
+      }
+      const shell =
+        (floatRef.current?.closest('.wechat-app-shell') as HTMLElement | null) ||
+        (floatRef.current?.offsetParent as HTMLElement | null) ||
+        floatRef.current?.parentElement;
+      const containerW = shell ? shell.clientWidth : window.innerWidth;
+      const containerH = shell ? shell.clientHeight : window.innerHeight;
+      const elW = floatRef.current?.offsetWidth || (type === 'video' ? 96 : 82);
+      const elH = floatRef.current?.offsetHeight || (type === 'video' ? 140 : 108);
+      const nx = Math.max(8, Math.min(containerW - elW - 8, dragRef.current.origX + dx));
+      const ny = Math.max(8, Math.min(containerH - elH - 8, dragRef.current.origY + dy));
+      const nextPos = { x: Math.round(nx), y: Math.round(ny) };
+      localFloatPosRef.current = nextPos;
+      setLocalFloatPos(nextPos);
+    };
+
+    const handleWinUp = () => {
+      if (!dragRef.current.active) return;
+      const moved = dragRef.current.moved;
+      dragRef.current.active = false;
+      setIsDraggingFloat(false);
+      if (moved) {
+        onFloatingPosChange(localFloatPosRef.current);
+      } else {
+        onToggleMinimize();
+      }
+    };
+
+    window.addEventListener('pointermove', handleWinMove, { passive: true });
+    window.addEventListener('pointerup', handleWinUp);
+    window.addEventListener('pointercancel', handleWinUp);
+    return () => {
+      window.removeEventListener('pointermove', handleWinMove);
+      window.removeEventListener('pointerup', handleWinUp);
+      window.removeEventListener('pointercancel', handleWinUp);
+    };
+  }, [isDraggingFloat, type, onFloatingPosChange, onToggleMinimize]);
+
+  const handleFloatPointerDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    dragRef.current = {
+      active: true,
+      moved: false,
+      startX: e.clientX,
+      startY: e.clientY,
+      origX: localFloatPosRef.current.x,
+      origY: localFloatPosRef.current.y,
+    };
+    setIsDraggingFloat(true);
+  };
+
+  // ==================== 缩小化悬浮浮窗态 ====================
+  if (isMinimized) {
+    return (
+      <div
+        ref={floatRef}
+        onPointerDown={handleFloatPointerDown}
+        style={{
+          left: `${localFloatPos.x}px`,
+          top: `${localFloatPos.y}px`,
+          touchAction: 'none',
+        }}
+        className={`absolute z-40 select-none pointer-events-auto ${isDraggingFloat ? 'cursor-grabbing scale-[1.03]' : 'cursor-grab transition-transform duration-150'}`}
+        title="按住拖动位置，轻点还原全屏通话"
+      >
+        {type === 'video' ? (
+          <div className="w-[96px] h-[140px] rounded-2xl overflow-hidden shadow-2xl border border-white/35 bg-slate-900/55 backdrop-blur-2xl relative flex flex-col justify-between">
+            {coverImageUrl ? (
+              <img
+                src={coverImageUrl}
+                alt={character.name}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              />
+            ) : character.avatarUrl ? (
+              <img
+                src={character.avatarUrl}
+                alt={character.name}
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+              />
+            ) : (
+              <div
+                className="absolute inset-0 flex items-center justify-center text-white text-2xl font-bold"
+                style={{ backgroundColor: character.avatarColor || '#5B8DEF' }}
+              >
+                {character.avatarText || character.name?.[0] || 'TA'}
+              </div>
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-slate-950/35 via-transparent to-slate-950/75 pointer-events-none" />
+            <div className="relative z-10 p-1.5 flex items-center justify-between gap-1">
+              <span className="w-4 h-4 rounded-full bg-white/20 border border-white/30 backdrop-blur-md flex items-center justify-center shrink-0">
+                <Video className="w-2.5 h-2.5 text-white" />
+              </span>
+              <span className="text-[10px] text-white/95 font-medium truncate max-w-[60px] drop-shadow">
+                {character.name}
+              </span>
+            </div>
+            <div className="relative z-10 p-1.5 text-center">
+              <div className="text-[11px] font-mono tabular-nums font-semibold text-white drop-shadow">
+                {status === 'connected' ? formatDuration(seconds) : '等待接听'}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="w-[86px] py-2.5 px-2 rounded-2xl shadow-2xl border border-white/30 bg-slate-900/55 backdrop-blur-2xl text-white flex flex-col items-center gap-1.5">
+            <div className="relative">
+              <div
+                className="w-10 h-10 rounded-2xl flex items-center justify-center font-bold text-sm text-white overflow-hidden border border-white/35 bg-white/15"
+                style={{ backgroundColor: character.avatarUrl ? undefined : character.avatarColor || '#5B8DEF' }}
+              >
+                {character.avatarUrl ? (
+                  <img
+                    src={character.avatarUrl}
+                    alt={character.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  character.avatarText || character.name?.[0] || 'TA'
+                )}
+              </div>
+              <span className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-white/25 backdrop-blur-md border border-white/40 flex items-center justify-center">
+                <Phone className="w-2.5 h-2.5 text-white" />
+              </span>
+            </div>
+            <div className="text-[11px] font-mono tabular-nums font-semibold text-white leading-none">
+              {status === 'connected' ? formatDuration(seconds) : '呼叫中'}
+            </div>
+            <div className="text-[10px] text-white/75 truncate max-w-full leading-none">
+              {character.name}
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // ==================== 全屏真微信语音 / 视频通话 ====================
+  const charAccent = character.avatarColor || '#5B8DEF';
+  const resolvedRingInfo = resolveCallRingtoneConfig(state.apiConfig, character);
+  const userProfile = state.userProfile;
+  const theme = state.theme;
+  const hasThemeImage = theme.backgroundMode === 'image' && Boolean(theme.backgroundImage);
+  const showPreImageStage = type === 'voice' || !coverImageUrl;
+
+  return (
+    <div className="absolute inset-0 z-40 flex flex-col justify-between overflow-hidden select-none text-white pointer-events-auto">
+      {/* ========== 背景渲染层：贴合全局壁纸与通透磨砂基调 ========== */}
+      {type === 'video' && coverImageUrl ? (
+        <>
+          <img
+            src={coverImageUrl}
+            alt="Video call feed"
+            referrerPolicy="no-referrer"
+            onError={() => setCoverError('画面暂未加载，可点击重绘')}
+            className="absolute inset-0 w-full h-full object-cover pointer-events-none transition-opacity duration-500"
+          />
+          <div className="absolute inset-0 bg-gradient-to-b from-slate-950/48 via-transparent to-slate-950/72 pointer-events-none" />
+        </>
+      ) : (
+        <>
+          {/* 复用 APP 当前壁纸/底色，柔和虚化 */}
+          <div
+            className="absolute inset-0 pointer-events-none scale-110"
+            style={{
+              background: hasThemeImage
+                ? `url(${theme.backgroundImage}) center/cover no-repeat`
+                : theme.backgroundColor || 'linear-gradient(160deg, #1e293b 0%, #0f172a 100%)',
+              filter: 'blur(24px)',
+            }}
+          />
+          {/* 角色头像柔光底韵（仅作微弱氛围透光） */}
+          {character.avatarUrl && (
+            <img
+              src={character.avatarUrl}
+              alt=""
+              referrerPolicy="no-referrer"
+              className="absolute inset-0 w-full h-full object-cover opacity-22 blur-3xl scale-125 pointer-events-none"
+            />
+          )}
+          {/* 通透烟熏玻璃保护层，确保任何亮/暗壁纸下白字与半透明按钮均具备高对比度 */}
+          <div
+            className="absolute inset-0 pointer-events-none backdrop-blur-xl"
+            style={{
+              background: `radial-gradient(circle at 50% 34%, ${charAccent}2e 0%, transparent 58%), linear-gradient(180deg, rgba(15, 23, 42, 0.36) 0%, rgba(15, 23, 42, 0.48) 52%, rgba(15, 23, 42, 0.64) 100%)`,
+            }}
+          />
+        </>
+      )}
+
+      {/* ========== 顶部真实微信通话栏 ========== */}
+      <div className="relative z-20 px-4 pt-4 flex items-start justify-between gap-2">
+        {/* 左上角：缩小悬浮按钮 */}
+        <button
+          type="button"
+          onClick={onToggleMinimize}
+          className="w-11 h-11 rounded-full bg-white/14 hover:bg-white/24 backdrop-blur-xl border border-white/25 flex items-center justify-center text-white active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm"
+          title="缩小并悬浮在界面上（可继续聊天）"
+        >
+          <Minimize2 className="w-5 h-5" />
+        </button>
+
+        {/* 顶部中间：状态与计时 */}
+        <div className="flex flex-col items-center text-center pt-1.5 min-w-0">
+          <span className="text-xs font-medium text-white/85 tracking-wide drop-shadow-sm truncate max-w-[168px]">
+            {type === 'video'
+              ? coverImageUrl
+                ? character.name || 'TA'
+                : '微信视频通话'
+              : '微信语音通话'}
+          </span>
+          <span className="text-xs font-mono tabular-nums text-white/90 mt-0.5 drop-shadow-sm">
+            {status === 'ended_outcome'
+              ? ringEndNotice || '通话结束'
+              : status === 'ringing'
+                ? direction === 'outgoing'
+                  ? type === 'video'
+                    ? '等待对方接受邀请...'
+                    : '等待对方接听...'
+                  : type === 'video'
+                    ? '邀请你视频通话...'
+                    : '邀请你语音通话...'
+                : formatDuration(seconds)}
+          </span>
+        </div>
+
+        {/* 右上角：视频模式为己方玻璃画中画；语音模式为通话音乐按钮 */}
+        {type === 'video' ? (
+          <div className="w-[74px] h-[104px] rounded-2xl overflow-hidden border border-white/35 shadow-lg bg-white/14 backdrop-blur-xl relative shrink-0 flex flex-col items-center justify-center">
+            {userProfile.avatarUrl ? (
+              <img
+                src={userProfile.avatarUrl}
+                alt={userProfile.name}
+                referrerPolicy="no-referrer"
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <div
+                className="w-full h-full flex flex-col items-center justify-center"
+                style={{
+                  background: `linear-gradient(155deg, ${userProfile.avatarColor || '#60a5fa'}99, rgba(15, 23, 42, 0.45))`,
+                }}
+              >
+                <span className="text-lg font-bold text-white/95">
+                  {userProfile.avatarText || userProfile.name?.[0] || '我'}
+                </span>
+              </div>
+            )}
+            <div className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-slate-950/45 backdrop-blur-md border border-white/20 text-[9px] text-white/90">
+              我
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setMusicSheetOpen(true)}
+            className="w-11 h-11 rounded-full bg-white/14 hover:bg-white/24 backdrop-blur-xl border border-white/25 flex items-center justify-center text-white active:scale-95 transition-all cursor-pointer shrink-0 shadow-sm"
+            title="选择通话铃声与背景音乐"
+          >
+            <Music className="w-5 h-5" />
+          </button>
+        )}
+      </div>
+
+      {/* 视频模式下的快捷工具条（全透明胶囊按钮） */}
+      {type === 'video' && (
+        <div className="relative z-20 px-4 mt-1 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={openRedrawCoverPromptModal}
+            disabled={coverLoading}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/14 hover:bg-white/24 backdrop-blur-xl border border-white/25 text-[11px] text-white/95 flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-all"
+          >
+            {coverLoading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-white/90" />
+            ) : (
+              <RefreshCw className="w-3.5 h-3.5" />
+            )}
+            <span>{coverLoading ? '绘制画面中...' : '重绘画面'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMusicSheetOpen(true)}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-full bg-white/14 hover:bg-white/24 backdrop-blur-xl border border-white/25 text-[11px] text-white/95 flex items-center gap-1.5 cursor-pointer transition-all"
+          >
+            <Music className="w-3.5 h-3.5 text-white/90" />
+            <span>通话音乐</span>
+          </button>
+        </div>
+      )}
+
+      {/* ========== 中央视觉与字幕区域 ========== */}
+      <div className="relative z-10 flex-1 flex flex-col items-center justify-center px-5 text-center">
+        {showPreImageStage && (
+          <div className="flex flex-col items-center space-y-4 my-auto">
+            {/* 玻璃质感肖像卡 + 细线同心呼吸光环 */}
+            <div className="relative flex items-center justify-center">
+              <div
+                className={`absolute ${
+                  type === 'video' ? 'w-36 h-36 rounded-[36px]' : 'w-32 h-32 rounded-[32px]'
+                } border border-white/20 transition-all duration-700 pointer-events-none ${
+                  isCharSpeaking || isListening || status === 'ringing' || coverLoading
+                    ? 'scale-110 opacity-75 animate-pulse'
+                    : 'scale-100 opacity-35'
+                }`}
+              />
+              <div
+                className={`relative ${
+                  type === 'video' ? 'w-28 h-28 rounded-[28px]' : 'w-24 h-24 rounded-[26px]'
+                } flex items-center justify-center font-bold text-3xl text-white border border-white/35 bg-white/15 backdrop-blur-xl shadow-[0_20px_50px_rgba(15,23,42,0.28)] overflow-hidden`}
+                style={{ backgroundColor: character.avatarUrl ? undefined : charAccent }}
+              >
+                {character.avatarUrl ? (
+                  <img
+                    src={character.avatarUrl}
+                    alt={character.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  character.avatarText || character.name?.[0] || 'TA'
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <h2 className="text-xl font-semibold text-white tracking-wide drop-shadow-sm">
+                {character.name || 'TA'}
+              </h2>
+              {character.statusText && (
+                <p className="text-xs text-white/70">{character.statusText}</p>
+              )}
+            </div>
+
+            {/* 视频通话未生成画面前的柔和状态与轻量重绘操作 */}
+            {type === 'video' && !coverImageUrl && (
+              <div className="pt-1 flex flex-col items-center gap-2">
+                {coverLoading ? (
+                  <div className="inline-flex items-center gap-1.5 text-xs text-white/80">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white/85" />
+                    <span>正在为 {character.name || 'TA'} 构思实时视频画面...</span>
+                  </div>
+                ) : coverError ? (
+                  <>
+                    <p className="text-xs text-white/75 max-w-[260px] leading-relaxed">
+                      {coverError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={openRedrawCoverPromptModal}
+                      className="min-h-[40px] px-4 py-1.5 rounded-full bg-white/16 hover:bg-white/26 backdrop-blur-xl border border-white/28 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer transition-all"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>重新生成视频画面</span>
+                    </button>
+                  </>
+                ) : (
+                  <p className="text-xs text-white/70">
+                    {status === 'ringing' ? '等待画面接通中...' : '实时画面待命'}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 语音通话细线声波指示器 */}
+            {type === 'voice' && status === 'connected' && (
+              <div className="flex items-end justify-center gap-1.5 h-4">
+                {[0, 1, 2, 3, 4].map(bar => (
+                  <span
+                    key={bar}
+                    className={`w-1 rounded-full bg-white/85 transition-all ${
+                      isCharSpeaking || isListening
+                        ? bar % 2 === 0
+                          ? 'h-4 animate-pulse'
+                          : 'h-2.5 animate-pulse delay-100'
+                        : 'h-1.5 opacity-40'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 通话实时对话字幕 / 语音状态 */}
+        <div className={`w-full max-w-[340px] space-y-2 pb-2 ${showPreImageStage ? '' : 'mt-auto'}`}>
+          {ringEndNotice && (
+            <div className="px-4 py-2 rounded-2xl bg-white/16 backdrop-blur-xl border border-white/25 text-xs text-white shadow-lg">
+              {ringEndNotice}
+            </div>
+          )}
+          {liveUserSpeech && (
+            <div className="px-4 py-2 rounded-2xl bg-white/18 backdrop-blur-xl border border-white/28 text-xs text-white shadow-md">
+              正在识别你说的话：{liveUserSpeech}
+            </div>
+          )}
+          {isCharThinking && (
+            <div className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-white/15 backdrop-blur-xl border border-white/25 text-xs text-white/95">
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-white/90" />
+              <span>{character.name} 正在听你说话...</span>
+            </div>
+          )}
+          {!isCharThinking && status === 'connected' && subtitle && (
+            <div className="px-4 py-2.5 rounded-2xl bg-slate-950/38 backdrop-blur-xl border border-white/22 text-xs text-white/95 leading-relaxed shadow-lg">
+              {subtitle}
+            </div>
+          )}
+          {speechTip && (
+            <div className="inline-block text-[11px] text-white/85 bg-slate-950/40 backdrop-blur-xl border border-white/15 px-3 py-1 rounded-full">
+              {speechTip}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* ========== 底部真实微信通话控制面板 ========== */}
+      <div className="relative z-20 px-5 pb-7 pt-2 space-y-4">
+        {/* 已接通后的双向说话区 */}
+        {status === 'connected' && (
+          <div className="space-y-2.5">
+            {textReplyOpen && (
+              <div className="flex items-center gap-2 bg-white/15 backdrop-blur-xl border border-white/25 px-2 py-1 rounded-full shadow-lg">
+                <input
+                  type="text"
+                  value={textReplyInput}
+                  onChange={e => setTextReplyInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && textReplyInput.trim()) {
+                      const v = textReplyInput.trim();
+                      setTextReplyInput('');
+                      submitSpokenReplyToCharacter(v);
+                    }
+                  }}
+                  placeholder={`对 ${character.name || 'TA'} 说点什么...`}
+                  className="flex-1 bg-transparent px-3 py-2 text-xs text-white placeholder:text-white/55 outline-none"
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  disabled={!textReplyInput.trim() || isCharThinking}
+                  onClick={() => {
+                    const v = textReplyInput.trim();
+                    if (!v) return;
+                    setTextReplyInput('');
+                    submitSpokenReplyToCharacter(v);
+                  }}
+                  className="w-9 h-9 rounded-full bg-white/22 hover:bg-white/32 backdrop-blur-md border border-white/35 text-white flex items-center justify-center disabled:opacity-45 cursor-pointer shrink-0 transition-all"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <div className="flex items-center justify-center gap-2.5">
+              {isListening ? (
+                <button
+                  type="button"
+                  onClick={() => stopVoiceCapture(true)}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-full bg-white/24 hover:bg-white/34 backdrop-blur-xl border border-white/45 text-white text-xs font-medium flex items-center justify-center gap-2 shadow-lg cursor-pointer active:scale-[0.98] transition-all"
+                >
+                  <Mic className="w-4 h-4 animate-pulse" />
+                  <span>正在听你说话 · 点此发送</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={startVoiceCapture}
+                  disabled={isCharThinking}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-xl border border-white/25 text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98] transition-all"
+                >
+                  <Mic className="w-4 h-4 text-white/90" />
+                  <span>点击说话回复 {character.name}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTextReplyOpen(!textReplyOpen)}
+                className={`w-11 h-11 rounded-full border flex items-center justify-center transition-all cursor-pointer shrink-0 ${
+                  textReplyOpen
+                    ? 'bg-white text-slate-900 border-white shadow-md'
+                    : 'bg-white/15 hover:bg-white/25 text-white border-white/25 backdrop-blur-xl'
+                }`}
+                title="打字发送对话（备用）"
+              >
+                <Keyboard className="w-5 h-5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 微信标准三键底栏：静音 / 挂断 / 扬声器 */}
+        {status === 'connected' ? (
+          <div className="flex items-center justify-around pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                if (isListening && !isMuted) {
+                  stopVoiceCapture(false);
+                }
+                setIsMuted(!isMuted);
+              }}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <div
+                className={`w-14 h-14 rounded-full border flex items-center justify-center transition-all ${
+                  isMuted
+                    ? 'bg-white text-slate-900 border-white shadow-md'
+                    : 'bg-white/15 hover:bg-white/25 backdrop-blur-xl text-white border-white/25'
+                }`}
+              >
+                {isMuted ? <MicOff className="w-6 h-6" /> : <Mic className="w-6 h-6" />}
+              </div>
+              <span className="text-[11px] text-white/85">{isMuted ? '已静音' : '麦克风'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleHangUp}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <div className="w-16 h-16 rounded-full bg-[#fa5151] hover:bg-[#eb4545] flex items-center justify-center shadow-lg shadow-rose-600/30 active:scale-95 transition-all">
+                <PhoneOff className="w-7 h-7 text-white" />
+              </div>
+              <span className="text-[11px] text-white/90">挂断</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                const next = !isSpeaker;
+                setIsSpeaker(next);
+                if (!next) {
+                  sounds.stopSpeaking();
+                  setIsCharSpeaking(false);
+                }
+              }}
+              className="flex flex-col items-center gap-1.5 cursor-pointer"
+            >
+              <div
+                className={`w-14 h-14 rounded-full border flex items-center justify-center transition-all ${
+                  isSpeaker
+                    ? 'bg-white text-slate-900 border-white shadow-md'
+                    : 'bg-white/15 hover:bg-white/25 backdrop-blur-xl text-white border-white/25'
+                }`}
+              >
+                {isSpeaker ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6" />}
+              </div>
+              <span className="text-[11px] text-white/85">{isSpeaker ? '扬声器' : '听筒关闭'}</span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center justify-around px-4 pt-2">
+            {direction === 'incoming' && (
+              <button
+                type="button"
+                onClick={handleAccept}
+                className="flex flex-col items-center gap-2 cursor-pointer"
+              >
+                <div className="w-16 h-16 rounded-full bg-white/22 hover:bg-white/32 backdrop-blur-xl border border-white/45 flex items-center justify-center shadow-lg active:scale-95 transition-all">
+                  {type === 'video' ? <Video className="w-7 h-7 text-white" /> : <Phone className="w-7 h-7 text-white" />}
+                </div>
+                <span className="text-xs text-white/90 font-medium">接听</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleHangUp}
+              className="flex flex-col items-center gap-2 cursor-pointer"
+            >
+              <div className="w-16 h-16 rounded-full bg-[#fa5151] hover:bg-[#eb4545] flex items-center justify-center shadow-lg shadow-rose-600/30 active:scale-95 transition-all">
+                <PhoneOff className="w-7 h-7 text-white" />
+              </div>
+              <span className="text-xs text-white/90 font-medium">挂断</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* ========== 通话背景音乐选择器 ========== */}
+      {musicSheetOpen && (
+        <div
+          onClick={() => setMusicSheetOpen(false)}
+          className="absolute inset-0 z-30 bg-slate-950/45 backdrop-blur-sm flex items-end justify-center"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-h-[75%] overflow-y-auto bg-slate-950/78 backdrop-blur-2xl border-t border-white/25 rounded-t-3xl p-5 space-y-4 text-white"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <Music className="w-4 h-4 text-white/85" />
+                <span>通话背景轻音乐</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMusicSheetOpen(false)}
+                className="w-8 h-8 rounded-full hover:bg-white/12 flex items-center justify-center text-white/75 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-3.5 py-2.5 rounded-2xl bg-white/10 border border-white/18 text-[11px] text-white/78 leading-relaxed">
+              当前等待铃声：{CALL_RINGTONE_LABELS[resolvedRingInfo.mode]}
+              {resolvedRingInfo.customName ? `（${resolvedRingInfo.customName}）` : ''} · 接通后自动停止，可在「人物角色卡」自由更换任意歌曲或本地音频
+            </div>
+
+            {/* 通话背景音乐 BGM */}
+            <div className="pt-1 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-medium text-white">通话背景轻音乐</div>
+                  <div className="text-[11px] text-white/55">接通后在通话底噪中播放柔和音乐</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !state.apiConfig.callBgmEnabled;
+                    onUpdateCallMusicConfig({ callBgmEnabled: next });
+                    if (status === 'connected') {
+                      syncCallBgm(next, state.apiConfig.callBgmTrackId, state.apiConfig.callBgmVolume ?? 0.2);
+                    }
+                  }}
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer border ${
+                    state.apiConfig.callBgmEnabled ? 'bg-white/35 border-white/60' : 'bg-white/15 border-white/25'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white transition-transform ${
+                      state.apiConfig.callBgmEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {state.apiConfig.callBgmEnabled && (
+                <>
+                  <select
+                    value={state.apiConfig.callBgmTrackId || playlist[0]?.id || ''}
+                    onChange={e => {
+                      const tid = e.target.value;
+                      onUpdateCallMusicConfig({ callBgmTrackId: tid });
+                      if (status === 'connected') {
+                        syncCallBgm(true, tid, state.apiConfig.callBgmVolume ?? 0.2);
+                      }
+                    }}
+                    className="w-full px-3 py-2 rounded-xl bg-white/10 border border-white/20 text-xs text-white outline-none"
+                  >
+                    {playlist.length === 0 ? (
+                      <option value="">歌单暂无歌曲，请先在「一起听音乐」搜歌</option>
+                    ) : (
+                      playlist.map(t => (
+                        <option key={t.id} value={t.id} className="text-slate-900">
+                          {t.title} - {t.artist}
+                        </option>
+                      ))
+                    )}
+                  </select>
+
+                  <div className="flex items-center gap-3 text-xs">
+                    <span className="text-white/70 shrink-0">背景音量</span>
+                    <input
+                      type="range"
+                      min={0.05}
+                      max={0.55}
+                      step={0.05}
+                      value={state.apiConfig.callBgmVolume ?? 0.2}
+                      onChange={e => {
+                        const vol = Number(e.target.value);
+                        onUpdateCallMusicConfig({ callBgmVolume: vol });
+                        sounds.setCallBgmVolume(vol);
+                      }}
+                      className="flex-1 accent-sky-400"
+                    />
+                    <span className="font-mono text-[11px] w-9 text-right">
+                      {Math.round((state.apiConfig.callBgmVolume ?? 0.2) * 100)}%
+                    </span>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========== 视频画面重绘提示词确认与修改弹窗 ========== */}
+      {coverPromptModal && (
+        <div
+          onClick={() => {
+            if (!coverPromptModal.isGenerating) setCoverPromptModal(null);
+          }}
+          className="absolute inset-0 z-40 bg-slate-950/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-4 animate-fade-in"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-[360px] max-h-[86%] overflow-y-auto bg-slate-950/82 backdrop-blur-2xl rounded-3xl p-5 shadow-2xl border border-white/25 text-white space-y-4 relative"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-semibold text-white tracking-tight">
+                  调整视频画面提示词
+                </h3>
+                <div className="mt-1 flex items-center gap-1.5 text-xs text-white/65">
+                  <span>{character.name || 'TA'} 实时镜头</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{state.apiConfig.imageProvider || 'pollinations'}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="tabular-nums">{state.apiConfig.imageSize || '768x1024'}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={Boolean(coverPromptModal.isGenerating)}
+                onClick={() => setCoverPromptModal(null)}
+                className="min-h-[40px] min-w-[40px] -mr-1.5 -mt-1.5 rounded-full text-white/65 hover:text-white hover:bg-white/12 flex items-center justify-center cursor-pointer disabled:opacity-40"
+                title="关闭"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-white/85">
+                  画面描述 Prompt（支持自由修改）
+                </label>
+                <button
+                  type="button"
+                  disabled={Boolean(coverPromptModal.isDrafting || coverPromptModal.isGenerating)}
+                  onClick={handleRedraftCoverPrompt}
+                  className="px-2.5 py-1 rounded-full text-[11px] font-medium text-white/85 hover:text-white hover:bg-white/12 border border-white/15 flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                >
+                  <RefreshCw className={`w-3 h-3 ${coverPromptModal.isDrafting ? 'animate-spin' : ''}`} />
+                  <span>{coverPromptModal.isDrafting ? '重拟中...' : '重新拟词'}</span>
+                </button>
+              </div>
+              <textarea
+                rows={4}
+                value={coverPromptModal.prompt}
+                disabled={Boolean(coverPromptModal.isGenerating)}
+                onChange={e => {
+                  coverPromptEditedRef.current = true;
+                  setCoverPromptModal(prev =>
+                    prev ? { ...prev, prompt: e.target.value, error: null } : null
+                  );
+                }}
+                placeholder="输入希望绘制的视频通话场景与表情动作提示词..."
+                className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2.5 text-xs text-white placeholder:text-white/45 leading-relaxed outline-none resize-none transition-colors"
+              />
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
+                {[
+                  { label: '+ 微笑直视镜头', suffix: ', warm gentle smile looking directly into phone camera' },
+                  { label: '+ 夜间暖灯', suffix: ', cozy warm bedside lamp lighting, quiet night room' },
+                  { label: '+ 咖啡馆', suffix: ', seated in a sunlit cozy cafe with warm drink' },
+                  { label: '+ 凑近镜头', suffix: ', close-up candid front camera framing, natural skin texture' },
+                ].map(opt => (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    disabled={Boolean(coverPromptModal.isGenerating)}
+                    onClick={() => {
+                      coverPromptEditedRef.current = true;
+                      setCoverPromptModal(prev =>
+                        prev
+                          ? {
+                              ...prev,
+                              prompt: prev.prompt.trim().replace(/,\s*$/, '') + opt.suffix,
+                            }
+                          : null
+                      );
+                    }}
+                    className="px-2.5 py-1.5 rounded-full bg-white/12 hover:bg-white/22 border border-white/18 text-[11px] font-medium text-white/90 cursor-pointer whitespace-nowrap shrink-0 transition-colors disabled:opacity-45"
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {coverPromptModal.error && (
+              <div className="px-3 py-2 rounded-2xl bg-rose-500/20 border border-rose-300/35 text-xs text-rose-100 flex items-start gap-1.5">
+                <AlertCircle className="w-4 h-4 text-rose-200 shrink-0 mt-0.5" />
+                <span>{coverPromptModal.error}</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={Boolean(coverPromptModal.isGenerating)}
+                onClick={() => setCoverPromptModal(null)}
+                className="min-h-[44px] px-4 py-2 rounded-full border border-white/22 bg-white/10 hover:bg-white/18 text-xs font-medium text-white/90 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-45"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(coverPromptModal.isGenerating || !coverPromptModal.prompt.trim())}
+                onClick={handleConfirmRegenerateCover}
+                className="flex-1 min-h-[44px] px-4 py-2 rounded-full bg-white text-slate-900 hover:bg-white/90 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-lg cursor-pointer whitespace-nowrap disabled:opacity-50 active:scale-[0.99] transition-all"
+              >
+                {coverPromptModal.isGenerating ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>正在重新生成画面...</span>
+                  </>
+                ) : (
+                  <>
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>确认重新生成</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

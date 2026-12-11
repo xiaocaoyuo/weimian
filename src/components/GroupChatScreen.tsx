@@ -1,0 +1,2577 @@
+import React from 'react';
+import {
+  AppState, Message, MessageQuote, CharacterCard, GroupChat, WorkbenchItem
+} from '../types';
+import {
+  Send, Plus, Image as ImageIcon, Smile, Mic, MessageSquarePlus,
+  Users, ChevronLeft, Bookmark, Copy, Trash2, Reply, Star, RefreshCw,
+  AlertCircle, Volume2, RotateCcw, CheckCircle2, FileText, Square,
+  Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages
+} from 'lucide-react';
+import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
+import {
+  detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
+  pickGroupResponders, generateGroupMemberReply, sendChatMessage, stripBracketedDescriptions,
+  isTranslatableForeignText, translateMessageToChinese
+} from '../utils/ai';
+import { hexToRgba, compressImageFile } from '../utils/storage';
+import { extractWorkbenchArtifacts } from '../utils/workbench';
+import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  resultIndex: number;
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionInstanceLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionConstructorLike = new () => SpeechRecognitionInstanceLike;
+
+interface Props {
+  state: AppState;
+  group: GroupChat;
+  onBackToChatList: () => void;
+  onEditGroup: (group: GroupChat) => void;
+  onUpdateMessages: (updater: Message[] | ((prev: Message[]) => Message[])) => void;
+  onUpdateGroupSnippet: (groupId: string, lastMsg: string) => void;
+  onAddMemoryForChar: (charId: string, content: string, category: AppState['memories'][0]['category']) => void;
+  onOpenRedPacket: (msg: Message) => void;
+  onSendGroupRedPacketDialog: () => void;
+  onAddFavorite: (msg: Message) => void;
+  onSaveWorkbenchItems?: (items: WorkbenchItem[]) => void;
+  onOpenWorkbench?: () => void;
+  onOpenMusic?: () => void;
+  onAcceptCharacterTransfer?: (msg: Message) => void;
+  onRejectCharacterTransfer?: (msg: Message) => void;
+  quotedWorkbenchItem?: WorkbenchItem | null;
+  onClearQuotedWorkbenchItem?: () => void;
+  onTruncateAfterMessage?: (msgId: string) => void;
+  onAddCustomMeme?: (keyword: string, imageUrl: string) => void;
+  onDeleteCustomMeme?: (id: string) => void;
+}
+
+function formatChatDividerTime(ts: number): string {
+  const d = new Date(ts);
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (sameDay) return `${hh}:${mm}`;
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday =
+    d.getFullYear() === yesterday.getFullYear() &&
+    d.getMonth() === yesterday.getMonth() &&
+    d.getDate() === yesterday.getDate();
+  if (isYesterday) return `昨天 ${hh}:${mm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+}
+
+export const GroupChatScreen: React.FC<Props> = ({
+  state,
+  group,
+  onBackToChatList,
+  onEditGroup,
+  onUpdateMessages,
+  onUpdateGroupSnippet,
+  onAddMemoryForChar,
+  onOpenRedPacket,
+  onSendGroupRedPacketDialog,
+  onAddFavorite,
+  onSaveWorkbenchItems,
+  onOpenWorkbench,
+  onOpenMusic,
+  onAcceptCharacterTransfer,
+  onRejectCharacterTransfer,
+  quotedWorkbenchItem,
+  onClearQuotedWorkbenchItem,
+  onTruncateAfterMessage,
+  onAddCustomMeme,
+  onDeleteCustomMeme,
+}) => {
+  const { characters, messages, theme, userProfile } = state;
+  const userName = userProfile?.name || '我';
+  const userAvatarText = userProfile?.avatarText || userName[0] || '我';
+  const userAvatarUrl = userProfile?.avatarUrl;
+  const userAvatarColor = userProfile?.avatarColor || '#60a5fa';
+  const glassOpacity = theme.glassOpacity ?? 0;
+  const glassBlur = theme.glassBlurPx ?? 0;
+
+  const members: CharacterCard[] = React.useMemo(
+    () =>
+      group.memberIds
+        .map(id => characters.find(c => c.id === id))
+        .filter((c): c is CharacterCard => Boolean(c)),
+    [group.memberIds, characters]
+  );
+
+  const groupMessages = React.useMemo(
+    () => messages.filter(m => m.groupId === group.id),
+    [messages, group.id]
+  );
+  const [visibleMsgLimit, setVisibleMsgLimit] = React.useState(50);
+  const displayedMessages = React.useMemo(
+    () => groupMessages.slice(-visibleMsgLimit),
+    [groupMessages, visibleMsgLimit]
+  );
+  const hiddenOlderCount = Math.max(0, groupMessages.length - displayedMessages.length);
+
+  const [inputText, setInputText] = React.useState('');
+  const [typingMember, setTypingMember] = React.useState<CharacterCard | null>(null);
+  const [toolboxOpen, setToolboxOpen] = React.useState(false);
+  const [emojiDrawerOpen, setEmojiDrawerOpen] = React.useState(false);
+  const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
+  const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
+  const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
+  const [activeMenuMsgId, setActiveMenuMsgId] = React.useState<string | null>(null);
+  const [activeMenuPlacement, setActiveMenuPlacement] = React.useState<'top' | 'bottom'>('top');
+  const [previewImage, setPreviewImage] = React.useState<string | null>(null);
+  const [apiFallbackNotice, setApiFallbackNotice] = React.useState<string | null>(null);
+  const [playingVoiceId, setPlayingVoiceId] = React.useState<string | null>(null);
+  const [playingSingId, setPlayingSingId] = React.useState<string | null>(null);
+  const [expandedSingLyrics, setExpandedSingLyrics] = React.useState<Record<string, boolean>>({});
+  const [pattedCharId, setPattedCharId] = React.useState<string | null>(null);
+  const [pendingTransferModalMsg, setPendingTransferModalMsg] = React.useState<Message | null>(null);
+  const [newMemeKeyword, setNewMemeKeyword] = React.useState('');
+  const [memeUploadTip, setMemeUploadTip] = React.useState<string | null>(null);
+  const [translatingMsgIds, setTranslatingMsgIds] = React.useState<Record<string, boolean>>({});
+
+  // 语音录制状态
+  const [voiceModeOpen, setVoiceModeOpen] = React.useState(false);
+  const [isRecording, setIsRecording] = React.useState(false);
+  const [recordSeconds, setRecordSeconds] = React.useState(0);
+  const [liveTranscript, setLiveTranscript] = React.useState('');
+  const [isTranscribing, setIsTranscribing] = React.useState(false);
+  const [pendingVoiceDraft, setPendingVoiceDraft] = React.useState<{
+    audioUrl?: string;
+    voiceSeconds: number;
+    draftText: string;
+    notice: string;
+  } | null>(null);
+
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const imageInputRef = React.useRef<HTMLInputElement | null>(null);
+  const memeFileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const inputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // 双击头像拍一拍
+  const lastAvatarTapRef = React.useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
+  const lastPokeTimeRef = React.useRef<number>(0);
+
+  // 长按菜单
+  const longPressTimerRef = React.useRef<number | null>(null);
+  const longPressStartPosRef = React.useRef<{ x: number; y: number } | null>(null);
+  const longPressedMsgIdRef = React.useRef<string | null>(null);
+
+  // 语音录制 Refs
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = React.useRef<MediaStream | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
+  const speechRecRef = React.useRef<SpeechRecognitionInstanceLike | null>(null);
+  const liveTranscriptRef = React.useRef<string>('');
+  const recordStartTimeRef = React.useRef<number>(0);
+  const recordTimerRef = React.useRef<number | null>(null);
+  const cancelRecordRef = React.useRef<boolean>(false);
+
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      mediaStreamRef.current?.getTracks().forEach(t => t.stop());
+    };
+  }, []);
+
+  // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉
+  const maxViewportHRef = React.useRef<number>(typeof window !== 'undefined' ? window.innerHeight : 800);
+  React.useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    maxViewportHRef.current = Math.max(maxViewportHRef.current, vv.height);
+    const handleViewportResize = () => {
+      if (vv.height > maxViewportHRef.current) {
+        maxViewportHRef.current = vv.height;
+      } else if (vv.height < maxViewportHRef.current - 90) {
+        setToolboxOpen(false);
+        setEmojiDrawerOpen(false);
+      }
+    };
+    vv.addEventListener('resize', handleViewportResize);
+    return () => vv.removeEventListener('resize', handleViewportResize);
+  }, []);
+
+  const scrollToBottom = (smooth = true) => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTo({
+        top: scrollRef.current.scrollHeight,
+        behavior: smooth ? 'smooth' : 'auto',
+      });
+    }
+  };
+
+  React.useEffect(() => {
+    setVisibleMsgLimit(50);
+    scrollToBottom(false);
+  }, [group.id]);
+
+  React.useEffect(() => {
+    scrollToBottom(true);
+  }, [groupMessages.length, typingMember?.id]);
+
+  const buildMemberMessages = React.useCallback(
+    (
+      member: CharacterCard,
+      rawReply: string,
+      prefix = 'gmsg_',
+      thoughtContent?: string
+    ): { msgs: Message[]; snippet: string; artifacts: WorkbenchItem[] } => {
+      const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing } = parseCharacterRichActions(rawReply);
+      const cleanText =
+        (member.roleplayStyle || 'natural') === 'natural'
+          ? stripBracketedDescriptions(parsedCleanText) || parsedCleanText
+          : parsedCleanText;
+      const now = Date.now();
+      const msgs: Message[] = [];
+      let artifacts: WorkbenchItem[] = [];
+      const matchedMeme = memeTag ? findMemeSticker(memeTag, state.customMemes) : undefined;
+
+      const senderMeta = {
+        groupId: group.id,
+        characterId: member.id,
+        senderCharacterId: member.id,
+        senderName: member.name || '群友',
+        senderAvatarText: member.avatarText || member.name?.[0] || 'TA',
+        senderAvatarUrl: member.avatarUrl,
+        senderAvatarColor: member.avatarColor || '#5B8DEF',
+      };
+
+      if (hasPoke) {
+        msgs.push({
+          id: `${prefix}pk_${now}_${Math.random().toString(36).slice(2, 6)}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'poke',
+          content: `${member.name || '群友'} 拍了拍你`,
+          timestamp: now,
+        });
+      }
+
+      if (cleanText) {
+        if (isVoice) {
+          const estimatedSec = Math.max(2, Math.min(25, Math.ceil(cleanText.length / 4)));
+          msgs.push({
+            id: `${prefix}v_${now}_${Math.random().toString(36).slice(2, 6)}`,
+            ...senderMeta,
+            sender: 'character',
+            type: 'voice',
+            content: cleanText,
+            thoughtContent,
+            voiceSeconds: estimatedSec,
+            transcriptVisible: false,
+            timestamp: now,
+          });
+        } else {
+          artifacts = extractWorkbenchArtifacts(cleanText, member);
+          msgs.push({
+            id: `${prefix}${now}_${Math.random().toString(36).slice(2, 6)}`,
+            ...senderMeta,
+            sender: 'character',
+            type: 'text',
+            content: cleanText,
+            thoughtContent,
+            timestamp: now,
+            attachedWorkbenchIds: artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+          });
+        }
+      }
+
+      if (sing) {
+        msgs.push({
+          id: `${prefix}sing_${now + (msgs.length > 0 ? 1 : 0)}_${Math.random().toString(36).slice(2, 5)}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'sing',
+          content: sing.lyrics,
+          singTitle: sing.title,
+          singStyle: sing.style,
+          thoughtContent: msgs.length === 0 ? thoughtContent : undefined,
+          timestamp: now + (msgs.length > 0 ? 1 : 0),
+        });
+      }
+
+      if (memeTag) {
+        msgs.push({
+          id: `${prefix}m_${now + (msgs.length > 0 ? 1 : 0)}_${Math.random().toString(36).slice(2, 5)}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'meme',
+          content: `[表情包: ${memeTag}]`,
+          memeTag,
+          memeImageUrl: matchedMeme?.imageUrl,
+          thoughtContent: msgs.length === 0 ? thoughtContent : undefined,
+          timestamp: now + (msgs.length > 0 ? 1 : 0),
+        });
+      }
+
+      if (redPacket) {
+        msgs.push({
+          id: `${prefix}rp_${now + 2}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'red_packet',
+          content: `[红包] ¥${redPacket.amount.toFixed(2)} - ${redPacket.wish}`,
+          redPacketAmount: redPacket.amount,
+          redPacketWish: redPacket.wish,
+          redPacketStatus: 'unread',
+          timestamp: now + 2,
+        });
+      }
+
+      if (transfer) {
+        msgs.push({
+          id: `${prefix}tf_${now + 3}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'transfer',
+          content: `[转账] ¥${transfer.amount.toFixed(2)} - ${transfer.remark}`,
+          transferAmount: transfer.amount,
+          transferRemark: transfer.remark,
+          transferStatus: 'pending',
+          timestamp: now + 3,
+        });
+      }
+
+      if (msgs.length === 0) {
+        msgs.push({
+          id: `${prefix}${now}`,
+          ...senderMeta,
+          sender: 'character',
+          type: 'text',
+          content: rawReply.trim() || '嗯嗯。',
+          thoughtContent,
+          timestamp: now,
+        });
+      }
+
+      const rawSnip = transfer
+        ? `[转账] ¥${transfer.amount.toFixed(2)}`
+        : redPacket
+          ? `[红包] ${redPacket.wish}`
+          : sing
+            ? `[唱歌] 《${sing.title}》`
+            : isVoice
+              ? `[语音] ${cleanText}`
+              : memeTag && !cleanText
+                ? `[表情包] ${memeTag}`
+                : cleanText || rawReply;
+
+      return {
+        msgs,
+        snippet: `${member.name || '群友'}: ${rawSnip}`,
+        artifacts,
+      };
+    },
+    [group.id, state.customMemes]
+  );
+
+  // 多角色顺序接力回复
+  const runGroupRelayReplies = React.useCallback(
+    async (
+      responders: CharacterCard[],
+      initialGroupMessages: Message[],
+      buildTriggerForMember: (member: CharacterCard, idx: number, prevResponders: CharacterCard[]) => string,
+      forceVoiceFirst = false
+    ) => {
+      if (responders.length === 0) return;
+      let rollingGroupMsgs = [...initialGroupMessages];
+      const spokenMembers: CharacterCard[] = [];
+
+      for (let idx = 0; idx < responders.length; idx++) {
+        if (!mountedRef.current) break;
+        const member = responders[idx];
+        setTypingMember(member);
+
+        if (state.apiConfig.mode !== 'api') {
+          await new Promise(r => setTimeout(r, 550 + idx * 350));
+        } else if (idx > 0) {
+          await new Promise(r => setTimeout(r, 320));
+        }
+
+        if (!mountedRef.current) break;
+
+        const trigger = buildTriggerForMember(member, idx, spokenMembers);
+        const res = await generateGroupMemberReply(state, group, member, rollingGroupMsgs, trigger);
+
+        if (!mountedRef.current) break;
+        setTypingMember(null);
+        if (res.skipped || !res.text.trim()) {
+          continue;
+        }
+        sounds.playReceive();
+
+        const rawText =
+          forceVoiceFirst && idx === 0 && !/^\[VOICE\]/i.test(res.text.trim())
+            ? `[VOICE] ${res.text.trim()}`
+            : res.text;
+
+        const { msgs, snippet, artifacts } = buildMemberMessages(
+          member,
+          rawText,
+          `gmsg_${idx}_`,
+          res.thoughtContent
+        );
+        if (artifacts.length > 0) {
+          onSaveWorkbenchItems?.(artifacts);
+        }
+
+        rollingGroupMsgs = [...rollingGroupMsgs, ...msgs];
+        spokenMembers.push(member);
+
+        onUpdateMessages(prev => [...prev, ...msgs]);
+        onUpdateGroupSnippet(group.id, snippet);
+
+        if (res.source === 'local_fallback' && res.errorMessage) {
+          setApiFallbackNotice(`已回退本地群聊 (${res.errorMessage})`);
+        }
+      }
+      if (mountedRef.current) {
+        setTypingMember(null);
+      }
+    },
+    [state, group, buildMemberMessages, onSaveWorkbenchItems, onUpdateMessages, onUpdateGroupSnippet]
+  );
+
+  // 发送文字消息
+  const handleSendText = async (textToSend?: string) => {
+    const rawTyped = (textToSend ?? inputText).trim();
+    if (!rawTyped && !quotedWorkbenchItem) return;
+    const text = rawTyped || `请大家看我引用的工作台材料《${quotedWorkbenchItem?.title}》`;
+
+    sounds.playSend();
+    setInputText('');
+    setEmojiDrawerOpen(false);
+    setToolboxOpen(false);
+
+    const activeRefIds = quotedWorkbenchItem ? [quotedWorkbenchItem.id] : undefined;
+    const userMessage: Message = {
+      id: 'g_u_' + Date.now(),
+      groupId: group.id,
+      sender: 'user',
+      senderName: userName,
+      type: 'text',
+      content: text,
+      timestamp: Date.now(),
+      quote: quoteTarget || undefined,
+      attachedWorkbenchIds: activeRefIds,
+    };
+
+    const nextGroupSnapshot = [...groupMessages, userMessage];
+    onUpdateMessages(prev => [...prev, userMessage]);
+    onUpdateGroupSnippet(group.id, `${userName}: ${text}`);
+    setQuoteTarget(null);
+    onClearQuotedWorkbenchItem?.();
+    setApiFallbackNotice(null);
+
+    const responders = pickGroupResponders(group, characters, nextGroupSnapshot, text);
+    await runGroupRelayReplies(
+      responders,
+      nextGroupSnapshot,
+      (member, idx, prev) =>
+        idx === 0
+          ? `玩家「${userName}」刚刚在群里发送了消息："${text}"。请以「${member.name}」的性格自由选择回应或潜水。`
+          : `玩家「${userName}」在群里说了"${text}"，刚才「${prev[prev.length - 1]?.name || '群友'}」也冒泡发言了。你可以自由选择：接「${prev[prev.length - 1]?.name || '群友'}」的话、无视前面只回玩家、或者输出 [SKIP] 潜水不说话。`
+    );
+  };
+
+  // 发送微信表情包进群
+  const handleSendMeme = async (tag: string, customImageUrl?: string) => {
+    const cleanTag = tag.trim();
+    if (!cleanTag) return;
+    sounds.playSend();
+    setEmojiDrawerOpen(false);
+    setToolboxOpen(false);
+    const resolvedImageUrl = customImageUrl || findMemeSticker(cleanTag, state.customMemes).imageUrl;
+
+    const memeMsg: Message = {
+      id: 'g_meme_' + Date.now(),
+      groupId: group.id,
+      sender: 'user',
+      senderName: userName,
+      type: 'meme',
+      content: `[表情包: ${cleanTag}]`,
+      memeTag: cleanTag,
+      memeImageUrl: resolvedImageUrl,
+      timestamp: Date.now(),
+    };
+    const nextGroupSnapshot = [...groupMessages, memeMsg];
+    onUpdateMessages(prev => [...prev, memeMsg]);
+    onUpdateGroupSnippet(group.id, `${userName}: [表情包] ${cleanTag}`);
+    setApiFallbackNotice(null);
+
+    const responders = pickGroupResponders(group, characters, nextGroupSnapshot, cleanTag);
+    await runGroupRelayReplies(
+      responders,
+      nextGroupSnapshot,
+      (member, idx, prev) =>
+        idx === 0
+          ? `玩家「${userName}」在群里发了一个表情包「${cleanTag}」。请以「${member.name}」的性格自然接梗、吐槽或回发一个 [MEME:关键词] 表情包。`
+          : `玩家「${userName}」发了表情包「${cleanTag}」，刚才「${prev[prev.length - 1]?.name || '群友'}」接了话，你可以顺着接一句、发表情包或输出 [SKIP] 潜水。`
+    );
+  };
+
+  // 发送照片进群
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    try {
+      const base64 = await compressImageFile(file, 1080, 0.82);
+      sounds.playSend();
+
+      const imgMessage: Message = {
+        id: 'g_img_' + Date.now(),
+        groupId: group.id,
+        sender: 'user',
+        senderName: userName,
+        type: 'image',
+        content: '[图片]',
+        imageUrl: base64,
+        timestamp: Date.now(),
+      };
+
+      const nextGroupSnapshot = [...groupMessages, imgMessage];
+      onUpdateMessages(prev => [...prev, imgMessage]);
+      onUpdateGroupSnippet(group.id, `${userName}: [图片]`);
+      setToolboxOpen(false);
+      setApiFallbackNotice(null);
+
+      const responders = pickGroupResponders(group, characters, nextGroupSnapshot, '');
+      await runGroupRelayReplies(responders.slice(0, 2), nextGroupSnapshot, (member, idx) =>
+        idx === 0
+          ? `玩家「${userName}」刚刚在群里分享了一张照片，请以「${member.name}」的性格自然夸赞或调侃互动一句。`
+          : `玩家「${userName}」发了一张照片到群里，你也跟着附和一句。`
+      );
+    } catch {
+      setTypingMember(null);
+    }
+  };
+
+  // 双击某位群成员头像拍一拍
+  const handlePokeMember = async (targetChar: CharacterCard) => {
+    sounds.playSend();
+    setPattedCharId(targetChar.id);
+    setTimeout(() => setPattedCharId(null), 380);
+
+    const pokeMsg: Message = {
+      id: 'g_poke_' + Date.now(),
+      groupId: group.id,
+      characterId: targetChar.id,
+      senderCharacterId: targetChar.id,
+      sender: 'user',
+      type: 'poke',
+      content: `你拍了拍 "${targetChar.name || '群友'}"`,
+      timestamp: Date.now(),
+    };
+
+    const nextGroupSnapshot = [...groupMessages, pokeMsg];
+    onUpdateMessages(prev => [...prev, pokeMsg]);
+
+    await runGroupRelayReplies([targetChar], nextGroupSnapshot, member =>
+      `玩家「${userName}」在群里点两下你的头像拍了拍你（${pokeMsg.content}），请以「${member.name}」的语气在群里回应一句。`
+    );
+  };
+
+  const handleAvatarPointerUp = (e: React.PointerEvent, isUser: boolean, targetChar?: CharacterCard) => {
+    if (isUser || !targetChar) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    e.stopPropagation();
+
+    const now = Date.now();
+    if (now - lastPokeTimeRef.current < 700) {
+      lastAvatarTapRef.current = { id: '', ts: 0 };
+      return;
+    }
+
+    if (
+      lastAvatarTapRef.current.id === targetChar.id &&
+      now - lastAvatarTapRef.current.ts <= 380
+    ) {
+      lastAvatarTapRef.current = { id: '', ts: 0 };
+      lastPokeTimeRef.current = now;
+      handlePokeMember(targetChar);
+    } else {
+      lastAvatarTapRef.current = { id: targetChar.id, ts: now };
+    }
+  };
+
+  // 群聊语音输入发送
+  const finalizeAndSendUserVoice = async (
+    spokenText: string,
+    durationSeconds: number,
+    audioUrl?: string
+  ) => {
+    const cleanSpoken = spokenText.trim();
+    if (!cleanSpoken) return;
+
+    sounds.playSend();
+    setPendingVoiceDraft(null);
+    setVoiceModeOpen(false);
+    setLiveTranscript('');
+
+    const voiceMsg: Message = {
+      id: 'g_vu_' + Date.now(),
+      groupId: group.id,
+      sender: 'user',
+      senderName: userName,
+      type: 'voice',
+      content: cleanSpoken,
+      audioUrl,
+      voiceSeconds: Math.max(1, durationSeconds),
+      transcriptVisible: false,
+      timestamp: Date.now(),
+      quote: quoteTarget || undefined,
+    };
+
+    const nextGroupSnapshot = [...groupMessages, voiceMsg];
+    onUpdateMessages(prev => [...prev, voiceMsg]);
+    onUpdateGroupSnippet(group.id, `${userName}: [语音] ${cleanSpoken}`);
+    setQuoteTarget(null);
+    setApiFallbackNotice(null);
+
+    const responders = pickGroupResponders(group, characters, nextGroupSnapshot, cleanSpoken);
+    await runGroupRelayReplies(responders, nextGroupSnapshot, (member, idx) =>
+      idx === 0
+        ? `玩家「${userName}」在群里发了一条 ${durationSeconds} 秒的语音，识别内容为：“${cleanSpoken}”。你可以文字或带 [VOICE] 语音自然回应。`
+        : `玩家「${userName}」在群里发语音说了“${cleanSpoken}”，请顺着前面的群聊继续插话回应。`
+    );
+  };
+
+  const handleStartRecording = async () => {
+    setPendingVoiceDraft(null);
+    setApiFallbackNotice(null);
+    setLiveTranscript('');
+    liveTranscriptRef.current = '';
+    cancelRecordRef.current = false;
+    setRecordSeconds(0);
+    recordStartTimeRef.current = Date.now();
+
+    const SpeechRecCtor =
+      (window as unknown as { SpeechRecognition?: SpeechRecognitionConstructorLike; webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).webkitSpeechRecognition;
+
+    if (SpeechRecCtor) {
+      try {
+        const rec = new SpeechRecCtor();
+        rec.lang = 'zh-CN';
+        rec.interimResults = true;
+        rec.continuous = true;
+        rec.onresult = (ev: SpeechRecognitionEventLike) => {
+          let collected = '';
+          for (let i = 0; i < ev.results.length; i++) {
+            collected += ev.results[i][0]?.transcript || '';
+          }
+          liveTranscriptRef.current = collected.trim();
+          setLiveTranscript(collected.trim());
+        };
+        rec.onerror = () => {};
+        rec.start();
+        speechRecRef.current = rec;
+      } catch {
+        speechRecRef.current = null;
+      }
+    }
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setPendingVoiceDraft({
+        voiceSeconds: 3,
+        draftText: '',
+        notice: '当前浏览器环境不支持麦克风录音，可直接输入你想发出的语音文字：',
+      });
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
+      audioChunksRef.current = [];
+
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+
+      recorder.ondataavailable = ev => {
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        if (recordTimerRef.current) {
+          clearInterval(recordTimerRef.current);
+          recordTimerRef.current = null;
+        }
+        stream.getTracks().forEach(t => t.stop());
+        mediaStreamRef.current = null;
+
+        if (cancelRecordRef.current) return;
+
+        const elapsed = Math.max(1, Math.round((Date.now() - recordStartTimeRef.current) / 1000));
+        const audioBlob = new Blob(audioChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        let audioUrl: string | undefined;
+        if (audioBlob.size > 0) {
+          try {
+            audioUrl = await blobToDataUrl(audioBlob);
+          } catch {
+            audioUrl = undefined;
+          }
+        }
+
+        let recognized = liveTranscriptRef.current.trim();
+        if (!recognized && audioBlob.size > 0 && state.apiConfig.sttEndpoint?.trim()) {
+          setIsTranscribing(true);
+          const sttRes = await transcribeAudioWithApi(audioBlob, state.apiConfig);
+          setIsTranscribing(false);
+          if (sttRes.text) {
+            recognized = sttRes.text;
+          } else {
+            setPendingVoiceDraft({
+              audioUrl,
+              voiceSeconds: elapsed,
+              draftText: '',
+              notice: `语音识别 API 暂未成功 (${sttRes.error || '识别为空'})，你可直接输入语音内容后发送：`,
+            });
+            return;
+          }
+        }
+
+        if (recognized) {
+          await finalizeAndSendUserVoice(recognized, elapsed, audioUrl);
+        } else {
+          setPendingVoiceDraft({
+            audioUrl,
+            voiceSeconds: elapsed,
+            draftText: '',
+            notice: state.apiConfig.sttEndpoint?.trim()
+              ? '未能识别到清晰语音，请手动输入你想说的话：'
+              : '浏览器未能识别该语音，且暂未填写 STT 接口，请在此输入文本发送：',
+          });
+        }
+      };
+
+      recorder.start();
+      setIsRecording(true);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds(s => s + 1);
+      }, 1000);
+    } catch {
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setPendingVoiceDraft({
+        voiceSeconds: 3,
+        draftText: '',
+        notice: '麦克风权限未开启，可直接输入要发送的语音台词：',
+      });
+    }
+  };
+
+  const handleStopRecording = (cancel: boolean) => {
+    cancelRecordRef.current = cancel;
+    setIsRecording(false);
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    try {
+      speechRecRef.current?.stop();
+      speechRecRef.current = null;
+    } catch {
+      // ignore
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      mediaStreamRef.current?.getTracks().forEach(t => t.stop());
+      mediaStreamRef.current = null;
+    }
+    if (cancel) {
+      setLiveTranscript('');
+    }
+  };
+
+  // 按消息发送者专属音色播放语音
+  const handlePlayVoice = (msg: Message, senderChar?: CharacterCard) => {
+    if (playingVoiceId === msg.id) {
+      sounds.stopSpeaking();
+      setPlayingVoiceId(null);
+      return;
+    }
+    setPlayingVoiceId(msg.id);
+    setApiFallbackNotice(null);
+
+    if (msg.audioUrl) {
+      sounds.playDataUrl(
+        msg.audioUrl,
+        () => setPlayingVoiceId(null),
+        err => {
+          setPlayingVoiceId(null);
+          setApiFallbackNotice(err);
+        }
+      );
+      return;
+    }
+
+    sounds.speakText(
+      msg.content,
+      resolveCharacterVoiceConfig(state.apiConfig, senderChar || members[0]),
+      () => setPlayingVoiceId(null),
+      err => {
+        setPlayingVoiceId(null);
+        setApiFallbackNotice(err);
+      }
+    );
+  };
+
+  // MiniMax 群成员唱歌播放
+  const handlePlaySing = async (msg: Message, senderChar?: CharacterCard) => {
+    if (playingSingId === msg.id) {
+      sounds.stopSpeaking();
+      setPlayingSingId(null);
+      return;
+    }
+    setPlayingSingId(msg.id);
+    setApiFallbackNotice(null);
+    await sounds.singWithMiniMax({
+      lyrics: msg.content,
+      stylePrompt: msg.singStyle,
+      apiConfig: state.apiConfig,
+      character: senderChar || members[0],
+      onEnd: () => setPlayingSingId(null),
+      onError: err => {
+        setPlayingSingId(null);
+        setApiFallbackNotice(err);
+      },
+    });
+  };
+
+  const handleToggleTranscript = (msgId: string) => {
+    onUpdateMessages(prev =>
+      prev.map(m => (m.id === msgId ? { ...m, transcriptVisible: !m.transcriptVisible } : m))
+    );
+    setActiveMenuMsgId(null);
+  };
+
+  // 长按翻译非中文文本或外语语音文本
+  const handleToggleTranslateMessage = async (
+    msg: Message,
+    charLang?: CharacterCard['voiceLanguage']
+  ) => {
+    setActiveMenuMsgId(null);
+    if (msg.translatedContent) {
+      onUpdateMessages(prev =>
+        prev.map(m => (m.id === msg.id ? { ...m, showTranslation: !m.showTranslation } : m))
+      );
+      return;
+    }
+    setTranslatingMsgIds(prev => ({ ...prev, [msg.id]: true }));
+    onUpdateMessages(prev =>
+      prev.map(m => (m.id === msg.id ? { ...m, showTranslation: true } : m))
+    );
+    try {
+      const translated = await translateMessageToChinese(state, msg.content, charLang);
+      onUpdateMessages(prev =>
+        prev.map(m =>
+          m.id === msg.id ? { ...m, translatedContent: translated, showTranslation: true } : m
+        )
+      );
+    } finally {
+      setTranslatingMsgIds(prev => {
+        const next = { ...prev };
+        delete next[msg.id];
+        return next;
+      });
+    }
+  };
+
+  // 主动让群聊热闹一下（或让某位群友发语音）
+  const handlePromptGroupChatter = async (forceVoice = false) => {
+    setToolboxOpen(false);
+    setApiFallbackNotice(null);
+    const responders = pickGroupResponders(group, characters, groupMessages, '');
+    await runGroupRelayReplies(
+      forceVoice ? responders.slice(0, 1) : responders,
+      groupMessages,
+      (member, idx) =>
+        forceVoice
+          ? `请在群里主动发一条 [VOICE] 语音给大家打个招呼或聊件趣事（开头必须带 [VOICE]）。`
+          : idx === 0
+            ? `群里有点安静，请以「${member.name}」的身份在群里主动开启一个小话题或分享此刻在做的事。`
+            : `看到群友刚才发的消息，你也自然凑上来接一句。`,
+      forceVoice
+    );
+  };
+
+  // 重新生成某条群员消息
+  const handleRegenerateMemberMessage = async (targetMsg: Message) => {
+    setActiveMenuMsgId(null);
+    const senderChar =
+      members.find(m => m.id === (targetMsg.senderCharacterId || targetMsg.characterId)) || members[0];
+    if (!senderChar) return;
+
+    const withoutTarget = groupMessages.filter(m => m.id !== targetMsg.id);
+    onUpdateMessages(prev => prev.filter(m => m.id !== targetMsg.id));
+
+    await runGroupRelayReplies([senderChar], withoutTarget, member =>
+      `请重新换个自然有趣的角度，以「${member.name}」的身份在群里接上面大家的对话说一句。`
+    );
+  };
+
+  // 接收 / 退回群成员个人转账
+  const handleConfirmReceiveTransfer = async (msg: Message, senderChar?: CharacterCard) => {
+    sounds.playCoin();
+    onAcceptCharacterTransfer?.(msg);
+    setPendingTransferModalMsg({ ...msg, transferStatus: 'received' });
+
+    if (senderChar) {
+      const updatedSnapshot = groupMessages.map(m =>
+        m.id === msg.id ? { ...m, transferStatus: 'received' as const } : m
+      );
+      const reply = await sendChatMessage(
+        { ...state, messages: updatedSnapshot },
+        `在群聊「${group.name}」中，玩家「${userName}」收下了你发的转账 ¥${(msg.transferAmount || 0).toFixed(2)}，请简单回应一句（12~40字）。`,
+        { overrideChar: senderChar, appendExtraUserPrompt: true, localFallbackText: '收下就好，客气什么~' }
+      );
+      const { msgs, snippet } = buildMemberMessages(senderChar, reply.text, 'g_tfacc_', reply.thoughtContent);
+      onUpdateMessages(prev => [...prev, ...msgs]);
+      onUpdateGroupSnippet(group.id, snippet);
+    }
+  };
+
+  const handleRejectReceiveTransfer = async (msg: Message, senderChar?: CharacterCard) => {
+    sounds.playSend();
+    onRejectCharacterTransfer?.(msg);
+    setPendingTransferModalMsg({ ...msg, transferStatus: 'rejected' });
+
+    if (senderChar) {
+      const updatedSnapshot = groupMessages.map(m =>
+        m.id === msg.id ? { ...m, transferStatus: 'rejected' as const } : m
+      );
+      const reply = await sendChatMessage(
+        { ...state, messages: updatedSnapshot },
+        `在群聊「${group.name}」中，玩家「${userName}」退回了你发的转账 ¥${(msg.transferAmount || 0).toFixed(2)}，请回应一句（12~40字）。`,
+        { overrideChar: senderChar, appendExtraUserPrompt: true, localFallbackText: '怎么还退回来了呀？' }
+      );
+      const { msgs, snippet } = buildMemberMessages(senderChar, reply.text, 'g_tfrej_', reply.thoughtContent);
+      onUpdateMessages(prev => [...prev, ...msgs]);
+      onUpdateGroupSnippet(group.id, snippet);
+    }
+  };
+
+  // 长按菜单（自适应上方/下方弹出，避免被顶栏遮挡）
+  const computeMenuPlacement = (targetEl: HTMLElement | null): 'top' | 'bottom' => {
+    if (!targetEl || !scrollRef.current) return 'top';
+    const offsetFromTop = targetEl.getBoundingClientRect().top - scrollRef.current.getBoundingClientRect().top;
+    return offsetFromTop < 120 ? 'bottom' : 'top';
+  };
+
+  const clearLongPressTimer = () => {
+    if (longPressTimerRef.current) {
+      clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+    longPressStartPosRef.current = null;
+  };
+
+  const handleBubblePointerDown = (msgId: string, e: React.PointerEvent) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    clearLongPressTimer();
+    longPressedMsgIdRef.current = null;
+    longPressStartPosRef.current = { x: e.clientX, y: e.clientY };
+    const targetEl = e.currentTarget as HTMLElement;
+    const placement = computeMenuPlacement(targetEl);
+
+    longPressTimerRef.current = window.setTimeout(() => {
+      longPressedMsgIdRef.current = msgId;
+      setActiveMenuPlacement(placement);
+      setActiveMenuMsgId(msgId);
+      longPressTimerRef.current = null;
+    }, 450);
+  };
+
+  const handleBubblePointerMove = (e: React.PointerEvent) => {
+    if (!longPressStartPosRef.current || !longPressTimerRef.current) return;
+    const dx = Math.abs(e.clientX - longPressStartPosRef.current.x);
+    const dy = Math.abs(e.clientY - longPressStartPosRef.current.y);
+    if (dx > 8 || dy > 8) clearLongPressTimer();
+  };
+
+  const handleBubblePointerUp = () => {
+    clearLongPressTimer();
+    if (longPressedMsgIdRef.current) {
+      const id = longPressedMsgIdRef.current;
+      window.setTimeout(() => {
+        if (longPressedMsgIdRef.current === id) {
+          longPressedMsgIdRef.current = null;
+        }
+      }, 220);
+    }
+  };
+
+  const handleMentionMember = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const suffix = inputText && !inputText.endsWith(' ') ? ' ' : '';
+    setInputText(prev => `${prev}${suffix}@${clean} `);
+    setVoiceModeOpen(false);
+    inputRef.current?.focus();
+  };
+
+  const quickEmojis = ['🥺', '🤣', '🌹', '🍺', '🫂', '❤️', '👀', '☕', '🌙', '🎂', '🥳', '👏', '🤝', '🙌', '🧧'];
+  const bubbleRadius = theme.bubbleBorderRadius ?? 18;
+  const pillRadius = Math.min(24, Math.max(8, bubbleRadius));
+  const bubbleOpacity = theme.bubbleGlassOpacity ?? 0;
+  const bubbleBlur = theme.bubbleBlurPx ?? 0;
+  const bubbleFontSize = theme.bubbleFontSizePx ?? 13;
+  const bubbleLineHeight = theme.bubbleLineHeight ?? 1.45;
+  const bubblePadX = theme.bubblePaddingX ?? 14;
+  const bubblePadY = theme.bubblePaddingY ?? 7;
+  const messageGap = theme.messageGapPx ?? 14;
+  const contentPadX = theme.appContentPaddingPx ?? 14;
+  const titleFontSize = theme.titleFontSizePx ?? 15;
+  const subtitleFontSize = theme.subtitleFontSizePx ?? 10;
+  const userTextColor = theme.bubbleTextColor || theme.titleColor || '#1e293b';
+  const charTextColor = theme.charBubbleTextColor || theme.titleColor || '#1e293b';
+  const charBubbleHex = theme.charBubbleColor || '#ffffff';
+  const inputBgHex = theme.inputBgColor || '#ffffff';
+  const inputBgOpacity = theme.inputBgOpacity ?? 0;
+  const inputTextColor = theme.inputTextColor || theme.titleColor || '#1e293b';
+  const inputBorderColor = theme.inputBorderColor || theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.52)';
+
+  const bubbleFilterStyle: React.CSSProperties = bubbleBlur > 0
+    ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` }
+    : {};
+
+  const userBubbleStyle: React.CSSProperties = {
+    borderTopLeftRadius: `${pillRadius}px`,
+    borderTopRightRadius: `${pillRadius}px`,
+    borderBottomRightRadius: `${pillRadius}px`,
+    borderBottomLeftRadius: `${pillRadius}px`,
+    backgroundColor: hexToRgba(theme.userBubbleColor, bubbleOpacity),
+    color: userTextColor,
+    border: `1px solid ${theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.45)'}`,
+    paddingLeft: `${bubblePadX}px`,
+    paddingRight: `${bubblePadX}px`,
+    paddingTop: `${bubblePadY}px`,
+    paddingBottom: `${bubblePadY}px`,
+    fontSize: `${bubbleFontSize}px`,
+    lineHeight: bubbleLineHeight,
+    boxShadow: bubbleOpacity > 0.05 ? '0 2px 8px rgba(15, 23, 42, 0.05)' : 'none',
+    ...bubbleFilterStyle,
+  };
+
+  const charBubbleStyle: React.CSSProperties = {
+    borderTopLeftRadius: `${pillRadius}px`,
+    borderTopRightRadius: `${pillRadius}px`,
+    borderBottomRightRadius: `${pillRadius}px`,
+    borderBottomLeftRadius: `${pillRadius}px`,
+    backgroundColor: hexToRgba(charBubbleHex, bubbleOpacity),
+    color: charTextColor,
+    border: `1px solid ${theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.55)'}`,
+    paddingLeft: `${bubblePadX}px`,
+    paddingRight: `${bubblePadX}px`,
+    paddingTop: `${bubblePadY}px`,
+    paddingBottom: `${bubblePadY}px`,
+    fontSize: `${bubbleFontSize}px`,
+    lineHeight: bubbleLineHeight,
+    boxShadow: bubbleOpacity > 0.05 ? '0 2px 8px rgba(15, 23, 42, 0.04)' : 'none',
+    ...bubbleFilterStyle,
+  };
+
+  const glassBtnStyle: React.CSSProperties = {
+    backgroundColor: hexToRgba(inputBgHex, inputBgOpacity),
+    borderColor: inputBorderColor,
+    color: inputTextColor,
+    ...(glassBlur > 0
+      ? { backdropFilter: `blur(${glassBlur}px)`, WebkitBackdropFilter: `blur(${glassBlur}px)` }
+      : {}),
+  };
+
+  return (
+    <div className="flex flex-col h-full relative select-none overflow-hidden">
+      {/* 极简无框顶栏（直接融于背景） */}
+      <div className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 bg-transparent">
+        <div className="flex items-center">
+          <button
+            type="button"
+            onClick={onBackToChatList}
+            className="min-h-[36px] flex items-center gap-0.5 hover:opacity-75 transition-opacity px-1.5 -ml-1 active:scale-95 cursor-pointer"
+            style={{ color: theme.titleColor }}
+            title="返回聊天列表"
+          >
+            <ChevronLeft className="w-5 h-5 stroke-[2]" />
+            <span className="text-[13px] font-medium">微信</span>
+          </button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onEditGroup(group)}
+          className="flex flex-col items-center cursor-pointer max-w-[54%] min-w-0"
+        >
+          <div
+            className="font-semibold leading-tight truncate"
+            style={{ color: theme.titleColor, fontSize: `${titleFontSize}px` }}
+          >
+            {group.name} ({members.length + 1})
+          </div>
+          <div
+            className="leading-tight truncate mt-0.5 max-w-full opacity-75"
+            style={{ color: theme.subtitleColor, fontSize: `${subtitleFontSize}px` }}
+          >
+            {typingMember
+              ? `${typingMember.name} 正在输入...`
+              : members.map(m => m.name).join(' · ') || '暂无成员'}
+          </div>
+        </button>
+
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handlePromptGroupChatter(false)}
+            disabled={Boolean(typingMember) || members.length === 0}
+            className="w-8 h-8 rounded-full border transition-all flex items-center justify-center active:scale-95 cursor-pointer disabled:opacity-45 hover:opacity-80"
+            style={glassBtnStyle}
+            title="让群友主动聊两句"
+          >
+            <MessageSquarePlus className="w-4 h-4 stroke-[1.8]" />
+          </button>
+          <button
+            type="button"
+            onClick={() => onEditGroup(group)}
+            className="w-8 h-8 rounded-full border transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
+            style={glassBtnStyle}
+            title="管理群成员与群名"
+          >
+            <Users className="w-4 h-4 stroke-[1.8]" />
+          </button>
+        </div>
+      </div>
+
+      {/* 回退提示 */}
+      {apiFallbackNotice && (
+        <div className="bg-amber-50/90 text-amber-800 border-b border-amber-200 px-3 py-1.5 text-[11px] flex items-center justify-between z-20">
+          <div className="flex items-center gap-1.5 truncate">
+            <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+            <span className="truncate">{apiFallbackNotice}</span>
+          </div>
+          <button type="button" onClick={() => setApiFallbackNotice(null)} className="text-slate-400 hover:text-slate-600 ml-2 cursor-pointer">
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* 消息流主体 */}
+      <div
+        ref={scrollRef}
+        onClick={() => {
+          setActiveMenuMsgId(null);
+          setEmojiDrawerOpen(false);
+          setToolboxOpen(false);
+        }}
+        className="flex-1 overflow-y-auto flex flex-col relative"
+        style={{
+          paddingLeft: `${contentPadX}px`,
+          paddingRight: `${contentPadX}px`,
+          paddingTop: '12px',
+          paddingBottom: '12px',
+          gap: `${messageGap}px`,
+        }}
+      >
+        {groupMessages.length === 0 && (
+          <div className="text-center py-8 text-xs">
+            <div
+              className="inline-block px-3.5 py-2 rounded-2xl border"
+              style={{
+                color: theme.subtitleColor,
+                backgroundColor: hexToRgba(charBubbleHex, glassOpacity),
+                borderColor: theme.bubbleBorderColor,
+                ...(glassBlur > 0 ? { backdropFilter: `blur(${glassBlur}px)`, WebkitBackdropFilter: `blur(${glassBlur}px)` } : {}),
+              }}
+            >
+              暂无消息
+            </div>
+          </div>
+        )}
+
+        {hiddenOlderCount > 0 && (
+          <div className="flex justify-center pt-1 pb-2">
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                setVisibleMsgLimit(prev => prev + 60);
+              }}
+              className="px-3 py-1 rounded-full border text-[11px] font-medium hover:opacity-85 active:scale-95 transition-all cursor-pointer"
+              style={glassBtnStyle}
+            >
+              查看更早群聊消息（还有 {hiddenOlderCount} 条）
+            </button>
+          </div>
+        )}
+
+        {displayedMessages.map((msg, msgIdx) => {
+          const isUser = msg.sender === 'user';
+          const isSystem = msg.sender === 'system';
+          const prevMsg = msgIdx > 0 ? displayedMessages[msgIdx - 1] : null;
+          const prevDate = prevMsg ? new Date(prevMsg.timestamp).toDateString() : '';
+          const currDate = new Date(msg.timestamp).toDateString();
+          const showTimeDivider =
+            !prevMsg ||
+            currDate !== prevDate ||
+            msg.timestamp - prevMsg.timestamp > 5 * 60 * 1000;
+
+          const timeDividerNode = showTimeDivider ? (
+            <div className="flex justify-center pt-1 pb-0.5">
+              <span
+                className="text-[11px] font-medium tracking-wide opacity-75 px-2.5 py-0.5 rounded-full"
+                style={{ color: theme.subtitleColor }}
+              >
+                {formatChatDividerTime(msg.timestamp)}
+              </span>
+            </div>
+          ) : null;
+
+          if (isSystem) {
+            return (
+              <React.Fragment key={msg.id}>
+                {timeDividerNode}
+                <div className="flex justify-center my-1.5">
+                  <span
+                    className="text-[11px] px-3 py-1 rounded-full border text-center max-w-[90%]"
+                    style={{
+                      color: theme.subtitleColor,
+                      backgroundColor: hexToRgba(charBubbleHex, glassOpacity),
+                      borderColor: theme.bubbleBorderColor,
+                      ...(glassBlur > 0 ? { backdropFilter: `blur(${glassBlur}px)`, WebkitBackdropFilter: `blur(${glassBlur}px)` } : {}),
+                    }}
+                  >
+                    {msg.content}
+                  </span>
+                </div>
+              </React.Fragment>
+            );
+          }
+
+          if (msg.type === 'poke') {
+            return (
+              <React.Fragment key={msg.id}>
+                {timeDividerNode}
+                <div className="flex justify-center my-1">
+                  <span
+                    className="text-[11px] px-2.5 py-0.5 rounded-full opacity-80"
+                    style={{ color: theme.subtitleColor }}
+                  >
+                    {msg.content}
+                  </span>
+                </div>
+              </React.Fragment>
+            );
+          }
+
+          const senderChar = !isUser
+            ? characters.find(c => c.id === (msg.senderCharacterId || msg.characterId))
+            : undefined;
+          const displayName = isUser ? userName : senderChar?.name || msg.senderName || '群友';
+          const avatarBg = isUser ? userAvatarColor : senderChar?.avatarColor || msg.senderAvatarColor || '#5B8DEF';
+          const avatarImg = isUser ? userAvatarUrl : senderChar?.avatarUrl || msg.senderAvatarUrl;
+          const avatarCharText = isUser
+            ? userAvatarText
+            : senderChar?.avatarText || msg.senderAvatarText || displayName[0] || 'TA';
+
+          const showMenu = activeMenuMsgId === msg.id;
+          const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((msg.content || '').length / 4)));
+
+          return (
+            <React.Fragment key={msg.id}>
+              {timeDividerNode}
+              <div
+                className={`flex items-start gap-2 relative group ${
+                  isUser ? 'flex-row-reverse' : 'flex-row'
+                }`}
+              >
+                {/* 头像 */}
+                <div
+                  onClick={e => e.stopPropagation()}
+                  onPointerUp={e => handleAvatarPointerUp(e, isUser, senderChar)}
+                  className={`w-9 h-9 rounded-md flex items-center justify-center font-bold text-xs shrink-0 shadow-xs cursor-pointer transition-transform overflow-hidden text-white border border-white/50 ${
+                    !isUser && senderChar && pattedCharId === senderChar.id
+                      ? 'scale-110 ring-2 ring-pink-300'
+                      : 'hover:scale-105 active:scale-95'
+                  }`}
+                  style={{ backgroundColor: avatarBg }}
+                  title={!isUser && senderChar ? `点两下头像拍一拍 ${displayName}` : userName}
+                >
+                  {avatarImg ? (
+                    <img src={avatarImg} alt={displayName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                  ) : (
+                    avatarCharText
+                  )}
+                </div>
+
+                {/* 昵称 + 气泡 */}
+                <div
+                  className={`max-w-[82%] flex flex-col ${isUser ? 'items-end' : 'items-start'} relative`}
+                onClick={e => {
+                  e.stopPropagation();
+                  if (activeMenuMsgId && activeMenuMsgId !== msg.id) {
+                    setActiveMenuMsgId(null);
+                  }
+                }}
+                onPointerDown={e => handleBubblePointerDown(msg.id, e)}
+                onPointerMove={handleBubblePointerMove}
+                onPointerUp={handleBubblePointerUp}
+                onPointerCancel={handleBubblePointerUp}
+                onContextMenu={e => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setActiveMenuPlacement(computeMenuPlacement(e.currentTarget as HTMLElement));
+                  setActiveMenuMsgId(msg.id);
+                }}
+              >
+                {/* 群成员昵称 */}
+                {!isUser && (
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-[11px] font-medium px-0.5" style={{ color: theme.subtitleColor }}>
+                      {displayName}
+                    </span>
+                  </div>
+                )}
+
+                {/* 该成员开启思考链时展示专属思考链 */}
+                {!isUser && senderChar?.showThoughtChain && msg.thoughtContent && (
+                  <div
+                    onPointerDown={e => e.stopPropagation()}
+                    onClick={e => {
+                      e.stopPropagation();
+                      setCollapsedThoughts(prev => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                    }}
+                    className="mb-1.5 px-3 py-2 rounded-2xl border text-[11px] leading-relaxed cursor-pointer transition-all max-w-full"
+                    style={{
+                      backgroundColor: hexToRgba(charBubbleHex, Math.min(0.45, Math.max(0.06, bubbleOpacity * 0.45))),
+                      borderColor: theme.bubbleBorderColor,
+                      color: theme.subtitleColor,
+                      ...bubbleFilterStyle,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-[10px]">
+                      <span className="flex items-center gap-1 opacity-90">
+                        <Brain className="w-3 h-3" />
+                        <span>{displayName} 的思考链</span>
+                      </span>
+                      {!collapsedThoughts[msg.id] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                    </div>
+                    {!collapsedThoughts[msg.id] && (
+                      <div className="mt-1.5 whitespace-pre-wrap select-text opacity-85 text-[11px] leading-relaxed">
+                        {msg.thoughtContent}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 引用 */}
+                {msg.quote && (
+                  <div
+                    className="mb-1 px-2.5 py-1.5 text-xs flex items-start gap-1.5 border"
+                    style={{
+                      borderTopLeftRadius: `${Math.max(8, pillRadius - 4)}px`,
+                      borderTopRightRadius: `${Math.max(8, pillRadius - 4)}px`,
+                      borderBottomRightRadius: `${Math.max(8, pillRadius - 4)}px`,
+                      borderBottomLeftRadius: `${Math.max(8, pillRadius - 4)}px`,
+                      backgroundColor: hexToRgba(charBubbleHex, glassOpacity),
+                      borderColor: theme.quoteLineColor,
+                      ...bubbleFilterStyle,
+                    }}
+                  >
+                    <div className="w-1 self-stretch rounded-full" style={{ backgroundColor: theme.quoteLineColor }} />
+                    <div>
+                      <div className="font-semibold text-[10px]" style={{ color: theme.quoteSenderColor }}>
+                        {msg.quote.senderName}
+                      </div>
+                      <div className="text-[11px] line-clamp-2" style={{ color: theme.quoteTextColor }}>
+                        {msg.quote.content}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 细长纯透明玻璃胶囊气泡 */}
+                {msg.type === 'text' && (
+                  <>
+                    <div
+                      className={`min-h-[30px] relative flex items-center ${isUser ? 'wechat-msg-user' : 'wechat-msg-char'}`}
+                      style={isUser ? userBubbleStyle : charBubbleStyle}
+                    >
+                      <span className="whitespace-pre-wrap select-text">
+                        {applySillyTavernMacros(msg.content, displayName, userName)
+                          .split(/(（[^）]+）|\([^\)]+\)|\*[^*]+\*)/g)
+                          .map((part, pIdx) => {
+                            if (/^(（|\(|\*)/.test(part)) {
+                              return (
+                                <span key={pIdx} className="opacity-80 italic tracking-wide" style={{ fontSize: `${Math.max(11, bubbleFontSize - 1)}px` }}>
+                                  {part}
+                                </span>
+                              );
+                            }
+                            return part;
+                          })}
+                      </span>
+                    </div>
+
+                    {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                      <div
+                        className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
+                        style={{
+                          borderColor: theme.bubbleBorderColor || 'rgba(255,255,255,0.45)',
+                          backgroundColor: hexToRgba(charBubbleHex, Math.max(0.22, bubbleOpacity * 0.85)),
+                          color: charTextColor,
+                          ...bubbleFilterStyle,
+                        }}
+                      >
+                        <div className="flex items-center gap-1 text-[9.5px] font-semibold opacity-70 mb-0.5">
+                          <Languages className="w-2.5 h-2.5" />
+                          <span>中文翻译</span>
+                        </div>
+                        <div>
+                          {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* 若文字附带微信表情包 */}
+                {msg.type === 'text' && msg.memeTag && (
+                  <div className="mt-1.5">
+                    <MemeStickerCard
+                      tag={msg.memeTag}
+                      imageUrl={msg.memeImageUrl}
+                      customMemes={state.customMemes}
+                      compact
+                    />
+                  </div>
+                )}
+
+                {/* 独立微信表情包消息 */}
+                {msg.type === 'meme' && (
+                  <MemeStickerCard
+                    tag={msg.memeTag || msg.content.replace(/^\[表情包:\s*|\]$/g, '')}
+                    imageUrl={msg.memeImageUrl}
+                    customMemes={state.customMemes}
+                  />
+                )}
+
+                {/* MiniMax 唱歌卡片 */}
+                {msg.type === 'sing' && (
+                  <div
+                    onPointerDown={e => e.stopPropagation()}
+                    className="min-w-[205px] max-w-[260px] px-3 py-2.5 rounded-2xl border shadow-sm space-y-2"
+                    style={charBubbleStyle}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <div className="w-7 h-7 rounded-xl bg-rose-500/85 text-white flex items-center justify-center shrink-0">
+                          <Music className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">
+                            《{msg.singTitle || '专属小曲'}》
+                          </div>
+                          <div className="text-[10px] opacity-75 truncate">
+                            {msg.singStyle || 'MiniMax 歌声清唱'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          handlePlaySing(msg, senderChar);
+                        }}
+                        className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold flex items-center gap-1 shrink-0 cursor-pointer ${
+                          playingSingId === msg.id
+                            ? 'bg-rose-500 text-white'
+                            : 'bg-sky-600 text-white hover:bg-sky-700'
+                        }`}
+                      >
+                        {playingSingId === msg.id ? <Square className="w-2.5 h-2.5 fill-current" /> : <Play className="w-2.5 h-2.5 fill-current" />}
+                        <span>{playingSingId === msg.id ? '停止' : '听她/他唱'}</span>
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setExpandedSingLyrics(prev => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                      }}
+                      className="text-[10px] opacity-75 hover:opacity-100 underline cursor-pointer"
+                    >
+                      {expandedSingLyrics[msg.id] ? '收起歌词' : '查看歌词正文'}
+                    </button>
+                    {expandedSingLyrics[msg.id] && (
+                      <div className="text-[11px] leading-relaxed whitespace-pre-wrap pt-1 border-t border-current/15 select-text">
+                        {msg.content}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 角色文字下方的极简小巧语音条（不抢视觉重心） */}
+                {!isUser && msg.type === 'text' && (
+                  <button
+                    type="button"
+                    onPointerDown={e => e.stopPropagation()}
+                    onClick={e => {
+                      e.stopPropagation();
+                      handlePlayVoice(msg, senderChar);
+                    }}
+                    className={`mt-1 px-1.5 py-0.5 rounded-lg text-[9.5px] flex items-center gap-1 transition-all cursor-pointer ${
+                      playingVoiceId === msg.id
+                        ? 'bg-white/35 text-slate-900 font-semibold opacity-100 border border-white/60'
+                        : 'opacity-55 hover:opacity-100'
+                    }`}
+                    style={{
+                      color: playingVoiceId === msg.id ? undefined : theme.subtitleColor,
+                    }}
+                    title={`用 ${displayName} 的音色朗读`}
+                  >
+                    <Volume2 className={`w-2.5 h-2.5 ${playingVoiceId === msg.id ? 'animate-pulse text-sky-600' : ''}`} />
+                    <span className="font-mono">{estimatedTextSec}"</span>
+                    <span>{playingVoiceId === msg.id ? '播放中' : '语音'}</span>
+                  </button>
+                )}
+
+                {/* 工作台快捷卡片 */}
+                {!isUser && msg.type === 'text' && ((msg.attachedWorkbenchIds && msg.attachedWorkbenchIds.length > 0) || /```[\s\S]*?```/.test(msg.content)) && onOpenWorkbench && (
+                  <button
+                    type="button"
+                    onPointerDown={e => e.stopPropagation()}
+                    onClick={e => {
+                      e.stopPropagation();
+                      onOpenWorkbench();
+                    }}
+                    className="mt-1.5 px-3 py-2 rounded-2xl bg-white/80 hover:bg-white border border-indigo-200/80 shadow-xs flex items-center gap-2 text-left transition-all cursor-pointer max-w-full"
+                  >
+                    <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-indigo-500 to-pink-500 text-white flex items-center justify-center shrink-0">
+                      <Wrench className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-[11px] font-bold text-slate-800 truncate">
+                        已自动收入工作台
+                      </div>
+                      <div className="text-[10px] text-indigo-600 font-medium truncate">
+                        查看或应用
+                      </div>
+                    </div>
+                  </button>
+                )}
+
+                {/* 图片 */}
+                {msg.type === 'image' && msg.imageUrl && (
+                  <div
+                    onClick={e => {
+                      e.stopPropagation();
+                      if (longPressedMsgIdRef.current === msg.id) {
+                        longPressedMsgIdRef.current = null;
+                        return;
+                      }
+                      setPreviewImage(msg.imageUrl || null);
+                    }}
+                    className="overflow-hidden border border-white/60 shadow-md cursor-pointer hover:opacity-95 transition-opacity max-w-[220px]"
+                    style={{
+                      borderTopLeftRadius: `${bubbleRadius}px`,
+                      borderTopRightRadius: `${bubbleRadius}px`,
+                      borderBottomRightRadius: `${bubbleRadius}px`,
+                      borderBottomLeftRadius: `${bubbleRadius}px`,
+                    }}
+                  >
+                    <img src={msg.imageUrl} alt="Group photo" className="w-full h-auto object-cover max-h-60" />
+                  </div>
+                )}
+
+                {/* 语音气泡 */}
+                {msg.type === 'voice' && (
+                  <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (longPressedMsgIdRef.current === msg.id) {
+                          longPressedMsgIdRef.current = null;
+                          return;
+                        }
+                        handlePlayVoice(msg, senderChar);
+                      }}
+                      className={`min-h-[30px] flex items-center gap-2.5 cursor-pointer select-none min-w-[128px] ${
+                        isUser ? 'flex-row-reverse wechat-msg-user' : 'wechat-msg-char'
+                      }`}
+                      style={isUser ? userBubbleStyle : charBubbleStyle}
+                    >
+                      <Volume2 className={`w-3.5 h-3.5 shrink-0 ${playingVoiceId === msg.id ? 'animate-bounce text-amber-300' : ''}`} />
+                      <div className="flex items-center gap-1.5 font-mono">
+                        <span>{msg.voiceSeconds || 3}"</span>
+                        {playingVoiceId === msg.id && <span className="text-[10px] opacity-80">播放中</span>}
+                      </div>
+                    </div>
+
+                    {msg.transcriptVisible && (
+                      <div
+                        className="mt-1.5 px-3 py-2 text-xs leading-relaxed border max-w-full select-text"
+                        style={{
+                          borderTopLeftRadius: '12px',
+                          borderTopRightRadius: '12px',
+                          borderBottomRightRadius: '12px',
+                          borderBottomLeftRadius: '12px',
+                          color: charTextColor,
+                          borderColor: theme.bubbleBorderColor,
+                          backgroundColor: hexToRgba(charBubbleHex, Math.max(0.25, bubbleOpacity)),
+                          ...bubbleFilterStyle,
+                        }}
+                      >
+                        <div className="text-[10px] opacity-75 font-semibold mb-0.5 flex items-center gap-1">
+                          <FileText className="w-3 h-3" />
+                          <span>语音转文字</span>
+                        </div>
+                        <div>{applySillyTavernMacros(msg.content, displayName, userName)}</div>
+                      </div>
+                    )}
+
+                    {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                      <div
+                        className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
+                        style={{
+                          borderColor: theme.bubbleBorderColor || 'rgba(255,255,255,0.45)',
+                          backgroundColor: hexToRgba(charBubbleHex, Math.max(0.22, bubbleOpacity * 0.85)),
+                          color: charTextColor,
+                          ...bubbleFilterStyle,
+                        }}
+                      >
+                        <div className="flex items-center gap-1 text-[9.5px] font-semibold opacity-70 mb-0.5">
+                          <Languages className="w-2.5 h-2.5" />
+                          <span>中文翻译</span>
+                        </div>
+                        <div>
+                          {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* 群红包卡片 */}
+                {msg.type === 'red_packet' && (() => {
+                  const rpMode = theme.redPacketMode || 'classic';
+                  const isMuted = msg.redPacketStatus === 'opened' || msg.redPacketStatus === 'rejected';
+                  const rpBg =
+                    rpMode === 'classic'
+                      ? msg.redPacketStatus === 'rejected'
+                        ? '#d89894'
+                        : msg.redPacketStatus === 'opened'
+                        ? '#f6bf80'
+                        : '#fa9d3b'
+                      : theme.redPacketBgColor || '#fa9d3b';
+                  const rpAccent =
+                    rpMode === 'classic'
+                      ? msg.redPacketStatus === 'rejected'
+                        ? '#991b1b'
+                        : msg.redPacketStatus === 'opened'
+                        ? '#eb6e67'
+                        : '#f44b42'
+                      : theme.redPacketAccentColor || '#f44b42';
+                  const rpBaseOpacity = theme.redPacketGlassOpacity ?? (rpMode === 'transparent' ? 0 : rpMode === 'custom' ? 0.92 : 1);
+                  const rpOpacity =
+                    rpMode === 'transparent'
+                      ? isMuted
+                        ? rpBaseOpacity * 0.65
+                        : rpBaseOpacity
+                      : isMuted
+                      ? Math.max(0.22, rpBaseOpacity * 0.82)
+                      : rpBaseOpacity;
+                  const rpBlur = theme.redPacketBlurPx ?? 0;
+                  const rpText =
+                    rpMode === 'classic'
+                      ? '#ffffff'
+                      : theme.redPacketTextColor || (rpMode === 'transparent' ? theme.titleColor || '#1e293b' : '#ffffff');
+
+                  return (
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (longPressedMsgIdRef.current === msg.id) {
+                          longPressedMsgIdRef.current = null;
+                          return;
+                        }
+                        onOpenRedPacket(msg);
+                      }}
+                      className="w-[56%] min-w-[172px] max-w-[206px] px-3 py-2 shadow-md cursor-pointer transition-all border"
+                      style={{
+                        borderTopLeftRadius: `${bubbleRadius}px`,
+                        borderTopRightRadius: `${bubbleRadius}px`,
+                        borderBottomRightRadius: `${bubbleRadius}px`,
+                        borderBottomLeftRadius: `${bubbleRadius}px`,
+                        backgroundColor: hexToRgba(rpBg, rpOpacity),
+                        color: rpText,
+                        borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.35)',
+                        ...(rpBlur > 0 ? { backdropFilter: `blur(${rpBlur}px)`, WebkitBackdropFilter: `blur(${rpBlur}px)` } : {}),
+                      }}
+                    >
+                      <div className="flex items-center gap-2">
+                        <div
+                          className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shadow-sm shrink-0 ${
+                            rpMode === 'transparent' ? 'border border-white/30' : ''
+                          }`}
+                          style={{
+                            backgroundColor:
+                              rpMode === 'transparent'
+                                ? hexToRgba(rpAccent, rpOpacity > 0 ? Math.min(0.42, rpOpacity + 0.1) : 0.12)
+                                : hexToRgba(rpAccent, isMuted ? 0.65 : 1),
+                          }}
+                        >
+                          {msg.redPacketStatus === 'rejected' ? <RotateCcw className="w-4 h-4 text-white" /> : '🧧'}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-xs truncate">
+                            {msg.redPacketWish || '恭喜发财，大吉大利'}
+                          </div>
+                          <div className="text-[10px] opacity-85 mt-0.5 truncate">
+                            {msg.redPacketStatus === 'opened'
+                              ? isUser
+                                ? `已被群友抢完 · ¥${(msg.redPacketAmount || 0).toFixed(2)}`
+                                : `已存入零钱 · ¥${(msg.redPacketAmount || 0).toFixed(2)}`
+                              : msg.redPacketStatus === 'rejected'
+                                ? '已拒收退回'
+                                : isUser
+                                  ? `拼手气群红包 · ¥${(msg.redPacketAmount || 0).toFixed(2)}`
+                                  : '点击拆开或拒收'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-1.5 pt-1 border-t border-current/15 flex items-center justify-between text-[10px] opacity-80">
+                        <span>微信群红包</span>
+                        <span>
+                          {msg.redPacketStatus === 'opened'
+                            ? '已领取'
+                            : msg.redPacketStatus === 'rejected'
+                              ? '已退回'
+                              : '待领取'}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* 个人转账卡片（如有群员在群里单独转账给你） */}
+                {msg.type === 'transfer' && (
+                  <div
+                    onClick={e => {
+                      e.stopPropagation();
+                      if (longPressedMsgIdRef.current === msg.id) {
+                        longPressedMsgIdRef.current = null;
+                        return;
+                      }
+                      setPendingTransferModalMsg(msg);
+                    }}
+                    className={`w-fit min-w-[188px] max-w-[232px] px-3 py-2.5 text-white shadow-md transition-all border border-white/30 cursor-pointer ${
+                      msg.transferStatus === 'rejected'
+                        ? 'bg-[#c99397]/90'
+                        : msg.transferStatus === 'received'
+                          ? 'bg-[#f5bf82]/90'
+                          : 'bg-[#fa9d3b] hover:bg-[#f3932e]'
+                    }`}
+                    style={{
+                      borderTopLeftRadius: `${bubbleRadius}px`,
+                      borderTopRightRadius: `${bubbleRadius}px`,
+                      borderBottomRightRadius: `${bubbleRadius}px`,
+                      borderBottomLeftRadius: `${bubbleRadius}px`,
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-base shrink-0">
+                        {msg.transferStatus === 'rejected' ? (
+                          <RotateCcw className="w-4 h-4" />
+                        ) : msg.transferStatus === 'received' ? (
+                          <CheckCircle2 className="w-4 h-4" />
+                        ) : (
+                          '¥'
+                        )}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="text-sm font-bold font-mono tabular-nums">
+                          ¥ {(msg.transferAmount || 0).toFixed(2)}
+                        </div>
+                        <div className="text-[10px] text-white/90 truncate">
+                          {msg.transferStatus === 'received'
+                            ? '已收款'
+                            : msg.transferStatus === 'rejected'
+                              ? '已退回'
+                              : msg.transferRemark || '微信转账'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* 长按弹出的自适应毛玻璃四宫格悬浮菜单 */}
+                {showMenu && (
+                  <div
+                    onPointerDown={e => e.stopPropagation()}
+                    className={`absolute z-30 ${
+                      activeMenuPlacement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
+                    } min-w-[232px] max-w-[264px] rounded-2xl border border-white/15 bg-slate-900/88 backdrop-blur-2xl shadow-[0_14px_38px_rgba(15,23,42,0.42)] p-1.5 text-white animate-fade-in grid grid-cols-4 gap-0.5 ${
+                      isUser ? 'right-0' : 'left-0'
+                    }`}
+                  >
+                    {msg.type === 'voice' && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          handleToggleTranscript(msg.id);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>{msg.transcriptVisible ? '收起文字' : '转文字'}</span>
+                      </button>
+                    )}
+
+                    {!isSystem &&
+                      (msg.type === 'text' || msg.type === 'voice') &&
+                      isTranslatableForeignText(msg.content, senderChar?.voiceLanguage) && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            void handleToggleTranslateMessage(msg, senderChar?.voiceLanguage);
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-emerald-300 transition-colors cursor-pointer"
+                        >
+                          <Languages className="w-3.5 h-3.5" />
+                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏译文' : '翻译'}</span>
+                        </button>
+                      )}
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setQuoteTarget({
+                          id: msg.id,
+                          senderName: displayName,
+                          content: msg.content,
+                        });
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                    >
+                      <Reply className="w-3.5 h-3.5" />
+                      <span>引用</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        const targetCharId = senderChar?.id || members[0]?.id;
+                        if (targetCharId) {
+                          onAddMemoryForChar(targetCharId, `[群聊·${group.name}] ${msg.content}`, '重要事件');
+                        }
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
+                    >
+                      <Bookmark className="w-3.5 h-3.5" />
+                      <span>存记忆</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        onAddFavorite(msg);
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-pink-300 transition-colors cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5" />
+                      <span>收藏</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        navigator.clipboard?.writeText(msg.content);
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>复制</span>
+                    </button>
+
+                    {!isUser && (msg.type === 'text' || msg.type === 'voice') && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          handleRegenerateMemberMessage(msg);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>重说</span>
+                      </button>
+                    )}
+
+                    {onTruncateAfterMessage && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onTruncateAfterMessage(msg.id);
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-violet-300 transition-colors cursor-pointer"
+                        title="保留至这条消息，删除之后的后续消息"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        <span>回溯</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        onUpdateMessages(prev => prev.filter(m => m.id !== msg.id));
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-rose-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>删除</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+            </React.Fragment>
+          );
+        })}
+
+        {typingMember && (
+          <div className="flex items-start gap-2 animate-fade-in">
+            <div
+              className="w-9 h-9 rounded-md flex items-center justify-center font-bold text-xs text-white shadow-xs shrink-0 overflow-hidden border border-white/50"
+              style={{ backgroundColor: typingMember.avatarColor || '#5B8DEF' }}
+            >
+              {typingMember.avatarUrl ? (
+                <img src={typingMember.avatarUrl} alt={typingMember.name} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+              ) : (
+                typingMember.avatarText || typingMember.name?.[0] || 'TA'
+              )}
+            </div>
+            <div>
+              <div className="text-[11px] font-medium mb-1" style={{ color: theme.subtitleColor }}>
+                {typingMember.name} 正在输入...
+              </div>
+              <div
+                className="flex items-center gap-1.5"
+                style={charBubbleStyle}
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce" style={{ color: charTextColor }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce delay-150" style={{ color: charTextColor }} />
+                <span className="w-1.5 h-1.5 rounded-full bg-current opacity-60 animate-bounce delay-300" style={{ color: charTextColor }} />
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 底部极简无框悬浮输入区（参照参考图细长透明风格） */}
+      <div className="z-20 relative shrink-0 bg-transparent">
+        {/* @群成员快捷提及条 */}
+        {members.length > 0 && !voiceModeOpen && (
+          <div className="px-3 pb-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {members.map(m => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => handleMentionMember(m.name)}
+                className="px-2 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 cursor-pointer transition-opacity hover:opacity-80"
+                style={glassBtnStyle}
+              >
+                @{m.name}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {quotedWorkbenchItem && (
+          <div
+            className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs"
+            style={glassBtnStyle}
+          >
+            <div className="flex items-center gap-1.5 truncate">
+              <Paperclip className="w-3.5 h-3.5 opacity-70 shrink-0" />
+              <span className="font-semibold text-[11px] shrink-0">引用材料:</span>
+              <span className="truncate opacity-80">{quotedWorkbenchItem.title}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onClearQuotedWorkbenchItem?.()}
+              className="opacity-60 hover:opacity-100 cursor-pointer pl-2"
+            >
+              ×
+            </button>
+          </div>
+        )}
+
+        {quoteTarget && (
+          <div
+            className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs"
+            style={glassBtnStyle}
+          >
+            <div className="flex items-center gap-1.5 truncate">
+              <Reply className="w-3.5 h-3.5 opacity-70 shrink-0" />
+              <span className="font-semibold text-[11px]">{quoteTarget.senderName}:</span>
+              <span className="truncate opacity-80">{quoteTarget.content}</span>
+            </div>
+            <button type="button" onClick={() => setQuoteTarget(null)} className="opacity-60 hover:opacity-100 cursor-pointer">
+              ×
+            </button>
+          </div>
+        )}
+
+        {pendingVoiceDraft && (
+          <div className="mx-3 mb-2 p-3 rounded-2xl bg-white/85 backdrop-blur-xl border border-white/80 shadow-md space-y-2">
+            <div className="flex items-start justify-between gap-2 text-[11px] text-amber-800">
+              <span>{pendingVoiceDraft.notice}</span>
+              <button
+                type="button"
+                onClick={() => setPendingVoiceDraft(null)}
+                className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={pendingVoiceDraft.draftText}
+                onChange={e =>
+                  setPendingVoiceDraft(prev => (prev ? { ...prev, draftText: e.target.value } : null))
+                }
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && pendingVoiceDraft.draftText.trim()) {
+                    finalizeAndSendUserVoice(
+                      pendingVoiceDraft.draftText,
+                      pendingVoiceDraft.voiceSeconds,
+                      pendingVoiceDraft.audioUrl
+                    );
+                  }
+                }}
+                placeholder="输入语音文字后发送..."
+                className="flex-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-slate-400"
+                autoFocus
+              />
+              <button
+                type="button"
+                disabled={!pendingVoiceDraft.draftText.trim()}
+                onClick={() =>
+                  finalizeAndSendUserVoice(
+                    pendingVoiceDraft.draftText,
+                    pendingVoiceDraft.voiceSeconds,
+                    pendingVoiceDraft.audioUrl
+                  )
+                }
+                className="px-3 py-1.5 rounded-full bg-white/35 hover:bg-white/60 backdrop-blur-md border border-slate-300/80 text-slate-800 text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+              >
+                发送语音
+              </button>
+            </div>
+          </div>
+        )}
+
+        {voiceModeOpen ? (
+          <div className="px-3 pb-3 pt-1.5 space-y-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isRecording) handleStopRecording(true);
+                  setVoiceModeOpen(false);
+                }}
+                className="h-8 px-3 rounded-full border text-xs font-medium cursor-pointer shrink-0"
+                style={glassBtnStyle}
+              >
+                键盘
+              </button>
+
+              {isTranscribing ? (
+                <div className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2" style={glassBtnStyle}>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>正在识别语音...</span>
+                </div>
+              ) : isRecording ? (
+                <div className="flex-1 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleStopRecording(true)}
+                    className="h-8 px-3 rounded-full border text-xs cursor-pointer shrink-0"
+                    style={glassBtnStyle}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleStopRecording(false)}
+                    className="flex-1 h-8 px-4 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    style={glassBtnStyle}
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    <span>录音中 {recordSeconds}s · 点击发送</span>
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStartRecording}
+                  className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                  style={glassBtnStyle}
+                >
+                  <Mic className="w-3.5 h-3.5 opacity-80" />
+                  <span>点击开始说话</span>
+                </button>
+              )}
+            </div>
+
+            {isRecording && liveTranscript && (
+              <div className="px-3 py-1.5 rounded-2xl bg-white/65 backdrop-blur-md border border-white/70 text-[11px] text-slate-700">
+                {liveTranscript}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="wechat-input-bar px-3 pb-3 pt-1 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setVoiceModeOpen(true);
+                setEmojiDrawerOpen(false);
+                setToolboxOpen(false);
+              }}
+              className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+              style={glassBtnStyle}
+              title="语音输入"
+            >
+              <Mic className="w-4 h-4 stroke-[1.8]" />
+            </button>
+
+            <input
+              ref={inputRef}
+              type="text"
+              value={inputText}
+              onFocus={() => {
+                setToolboxOpen(false);
+                setEmojiDrawerOpen(false);
+              }}
+              onChange={e => {
+                setInputText(e.target.value);
+                if (toolboxOpen) setToolboxOpen(false);
+                if (emojiDrawerOpen) setEmojiDrawerOpen(false);
+              }}
+              onKeyDown={e => {
+                if (e.key === 'Enter') handleSendText();
+              }}
+              placeholder={`在「${group.name}」发消息，可 @成员...`}
+              className="flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all placeholder:opacity-55"
+              style={glassBtnStyle}
+            />
+
+            <button
+              type="button"
+              onClick={() => {
+                setEmojiDrawerOpen(!emojiDrawerOpen);
+                setToolboxOpen(false);
+              }}
+              className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+              style={glassBtnStyle}
+              title="Emoji 与微信表情包"
+            >
+              <Smile className="w-4 h-4 stroke-[1.8]" />
+            </button>
+
+            {inputText.trim() || quotedWorkbenchItem ? (
+              <button
+                type="button"
+                onClick={() => handleSendText()}
+                className="h-8 px-3 rounded-full border font-medium text-xs active:scale-95 transition-all flex items-center gap-1 shrink-0 cursor-pointer"
+                style={{
+                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', Math.max(0.28, bubbleOpacity)),
+                  borderColor: inputBorderColor,
+                  color: userTextColor,
+                }}
+              >
+                <span>发送</span>
+                <Send className="w-3 h-3" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setToolboxOpen(!toolboxOpen);
+                  setEmojiDrawerOpen(false);
+                }}
+                className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+                style={glassBtnStyle}
+                title="更多"
+              >
+                <Plus className="w-4 h-4 stroke-[1.8]" />
+              </button>
+            )}
+          </div>
+        )}
+
+        {emojiDrawerOpen && (
+          <div className="mx-3 mb-2.5 p-3 rounded-2xl border border-white/65 bg-white/85 backdrop-blur-xl shadow-lg space-y-2.5 animate-fade-in">
+            <div className="flex items-center gap-1 border-b border-slate-200/70 pb-1.5 text-[11px] font-medium">
+              {([
+                { id: 'emoji', label: 'Emoji' },
+                { id: 'meme', label: '微信表情包' },
+              ] as const).map(t => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setEmojiTab(t.id)}
+                  className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
+                    emojiTab === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            {emojiTab === 'emoji' && (
+              <div className="grid grid-cols-5 gap-2 max-h-40 overflow-y-auto">
+                {quickEmojis.map(emo => (
+                  <button
+                    key={emo}
+                    type="button"
+                    onClick={() => setInputText(prev => prev + emo)}
+                    className="p-2 rounded-xl text-lg hover:bg-white active:scale-95 transition-transform cursor-pointer"
+                  >
+                    {emo}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {emojiTab === 'meme' && (
+              <div className="space-y-2.5">
+                {onAddCustomMeme && (
+                  <div className="flex items-center gap-1.5 bg-slate-50/90 p-1.5 rounded-xl border border-slate-200/70">
+                    <input
+                      type="text"
+                      value={newMemeKeyword}
+                      onChange={e => setNewMemeKeyword(e.target.value)}
+                      placeholder="输入表情包关键词（如：摸鱼/贴贴）"
+                      className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                    />
+                    <input
+                      ref={memeFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={async e => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        if (!file) return;
+                        try {
+                          const base64 = await compressImageFile(file, 360, 0.85);
+                          const kw = newMemeKeyword.trim() || file.name.replace(/\.[^.]+$/, '').slice(0, 12) || '自定义表情包';
+                          onAddCustomMeme(kw, base64);
+                          setNewMemeKeyword('');
+                          setMemeUploadTip(`已添加表情包「${kw}」`);
+                          setTimeout(() => setMemeUploadTip(null), 2000);
+                        } catch {
+                          setMemeUploadTip('表情包图片读取失败');
+                        }
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => memeFileInputRef.current?.click()}
+                      className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-medium shrink-0 cursor-pointer"
+                    >
+                      + 上传表情
+                    </button>
+                  </div>
+                )}
+                {memeUploadTip && <div className="text-[10px] text-sky-700 px-1">{memeUploadTip}</div>}
+
+                <div className="grid grid-cols-3 gap-2 max-h-48 overflow-y-auto pr-1">
+                  {(state.customMemes || []).map(cm => (
+                    <div key={cm.id} className="relative flex flex-col items-center group">
+                      <MemeStickerCard
+                        tag={cm.keyword}
+                        imageUrl={cm.imageUrl}
+                        compact
+                        onClick={() => handleSendMeme(cm.keyword, cm.imageUrl)}
+                      />
+                      <span className="text-[9.5px] text-slate-600 truncate max-w-[82px] mt-0.5">{cm.keyword}</span>
+                      {onDeleteCustomMeme && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            onDeleteCustomMeme(cm.id);
+                          }}
+                          className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+                          title="删除该表情包"
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                  {MEME_STICKERS.map(st => (
+                    <div key={st.id} className="flex justify-center">
+                      <MemeStickerCard
+                        tag={st.tag}
+                        compact
+                        onClick={() => handleSendMeme(st.tag)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {toolboxOpen && (
+          <div className="mx-3 mb-2.5 p-4 rounded-2xl border border-white/65 bg-white/65 backdrop-blur-xl shadow-lg grid grid-cols-4 gap-4 select-none">
+            <label className="flex flex-col items-center gap-1.5 cursor-pointer group">
+              <input
+                type="file"
+                ref={imageInputRef}
+                accept="image/*"
+                onChange={handleImageUpload}
+                className="hidden"
+              />
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <ImageIcon className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">照片</span>
+            </label>
+
+            <button
+              type="button"
+              onClick={() => handlePromptGroupChatter(true)}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <Volume2 className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">群友发语音</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                onSendGroupRedPacketDialog();
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-amber-50 text-slate-700 group-hover:text-amber-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <span className="text-xl">🧧</span>
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">群红包</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                onOpenMusic?.();
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-rose-50 text-slate-700 group-hover:text-rose-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <Music className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">一起听音乐</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                onOpenWorkbench?.();
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-violet-50 text-slate-700 group-hover:text-violet-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <Wrench className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">工作台</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                onEditGroup(group);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-sky-50 text-slate-700 group-hover:text-sky-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+                <Users className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] text-slate-600 font-medium">群成员管理</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 群内转账回执弹窗 */}
+      {pendingTransferModalMsg && (() => {
+        const liveMsg = messages.find(m => m.id === pendingTransferModalMsg.id) || pendingTransferModalMsg;
+        const senderChar = characters.find(
+          c => c.id === (liveMsg.senderCharacterId || liveMsg.characterId)
+        );
+        const senderLabel = senderChar?.name || liveMsg.senderName || 'TA';
+        const isIncoming = liveMsg.sender !== 'user';
+        const isReceived = liveMsg.transferStatus === 'received';
+        const isRejected = liveMsg.transferStatus === 'rejected';
+        const isPending = !isReceived && !isRejected;
+
+        return (
+          <div
+            onClick={() => setPendingTransferModalMsg(null)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-fit min-w-[232px] max-w-[280px] bg-white/95 backdrop-blur-xl rounded-3xl p-5 shadow-2xl border border-white text-center space-y-3.5 relative"
+            >
+              <button
+                type="button"
+                onClick={() => setPendingTransferModalMsg(null)}
+                className="absolute top-3 right-3 w-8 h-8 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div
+                className={`w-11 h-11 rounded-2xl text-white font-bold text-lg flex items-center justify-center mx-auto shadow-md ${
+                  isReceived ? 'bg-sky-500/80 backdrop-blur-md' : isRejected ? 'bg-rose-400' : 'bg-amber-500'
+                }`}
+              >
+                {isReceived ? <CheckCircle2 className="w-6 h-6" /> : isRejected ? <RotateCcw className="w-5 h-5" /> : '¥'}
+              </div>
+              <div>
+                <div className="text-xs text-slate-500">
+                  {isReceived
+                    ? '已确认收款'
+                    : isRejected
+                      ? '已退回转账'
+                      : `${senderLabel} 发来转账`}
+                </div>
+                <div className="text-2xl font-bold font-mono text-slate-900 mt-1">
+                  ¥{(liveMsg.transferAmount || 0).toFixed(2)}
+                </div>
+                {liveMsg.transferRemark && (
+                  <div className="text-xs text-slate-500 mt-1 px-2">{liveMsg.transferRemark}</div>
+                )}
+              </div>
+
+              {isIncoming && isPending ? (
+                <div className="space-y-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleConfirmReceiveTransfer(liveMsg, senderChar)}
+                    className="w-full py-2.5 px-6 rounded-2xl bg-white/40 hover:bg-white/65 backdrop-blur-md border border-slate-300/80 text-slate-800 text-sm font-semibold cursor-pointer shadow-xs"
+                  >
+                    确认收款
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleRejectReceiveTransfer(liveMsg, senderChar)}
+                    className="w-full py-2.5 px-6 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium cursor-pointer"
+                  >
+                    退回转账
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPendingTransferModalMsg(null)}
+                  className="w-full py-2.5 px-6 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer shadow-sm"
+                >
+                  关闭
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 大图预览 */}
+      {previewImage && (
+        <div
+          onClick={() => setPreviewImage(null)}
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
+        >
+          <img src={previewImage} alt="Large preview" className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl" />
+        </div>
+      )}
+    </div>
+  );
+};

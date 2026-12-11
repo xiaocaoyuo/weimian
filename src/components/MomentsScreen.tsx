@@ -1,0 +1,700 @@
+import React from 'react';
+import { AppState, MomentPost, MomentComment } from '../types';
+import { Heart, MessageSquare, Camera, Feather, X, Plus, Trash2, Loader2 } from 'lucide-react';
+import { sounds } from '../utils/audio';
+import { generateMomentReaction, generateMutualMomentInteractions } from '../utils/ai';
+import { compressImageFile, TEST_ASSISTANT_ID } from '../utils/storage';
+
+interface Props {
+  state: AppState;
+  onUpdateMoments: (updater: MomentPost[] | ((prev: MomentPost[]) => MomentPost[])) => void;
+  onCharacterPostMoment: () => Promise<{ errorMessage?: string } | void> | void;
+  onUpdateMomentsCover: (imageUrl: string) => void;
+}
+
+export const MomentsScreen: React.FC<Props> = ({
+  state,
+  onUpdateMoments,
+  onCharacterPostMoment,
+  onUpdateMomentsCover,
+}) => {
+  const visibleChars = React.useMemo(
+    () =>
+      state.apiConfig.enableTestAssistant
+        ? state.characters || []
+        : (state.characters || []).filter(c => c.id !== TEST_ASSISTANT_ID),
+    [state.characters, state.apiConfig.enableTestAssistant]
+  );
+
+  const character =
+    visibleChars.find(c => c.id === state.activeCharacterId) ||
+    visibleChars[0] || {
+      id: '',
+      name: 'TA',
+      avatarText: 'TA',
+      avatarUrl: '',
+      avatarColor: '#5B8DEF',
+      userNickname: '我',
+      personality: '',
+      catchphrase: '',
+      taboos: '',
+      greeting: '',
+      additionalNotes: '',
+      statusText: '在线',
+      roleplayStyle: 'action_brackets' as const,
+    };
+
+  const userProfile = state.userProfile;
+  const userDisplayName = userProfile?.name || '我';
+  const { theme } = state;
+  const moments = React.useMemo(
+    () =>
+      state.apiConfig.enableTestAssistant
+        ? state.moments
+        : state.moments.filter(m => m.characterId !== TEST_ASSISTANT_ID),
+    [state.moments, state.apiConfig.enableTestAssistant]
+  );
+  const momentsRef = React.useRef(moments);
+  momentsRef.current = moments;
+  const glassOpacity = theme.glassOpacity ?? 0;
+  const glassBlur = theme.glassBlurPx ?? 0;
+
+  const [activeMenuPostId, setActiveMenuPostId] = React.useState<string | null>(null);
+  const [commentingPostId, setCommentingPostId] = React.useState<string | null>(null);
+  const [commentText, setCommentText] = React.useState('');
+  const [createModalOpen, setCreateModalOpen] = React.useState(false);
+  const [myPostText, setMyPostText] = React.useState('');
+  const [myPostImage, setMyPostImage] = React.useState('');
+  const [isGeneratingPost, setIsGeneratingPost] = React.useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [confirmClearAll, setConfirmClearAll] = React.useState(false);
+  const [postNotice, setPostNotice] = React.useState<string | null>(null);
+
+  const handleToggleLike = (post: MomentPost) => {
+    sounds.playSend();
+    onUpdateMoments(prev =>
+      prev.map(m => {
+        if (m.id !== post.id) return m;
+        const hasLiked = m.likes.includes(userDisplayName);
+        const updatedLikes = hasLiked
+          ? m.likes.filter(u => u !== userDisplayName)
+          : [...m.likes, userDisplayName];
+        return { ...m, likes: updatedLikes };
+      })
+    );
+    setActiveMenuPostId(null);
+  };
+
+  const handleDeletePost = (postId: string) => {
+    sounds.playSend();
+    onUpdateMoments(prev => prev.filter(m => m.id !== postId));
+    setConfirmDeleteId(null);
+    setActiveMenuPostId(null);
+  };
+
+  const handleCharacterPostClick = async () => {
+    if (isGeneratingPost) return;
+    if (visibleChars.length === 0) {
+      setPostNotice('暂无角色，请先创建角色卡');
+      return;
+    }
+    setIsGeneratingPost(true);
+    setPostNotice(null);
+    try {
+      const res = await onCharacterPostMoment();
+      if (res && res.errorMessage) {
+        setPostNotice(`已切换本地动态：${res.errorMessage}`);
+      }
+    } finally {
+      setIsGeneratingPost(false);
+    }
+  };
+
+  const handleClearAllMoments = () => {
+    sounds.playSend();
+    onUpdateMoments([]);
+    setConfirmClearAll(false);
+    setConfirmDeleteId(null);
+    setActiveMenuPostId(null);
+  };
+
+  const handleSendComment = async (postId: string) => {
+    const trimmed = commentText.trim();
+    if (!trimmed) return;
+    sounds.playSend();
+
+    const targetPost = moments.find(m => m.id === postId);
+    const targetChar = targetPost?.characterId
+      ? state.characters.find(c => c.id === targetPost.characterId) || character
+      : character;
+
+    const newComment: MomentComment = {
+      id: 'c_' + Date.now(),
+      author: userDisplayName,
+      content: trimmed,
+      timestamp: Date.now(),
+      isCharacter: false,
+    };
+
+    onUpdateMoments(prev =>
+      prev.map(m => (m.id === postId ? { ...m, comments: [...m.comments, newComment] } : m))
+    );
+    setCommentText('');
+    setCommentingPostId(null);
+    setActiveMenuPostId(null);
+
+    try {
+      const reaction = await generateMomentReaction(
+        state,
+        targetPost?.content || '',
+        'user_comment',
+        trimmed,
+        targetChar
+      );
+
+      setTimeout(async () => {
+        const charComment: MomentComment = {
+          id: 'c_r_' + Date.now(),
+          author: targetChar.name || 'TA',
+          content: reaction.text,
+          timestamp: Date.now(),
+          isCharacter: true,
+        };
+        sounds.playReceive();
+        onUpdateMoments(prev =>
+          prev.map(m => (m.id === postId ? { ...m, comments: [...m.comments, charComment] } : m))
+        );
+
+        if (targetPost) {
+          const snapshotPost: MomentPost = {
+            ...targetPost,
+            comments: [...targetPost.comments, newComment, charComment],
+          };
+          try {
+            const mutual = await generateMutualMomentInteractions(state, snapshotPost, momentsRef.current);
+            if (mutual.likedByNames.length > 0 || mutual.newComments.length > 0) {
+              sounds.playReceive();
+              onUpdateMoments(prev =>
+                prev.map(m => {
+                  if (m.id !== postId) return m;
+                  const mergedLikes = Array.from(new Set([...m.likes, ...mutual.likedByNames]));
+                  return { ...m, likes: mergedLikes, comments: [...m.comments, ...mutual.newComments] };
+                })
+              );
+            }
+          } catch {
+            // ignore mutual interaction error
+          }
+        }
+      }, state.apiConfig.mode === 'api' ? 300 : 1200);
+    } catch {
+      // ignore reaction error
+    }
+  };
+
+  const handleCreatePost = async () => {
+    if (!myPostText.trim() && !myPostImage) return;
+    sounds.playSend();
+    const contentText = myPostText.trim();
+    const newPost: MomentPost = {
+      id: 'post_' + Date.now(),
+      author: 'user',
+      authorName: userDisplayName,
+      authorAvatarText: userProfile?.avatarText || userDisplayName[0] || '我',
+      authorAvatarUrl: userProfile?.avatarUrl,
+      content: contentText,
+      images: myPostImage ? [myPostImage] : undefined,
+      timestamp: Date.now(),
+      likes: [],
+      comments: [],
+    };
+    onUpdateMoments(prev => [newPost, ...prev]);
+    setMyPostText('');
+    setMyPostImage('');
+    setCreateModalOpen(false);
+
+    try {
+      const reaction = await generateMomentReaction(state, contentText, 'user_post', undefined, character);
+      const charLikeName = character.name || 'TA';
+      const firstComment: MomentComment = {
+        id: 'c_auto_' + Date.now(),
+        author: charLikeName,
+        content: reaction.text,
+        timestamp: Date.now(),
+        isCharacter: true,
+      };
+      setTimeout(async () => {
+        sounds.playReceive();
+        onUpdateMoments(prev =>
+          prev.map(p => {
+            if (p.id === newPost.id) {
+              return {
+                ...p,
+                likes: p.likes.includes(charLikeName) ? p.likes : [...p.likes, charLikeName],
+                comments: [...p.comments, firstComment],
+              };
+            }
+            return p;
+          })
+        );
+
+        try {
+          const snapshotPost: MomentPost = {
+            ...newPost,
+            likes: [charLikeName],
+            comments: [firstComment],
+          };
+          const mutual = await generateMutualMomentInteractions(state, snapshotPost, [snapshotPost, ...momentsRef.current]);
+          if (mutual.likedByNames.length > 0 || mutual.newComments.length > 0) {
+            sounds.playReceive();
+            onUpdateMoments(prev =>
+              prev.map(p => {
+                if (p.id !== newPost.id) return p;
+                const mergedLikes = Array.from(new Set([...p.likes, ...mutual.likedByNames]));
+                return { ...p, likes: mergedLikes, comments: [...p.comments, ...mutual.newComments] };
+              })
+            );
+          }
+        } catch {
+          // ignore mutual moment error
+        }
+      }, state.apiConfig.mode === 'api' ? 400 : 1600);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleImageSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const compressed = await compressImageFile(file, 1080, 0.82);
+      setMyPostImage(compressed);
+    } catch {
+      // ignore invalid image
+    }
+  };
+
+  const handleCoverSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const dataUrl = await compressImageFile(file, 1280, 0.82);
+      if (dataUrl) {
+        onUpdateMomentsCover(dataUrl);
+      }
+    } catch {
+      // ignore invalid cover
+    }
+  };
+
+  return (
+    <div className="flex flex-col h-full bg-transparent select-none overflow-hidden">
+      {/* 极简无框顶栏 */}
+      <div className="h-12 px-4 flex items-center justify-between sticky top-0 z-20 shrink-0 bg-transparent">
+        <span className="font-semibold text-[16px]" style={{ color: theme.titleColor }}>
+          朋友圈
+        </span>
+        <div className="flex items-center gap-1.5">
+          {moments.length > 0 && (
+            confirmClearAll ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleClearAllMoments}
+                  className="h-8 px-2.5 rounded-full bg-rose-500 text-white text-[11px] font-medium cursor-pointer"
+                >
+                  确认清空
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(false)}
+                  className="h-8 px-2.5 rounded-full border border-white/55 text-[11px] cursor-pointer"
+                  style={{
+                    color: theme.titleColor,
+                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                  }}
+                >
+                  取消
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearAll(true)}
+                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium text-rose-500 border border-white/55 cursor-pointer transition-colors"
+                style={{
+                  backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                  backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                }}
+                title="一键清空朋友圈"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>清空</span>
+              </button>
+            )
+          )}
+          <button
+            type="button"
+            onClick={handleCharacterPostClick}
+            disabled={isGeneratingPost}
+            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors border border-white/55 cursor-pointer disabled:opacity-60"
+            style={{
+              color: theme.titleColor,
+              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+            }}
+            title="让随机角色发一条动态"
+          >
+            {isGeneratingPost ? (
+              <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
+            ) : (
+              <Feather className="w-3.5 h-3.5 text-sky-600" />
+            )}
+            <span>{isGeneratingPost ? '发布中...' : 'TA发动态'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreateModalOpen(true)}
+            className="w-8 h-8 rounded-full border border-white/55 flex items-center justify-center transition-colors cursor-pointer"
+            style={{
+              color: theme.titleColor,
+              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+            }}
+            title="发动态"
+          >
+            <Camera className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto">
+        {/* 顶部封面 */}
+        <div className="relative h-48 bg-gradient-to-br from-sky-300/45 via-pink-200/45 to-indigo-300/45 backdrop-blur-md overflow-hidden border-b border-white/40 group">
+          {state.momentsCoverImage && (
+            <img
+              src={state.momentsCoverImage}
+              alt="朋友圈封面"
+              className="w-full h-full object-cover"
+            />
+          )}
+
+          {/* 封面渐变遮罩保证名字清晰 */}
+          <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 via-black/10 to-transparent pointer-events-none" />
+
+          {/* 封面上传与恢复按钮 */}
+          <div className="absolute left-3 bottom-3 z-10 flex items-center gap-1.5">
+            <label className="px-2.5 py-1 rounded-xl bg-black/40 hover:bg-black/60 text-white text-[10px] font-medium backdrop-blur-md border border-white/25 flex items-center gap-1 cursor-pointer transition-all">
+              <Camera className="w-3 h-3" />
+              <span>更换封面</span>
+              <input type="file" accept="image/*" onChange={handleCoverSelect} className="hidden" />
+            </label>
+            {state.momentsCoverImage && (
+              <button
+                type="button"
+                onClick={() => onUpdateMomentsCover('')}
+                className="px-2 py-1 rounded-xl bg-white/75 hover:bg-white text-slate-700 text-[10px] font-medium backdrop-blur-md border border-white shadow-2xs cursor-pointer transition-all"
+              >
+                恢复
+              </button>
+            )}
+          </div>
+
+          <div className="absolute right-4 bottom-3 flex items-center gap-3 z-10">
+            <span className="text-white font-bold text-sm drop-shadow">
+              {userDisplayName}
+            </span>
+            <div
+              className="w-16 h-16 rounded-2xl border-2 border-white shadow-lg overflow-hidden flex items-center justify-center font-bold text-white text-xl"
+              style={{ backgroundColor: userProfile?.avatarColor || '#60a5fa' }}
+            >
+              {userProfile?.avatarUrl ? (
+                <img src={userProfile.avatarUrl} alt={userDisplayName} className="w-full h-full object-cover" />
+              ) : (
+                userProfile?.avatarText || userDisplayName[0] || '我'
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 个性签名 */}
+        <div className="px-5 py-2.5 text-right">
+          <p className="text-xs italic opacity-80" style={{ color: theme.subtitleColor }}>
+            {userProfile?.statusText || '所念皆星河，所爱皆是你。'}
+          </p>
+        </div>
+
+        {/* 动态列表 */}
+        <div className="px-3 pb-4 space-y-2.5">
+          {postNotice && (
+            <div className="px-3 py-2 rounded-2xl bg-amber-50/90 border border-amber-200/80 text-[11px] text-amber-800 flex items-center justify-between gap-2">
+              <span className="truncate">{postNotice}</span>
+              <button
+                type="button"
+                onClick={() => setPostNotice(null)}
+                className="text-amber-600 hover:text-amber-900 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+          {moments.length === 0 ? (
+            <div
+              className="text-center py-12 text-xs rounded-3xl border border-dashed"
+              style={{
+                color: theme.subtitleColor,
+                backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                borderColor: theme.bubbleBorderColor,
+              }}
+            >
+              暂无动态
+            </div>
+          ) : (
+            moments.map(post => {
+              const isChar = post.author === 'character';
+              const postChar = isChar
+                ? state.characters?.find(c => c.id === post.characterId || c.name === post.authorName) || character
+                : null;
+              const avatarColor = isChar ? (postChar?.avatarColor || '#5B8DEF') : (userProfile?.avatarColor || '#60a5fa');
+              const avatarUrl = isChar ? postChar?.avatarUrl : userProfile?.avatarUrl;
+              const avatarText = isChar
+                ? (postChar?.avatarText || post.authorAvatarText || post.authorName?.[0] || 'TA')
+                : (userProfile?.avatarText || userDisplayName[0] || '我');
+              const displayName = isChar ? post.authorName : userDisplayName;
+
+              const isMenuOpen = activeMenuPostId === post.id;
+              const hasLiked = post.likes.includes(userDisplayName);
+
+              return (
+                <div
+                  key={post.id}
+                  className="p-4 rounded-3xl border flex items-start gap-3 shadow-xs group"
+                  style={{
+                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                    borderColor: theme.bubbleBorderColor,
+                  }}
+                >
+                  <div
+                    className="w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white text-xs shrink-0 overflow-hidden shadow-sm border border-white/60"
+                    style={{ backgroundColor: avatarColor }}
+                  >
+                    {avatarUrl ? (
+                      <img src={avatarUrl} alt={displayName} className="w-full h-full object-cover" />
+                    ) : (
+                      avatarText
+                    )}
+                  </div>
+
+                  <div className="flex-1 space-y-2 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="font-bold text-xs text-[#4b6089] leading-none truncate">
+                        {displayName}
+                      </div>
+                      {confirmDeleteId === post.id ? (
+                        <div className="flex items-center gap-1 text-[10px]">
+                          <button
+                            onClick={() => handleDeletePost(post.id)}
+                            className="px-2 py-0.5 rounded-full bg-rose-500 text-white font-medium cursor-pointer"
+                          >
+                            确认删除
+                          </button>
+                          <button
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-2 py-0.5 rounded-full bg-white/80 text-slate-600 cursor-pointer"
+                          >
+                            取消
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          onClick={() => setConfirmDeleteId(post.id)}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50/70 transition-colors cursor-pointer"
+                          title="删除此条朋友圈"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-xs text-slate-800 leading-relaxed font-normal whitespace-pre-wrap">
+                      {post.content}
+                    </p>
+
+                    {post.images && post.images.length > 0 && (
+                      <div className={post.images.length === 1 ? 'max-w-[210px] pt-1' : 'grid grid-cols-2 gap-1.5 max-w-[240px] pt-1'}>
+                        {post.images.map((img, i) => (
+                          <img
+                            key={i}
+                            src={img}
+                            alt="Moment"
+                            className={`${post.images!.length === 1 ? 'w-full max-h-56' : 'w-full h-28'} object-cover rounded-xl border border-white/70 shadow-sm`}
+                          />
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between pt-1 relative">
+                      <span className="text-[10px] text-slate-500">
+                        {new Date(post.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+
+                      <div className="relative">
+                        <button
+                          onClick={() => setActiveMenuPostId(isMenuOpen ? null : post.id)}
+                          className="px-2 py-1 rounded-lg bg-white/60 hover:bg-white text-slate-600 transition-colors flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <span className="w-1 h-1 rounded-full bg-slate-500" />
+                          <span className="w-1 h-1 rounded-full bg-slate-500" />
+                        </button>
+
+                        {isMenuOpen && (
+                          <div className="absolute right-8 top-[-6px] bg-slate-800/90 backdrop-blur-md rounded-xl px-2.5 py-1.5 flex items-center gap-2.5 text-white text-xs shadow-xl animate-fade-in z-20">
+                            <button
+                              onClick={() => handleToggleLike(post)}
+                              className="flex items-center gap-1 hover:text-rose-300 transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <Heart className={`w-3.5 h-3.5 ${hasLiked ? 'fill-rose-400 text-rose-400' : ''}`} />
+                              <span>{hasLiked ? '取消' : '赞'}</span>
+                            </button>
+                            <div className="w-[1px] h-3 bg-white/20" />
+                            <button
+                              onClick={() => {
+                                setCommentingPostId(post.id);
+                                setActiveMenuPostId(null);
+                              }}
+                              className="flex items-center gap-1 hover:text-sky-300 transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <MessageSquare className="w-3.5 h-3.5" />
+                              <span>评论</span>
+                            </button>
+                            <div className="w-[1px] h-3 bg-white/20" />
+                            <button
+                              onClick={() => handleDeletePost(post.id)}
+                              className="flex items-center gap-1 text-rose-300 hover:text-rose-200 transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>删除</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {(post.likes.length > 0 || post.comments.length > 0) && (
+                      <div className="bg-white/45 rounded-xl p-2.5 space-y-1.5 text-xs text-slate-700 border border-white/50">
+                        {post.likes.length > 0 && (
+                          <div className="flex items-center gap-1.5 text-[#4b6089] text-[11px] pb-1 border-b border-white/50">
+                            <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
+                            <span>{post.likes.join('，')}</span>
+                          </div>
+                        )}
+
+                        {post.comments.length > 0 && (
+                          <div className="space-y-1 pt-0.5">
+                            {post.comments.map(c => (
+                              <div key={c.id} className="leading-snug">
+                                <span className="font-semibold text-[#4b6089]">{c.author}: </span>
+                                <span className="text-slate-700">{c.content}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {commentingPostId === post.id && (
+                      <div className="flex items-center gap-2 pt-2 animate-fade-in">
+                        <input
+                          type="text"
+                          autoFocus
+                          value={commentText}
+                          onChange={e => setCommentText(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') handleSendComment(post.id);
+                          }}
+                          placeholder="说点什么..."
+                          className="flex-1 px-3 py-1.5 rounded-full border border-white/70 text-xs text-slate-800 outline-none focus:border-sky-400 bg-white/80"
+                        />
+                        <button
+                          onClick={() => handleSendComment(post.id)}
+                          className="px-3 py-1.5 rounded-full text-white font-medium text-xs cursor-pointer"
+                          style={{ backgroundColor: theme.userBubbleColor }}
+                        >
+                          发送
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+
+      {/* 发布动态弹窗 */}
+      {createModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white/95 backdrop-blur-xl rounded-3xl p-5 shadow-2xl space-y-4 border border-white">
+            <div className="flex items-center justify-between">
+              <span className="font-bold text-sm text-slate-800">发表新动态</span>
+              <button
+                onClick={() => setCreateModalOpen(false)}
+                className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <textarea
+              value={myPostText}
+              onChange={e => setMyPostText(e.target.value)}
+              placeholder="这一刻的想法..."
+              rows={4}
+              className="w-full p-3 rounded-2xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+            />
+
+            <div>
+              <label className="flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+                <input type="file" accept="image/*" onChange={handleImageSelect} className="hidden" />
+                <div className="w-16 h-16 rounded-xl border border-dashed border-slate-300 hover:border-sky-500 flex flex-col items-center justify-center text-slate-400 transition-colors">
+                  <Plus className="w-5 h-5" />
+                  <span className="text-[10px]">配图</span>
+                </div>
+                {myPostImage && (
+                  <img
+                    src={myPostImage}
+                    alt="Preview"
+                    className="w-16 h-16 rounded-xl object-cover border border-slate-200"
+                  />
+                )}
+              </label>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                onClick={() => setCreateModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs text-slate-600 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                onClick={handleCreatePost}
+                disabled={!myPostText.trim() && !myPostImage}
+                className="px-5 py-2 rounded-xl text-white font-medium text-xs disabled:opacity-50 cursor-pointer"
+                style={{ backgroundColor: theme.userBubbleColor }}
+              >
+                发表
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

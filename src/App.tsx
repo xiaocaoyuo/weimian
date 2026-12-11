@@ -1,0 +1,2191 @@
+import React from 'react';
+import {
+  ApiConfig, AppState, Message, CharacterCard, GroupChat, MemoryEntry, WalletTransaction,
+  CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry
+} from './types';
+import {
+  loadAppState,
+  saveAppState,
+  defaultCharacterCard,
+  defaultTheme,
+  TEST_ASSISTANT_ID,
+  testAssistantCharacter,
+} from './utils/storage';
+import { reinforceMemoryEntry } from './utils/memory';
+import {
+  decideTransferOrRedPacket,
+  generateGroupMemberReply,
+  generateImageFromConfig,
+  generateMomentPostContent,
+  generateMutualMomentInteractions,
+  parseCharacterRichActions,
+  pickGroupResponders,
+  sendChatMessage,
+  stripBracketedDescriptions,
+} from './utils/ai';
+import { installGlobalErrorHooks } from './utils/logger';
+import { PhoneFrame } from './components/PhoneFrame';
+import { TabBar } from './components/TabBar';
+import { CharacterListView } from './components/CharacterListView';
+import { ChatScreen } from './components/ChatScreen';
+import { GroupChatScreen } from './components/GroupChatScreen';
+import { CreateGroupModal } from './components/CreateGroupModal';
+import { ContactsScreen } from './components/ContactsScreen';
+import { MomentsScreen } from './components/MomentsScreen';
+import { MeScreen } from './components/MeScreen';
+import { SettingsModal, SettingsTab } from './components/SettingsModal';
+import { CallModal } from './components/CallModal';
+import { RedPacketModal } from './components/RedPacketModal';
+import { SendRedPacketModal } from './components/SendRedPacketModal';
+import { TransferModal } from './components/TransferModal';
+import { MusicModal } from './components/MusicModal';
+import { MusicPlayerBar } from './components/MusicPlayerBar';
+import { sounds } from './utils/audio';
+import { findMemeSticker } from './utils/memes';
+
+export default function App() {
+  const [state, setState] = React.useState<AppState>(() => loadAppState());
+  const stateRef = React.useRef<AppState>(state);
+  stateRef.current = state;
+
+  const [wechatTab, setWechatTab] = React.useState<'chat' | 'contacts' | 'discover' | 'me'>('chat');
+  const [activeChatView, setActiveChatView] = React.useState<'list' | 'chat' | 'group'>('list');
+  const [activeSettingsTab, setActiveSettingsTab] = React.useState<SettingsTab | null>(null);
+  const [characterToEdit, setCharacterToEdit] = React.useState<CharacterCard | null>(null);
+  const [createGroupModalOpen, setCreateGroupModalOpen] = React.useState(false);
+  const [editingGroup, setEditingGroup] = React.useState<GroupChat | null>(null);
+  const [activeCall, setActiveCall] = React.useState<{
+    type: 'voice' | 'video';
+    direction: 'incoming' | 'outgoing';
+    targetChar?: CharacterCard;
+    isMinimized: boolean;
+  } | null>(null);
+  const [viewingRedPacketMsg, setViewingRedPacketMsg] = React.useState<Message | null>(null);
+  const [sendRedPacketModalOpen, setSendRedPacketModalOpen] = React.useState(false);
+  const [groupSendRedPacketOpen, setGroupSendRedPacketOpen] = React.useState(false);
+  const [transferModalOpen, setTransferModalOpen] = React.useState(false);
+  const [isBezelMode, setIsBezelMode] = React.useState(true);
+  const [quotedWorkbenchItem, setQuotedWorkbenchItem] = React.useState<WorkbenchItem | null>(null);
+  const [storageWarning, setStorageWarning] = React.useState(false);
+
+  // 一起听音乐播放器状态
+  const [musicModalOpen, setMusicModalOpen] = React.useState(false);
+  const [currentTrack, setCurrentTrack] = React.useState<MusicTrack | null>(null);
+  const [isMusicPlaying, setIsMusicPlaying] = React.useState(false);
+  const [lyricLines, setLyricLines] = React.useState<{ timeSec: number; text: string }[]>([]);
+  const [currentLyricLine, setCurrentLyricLine] = React.useState('');
+  const audioRef = React.useRef<HTMLAudioElement | null>(null);
+
+  const activeCallRef = React.useRef(activeCall);
+  activeCallRef.current = activeCall;
+
+  React.useEffect(() => {
+    installGlobalErrorHooks();
+  }, []);
+
+  React.useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const ok = saveAppState(stateRef.current);
+      setStorageWarning(!ok);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [state]);
+
+  React.useEffect(() => {
+    const flushSave = () => {
+      saveAppState(stateRef.current);
+    };
+    window.addEventListener('beforeunload', flushSave);
+    window.addEventListener('pagehide', flushSave);
+    return () => {
+      window.removeEventListener('beforeunload', flushSave);
+      window.removeEventListener('pagehide', flushSave);
+      saveAppState(stateRef.current);
+    };
+  }, []);
+
+  const visibleCharacters = React.useMemo(
+    () =>
+      state.apiConfig.enableTestAssistant
+        ? state.characters || []
+        : (state.characters || []).filter(c => c.id !== TEST_ASSISTANT_ID),
+    [state.characters, state.apiConfig.enableTestAssistant]
+  );
+
+  const visibleState = React.useMemo<AppState>(
+    () => ({
+      ...state,
+      characters: visibleCharacters,
+      moments: state.apiConfig.enableTestAssistant
+        ? state.moments
+        : state.moments.filter(m => m.characterId !== TEST_ASSISTANT_ID),
+    }),
+    [state, visibleCharacters]
+  );
+
+  const activeChar: CharacterCard =
+    visibleCharacters.find(c => c.id === state.activeCharacterId) ||
+    visibleCharacters[0] || {
+      ...defaultCharacterCard,
+      id: '',
+      name: '未命名伴侣',
+    };
+
+  const activeGroup: GroupChat | undefined =
+    (state.groups || []).find(g => g.id === state.activeGroupId) || state.groups?.[0];
+
+  // 不定时主动发信息调度器（随机不规律间隔；若用户超过24小时未回复该角色则停止主动发消息）
+  React.useEffect(() => {
+    if (!state.apiConfig.enableProactiveMessage || visibleCharacters.length === 0) return;
+
+    let cancelled = false;
+    let timerId: number | null = null;
+    const TWENTY_FOUR_HOURS = 24 * 60 * 60 * 1000;
+
+    const scheduleNext = () => {
+      const latestCfg = stateRef.current.apiConfig;
+      const baseMinutes = Math.max(1, latestCfg.proactiveIntervalMinutes || 15);
+      const jitterFactor = 0.45 + Math.random() * 1.15;
+      const delayMs = Math.max(45_000, Math.round(baseMinutes * 60_000 * jitterFactor));
+
+      timerId = window.setTimeout(async () => {
+        if (cancelled) return;
+        try {
+          const latest = stateRef.current;
+          const now = Date.now();
+          const pool = latest.apiConfig.enableTestAssistant
+            ? latest.characters || []
+            : (latest.characters || []).filter(c => c.id !== TEST_ASSISTANT_ID);
+
+          if (!latest.apiConfig.enableProactiveMessage || pool.length === 0 || activeCallRef.current) {
+            return;
+          }
+
+          const eligible = pool.filter(c => {
+            const charMsgs = latest.messages.filter(m => !m.groupId && m.characterId === c.id);
+            const lastMsg = charMsgs[charMsgs.length - 1];
+            if (lastMsg && now - lastMsg.timestamp < 90_000) {
+              return false;
+            }
+            const userMsgs = charMsgs.filter(m => m.sender === 'user');
+            const lastUserMsg = userMsgs[userMsgs.length - 1];
+            const charOnlyMsgs = charMsgs.filter(m => m.sender === 'character');
+            const lastCharMsg = charOnlyMsgs[charOnlyMsgs.length - 1];
+
+            if (lastUserMsg) {
+              // 用户超过 24 小时未回复，停止主动发消息
+              if (now - lastUserMsg.timestamp >= TWENTY_FOUR_HOURS) {
+                return false;
+              }
+              const lastUserIdx = charMsgs.lastIndexOf(lastUserMsg);
+              const unansweredAutoCount = charMsgs
+                .slice(lastUserIdx + 1)
+                .filter(m => m.sender === 'character' && m.id.startsWith('msg_auto_')).length;
+              return unansweredAutoCount < 3;
+            }
+
+            // 从未给该角色发过消息时，若已超过 24 小时无互动或已连续自动发过 2 条则不再打扰
+            const anchorTime = lastCharMsg?.timestamp || c.lastMessageTime || now;
+            if (now - anchorTime >= TWENTY_FOUR_HOURS) {
+              return false;
+            }
+            const totalAutoCount = charMsgs.filter(
+              m => m.sender === 'character' && m.id.startsWith('msg_auto_')
+            ).length;
+            return totalAutoCount < 2;
+          });
+
+          if (eligible.length === 0) return;
+          const targetChar = eligible[Math.floor(Math.random() * eligible.length)];
+
+          const proactives = [
+            '在忙吗？记得起来走动走动，喝口温水。',
+            '刚才突然想起你，今天过得开心吗？',
+            '刚听到一首很适合现在的歌，突然就很想发给你听。',
+          ];
+          const localPick = proactives[Math.floor(Math.random() * proactives.length)];
+
+          const res = await sendChatMessage(
+            latest,
+            `距离上一条消息已经过了一会儿，请以「${targetChar.name}」的身份自然地主动发一条微信消息关心或分享日常给玩家（15~60字）。`,
+            {
+              overrideChar: targetChar,
+              appendExtraUserPrompt: true,
+              localFallbackText: localPick,
+            }
+          );
+
+          if (cancelled) return;
+          sounds.playReceive();
+          const parsed = parseCharacterRichActions(res.text);
+          const isNaturalPureChat =
+            (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel';
+          const safeCleanText = isNaturalPureChat
+            ? stripBracketedDescriptions(parsed.cleanText)
+            : parsed.cleanText;
+          const msgNow = Date.now();
+          let newMsg: Message;
+          let snippet = safeCleanText;
+
+          const matchedMeme = parsed.memeTag
+            ? findMemeSticker(parsed.memeTag, latest.customMemes)
+            : undefined;
+
+          if (parsed.redPacket) {
+            newMsg = {
+              id: 'msg_auto_rp_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'red_packet',
+              content: '[微信红包]',
+              redPacketAmount: parsed.redPacket.amount,
+              redPacketWish: parsed.redPacket.wish,
+              redPacketStatus: 'unread',
+              timestamp: msgNow,
+            };
+            snippet = '[微信红包]';
+          } else if (parsed.transfer) {
+            newMsg = {
+              id: 'msg_auto_tr_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'transfer',
+              content: `[微信转账] ¥${parsed.transfer.amount.toFixed(2)}`,
+              transferAmount: parsed.transfer.amount,
+              transferRemark: parsed.transfer.remark,
+              transferStatus: 'pending',
+              timestamp: msgNow,
+            };
+            snippet = `[微信转账] ¥${parsed.transfer.amount.toFixed(2)}`;
+          } else if (parsed.sing) {
+            newMsg = {
+              id: 'msg_auto_sing_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'sing',
+              content: parsed.sing.lyrics,
+              singTitle: parsed.sing.title,
+              singStyle: parsed.sing.style,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            };
+            snippet = `[唱歌] 《${parsed.sing.title}》`;
+          } else if (parsed.isVoice && safeCleanText) {
+            newMsg = {
+              id: 'msg_auto_v_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'voice',
+              content: safeCleanText,
+              voiceSeconds: Math.max(2, Math.min(25, Math.ceil(safeCleanText.length / 4))),
+              transcriptVisible: false,
+              timestamp: msgNow,
+            };
+            snippet = `[语音] ${safeCleanText}`;
+          } else if (!safeCleanText && parsed.memeTag) {
+            newMsg = {
+              id: 'msg_auto_meme_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'meme',
+              content: `[表情包: ${parsed.memeTag}]`,
+              memeTag: parsed.memeTag,
+              memeImageUrl: matchedMeme?.imageUrl,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            };
+            snippet = `[表情包] ${parsed.memeTag}`;
+          } else {
+            const fallbackFinal = safeCleanText || (parsed.hasPoke ? `${targetChar.name} 拍了拍你` : localPick);
+            newMsg = {
+              id: parsed.hasPoke && !safeCleanText ? 'msg_auto_pk_' + msgNow : 'msg_auto_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: parsed.hasPoke && !safeCleanText ? 'poke' : 'text',
+              content: fallbackFinal,
+              memeTag: parsed.memeTag,
+              memeImageUrl: matchedMeme?.imageUrl,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            };
+            snippet = fallbackFinal;
+          }
+
+          setState(prev => ({
+            ...prev,
+            messages: [...prev.messages, newMsg],
+            characters: prev.characters.map(c =>
+              c.id === targetChar.id
+                ? { ...c, lastMessage: snippet, lastMessageTime: msgNow }
+                : c
+            ),
+          }));
+
+          if (parsed.moment) {
+            void handleCharacterPostMomentFromChat(targetChar, parsed.moment.content, parsed.moment.imagePrompt);
+          }
+          if (parsed.deleteMoment) {
+            handleDeleteCharacterMomentFromChat(targetChar, parsed.deleteMoment);
+          }
+        } finally {
+          if (!cancelled) {
+            scheduleNext();
+          }
+        }
+      }, delayMs);
+    };
+
+    scheduleNext();
+
+    return () => {
+      cancelled = true;
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+      }
+    };
+  }, [state.apiConfig.enableProactiveMessage, state.apiConfig.proactiveIntervalMinutes, visibleCharacters.length]);
+
+  const handleUpdateMessages = (updater: Message[] | ((prev: Message[]) => Message[])) => {
+    setState(prev => ({
+      ...prev,
+      messages: typeof updater === 'function' ? updater(prev.messages) : updater,
+    }));
+  };
+
+  const handleUpdateMoments = (updater: MomentPost[] | ((prev: MomentPost[]) => MomentPost[])) => {
+    setState(prev => ({
+      ...prev,
+      moments: typeof updater === 'function' ? updater(prev.moments) : updater,
+    }));
+  };
+
+  const handleUpdateCharacterSnippet = (lastMsg: string, charId?: string) => {
+    setState(prev => {
+      const targetId = charId || prev.activeCharacterId;
+      return {
+        ...prev,
+        characters: prev.characters.map(c =>
+          c.id === targetId
+            ? { ...c, lastMessage: lastMsg, lastMessageTime: Date.now() }
+            : c
+        ),
+      };
+    });
+  };
+
+  const handleAddMemoryForChar = (
+    charId: string,
+    content: string,
+    category: MemoryEntry['category'] = '约定'
+  ) => {
+    const now = Date.now();
+    const newMem: MemoryEntry = {
+      id: 'mem_' + now,
+      characterId: charId,
+      content,
+      category,
+      importance: 'high',
+      createdAt: now,
+      lastReviewedAt: now,
+      reviewCount: 0,
+      stabilityHours: 168,
+    };
+    setState(prev => ({
+      ...prev,
+      memories: [newMem, ...prev.memories],
+    }));
+  };
+
+  const handleAddMemory = (content: string, category: MemoryEntry['category'] = '约定') => {
+    handleAddMemoryForChar(activeChar.id, content, category);
+  };
+
+  const handleReinforceMemories = (ids: string[]) => {
+    if (!ids.length) return;
+    const idSet = new Set(ids);
+    setState(prev => ({
+      ...prev,
+      memories: prev.memories.map(m => (idSet.has(m.id) ? reinforceMemoryEntry(m) : m)),
+    }));
+  };
+
+  const handleSaveWorkbenchItems = (items: WorkbenchItem[]) => {
+    if (!items.length) return;
+    setState(prev => ({
+      ...prev,
+      workbenchItems: [...items, ...(prev.workbenchItems || [])],
+    }));
+  };
+
+  const handleAddCustomMeme = (keyword: string, imageUrl: string) => {
+    const cleanKw = keyword.trim() || '自定义表情包';
+    setState(prev => ({
+      ...prev,
+      customMemes: [
+        {
+          id: 'cmeme_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+          keyword: cleanKw,
+          imageUrl,
+          createdAt: Date.now(),
+        },
+        ...(prev.customMemes || []),
+      ],
+    }));
+  };
+
+  const handleDeleteCustomMeme = (id: string) => {
+    setState(prev => ({
+      ...prev,
+      customMemes: (prev.customMemes || []).filter(m => m.id !== id),
+    }));
+  };
+
+  const handleImportWorldBookEntries = (entries: WorldBookEntry[], charId: string) => {
+    if (!entries.length) return;
+    setState(prev => {
+      const existing = prev.worldBook || [];
+      const existingTitlesForChar = new Set(
+        existing.filter(w => w.characterId === charId).map(w => w.title)
+      );
+      const existingIds = new Set(existing.map(w => w.id));
+      const toAdd = entries.filter(
+        e => !existingIds.has(e.id) && !existingTitlesForChar.has(e.title)
+      );
+      if (toAdd.length === 0) return prev;
+      return {
+        ...prev,
+        worldBook: [...existing, ...toAdd],
+      };
+    });
+  };
+
+  const handleTruncateMessagesAfter = (msgId: string) => {
+    setState(prev => {
+      const idx = prev.messages.findIndex(m => m.id === msgId);
+      if (idx === -1) return prev;
+      const target = prev.messages[idx];
+      if (target.groupId) {
+        const nextMsgs = prev.messages.filter((m, i) => m.groupId !== target.groupId || i <= idx);
+        return {
+          ...prev,
+          messages: nextMsgs,
+          groups: (prev.groups || []).map(g =>
+            g.id === target.groupId ? { ...g, lastMessage: target.content, lastMessageTime: target.timestamp } : g
+          ),
+        };
+      }
+      const targetCharId = target.characterId || prev.activeCharacterId;
+      const belongsToChar = (m: Message) => !m.groupId && m.characterId === targetCharId;
+      const nextMsgs = prev.messages.filter((m, i) => !belongsToChar(m) || i <= idx);
+      return {
+        ...prev,
+        messages: nextMsgs,
+        characters: prev.characters.map(c =>
+          c.id === targetCharId ? { ...c, lastMessage: target.content, lastMessageTime: target.timestamp } : c
+        ),
+      };
+    });
+  };
+
+  const handleSwipeMessage = async (msgId: string, dir: -1 | 1) => {
+    const latest = stateRef.current;
+    const msgIdx = latest.messages.findIndex(m => m.id === msgId);
+    if (msgIdx === -1) return;
+    const targetMsg = latest.messages[msgIdx];
+    if (targetMsg.groupId || targetMsg.sender !== 'character') return;
+    const targetCharId = targetMsg.characterId || latest.activeCharacterId;
+    const char = latest.characters.find(c => c.id === targetCharId);
+    if (!char) return;
+
+    const existingSwipes =
+      targetMsg.swipes && targetMsg.swipes.length > 0 ? targetMsg.swipes : [targetMsg.content];
+    const existingThoughts =
+      targetMsg.swipeThoughts && targetMsg.swipeThoughts.length === existingSwipes.length
+        ? targetMsg.swipeThoughts
+        : existingSwipes.map((_, i) => (i === 0 ? targetMsg.thoughtContent || '' : ''));
+    const curIdx = Math.min(existingSwipes.length - 1, Math.max(0, targetMsg.activeSwipeIndex ?? 0));
+
+    const belongsToChar = (m: Message) => !m.groupId && m.characterId === targetCharId;
+    const charMsgs = latest.messages.filter(belongsToChar);
+    const isLastCharMsg = charMsgs[charMsgs.length - 1]?.id === msgId;
+
+    if (dir === -1) {
+      if (curIdx <= 0) return;
+      const nextIdx = curIdx - 1;
+      const nextText = existingSwipes[nextIdx];
+      const nextThought = existingThoughts[nextIdx] || undefined;
+      setState(prev => ({
+        ...prev,
+        messages: prev.messages.map(m =>
+          m.id === msgId
+            ? {
+                ...m,
+                swipes: existingSwipes,
+                swipeThoughts: existingThoughts,
+                activeSwipeIndex: nextIdx,
+                content: nextText,
+                thoughtContent: nextThought,
+              }
+            : m
+        ),
+        characters: isLastCharMsg
+          ? prev.characters.map(c => (c.id === targetCharId ? { ...c, lastMessage: nextText } : c))
+          : prev.characters,
+      }));
+      return;
+    }
+
+    if (curIdx < existingSwipes.length - 1) {
+      const nextIdx = curIdx + 1;
+      const nextText = existingSwipes[nextIdx];
+      const nextThought = existingThoughts[nextIdx] || undefined;
+      setState(prev => ({
+        ...prev,
+        messages: prev.messages.map(m =>
+          m.id === msgId
+            ? {
+                ...m,
+                swipes: existingSwipes,
+                swipeThoughts: existingThoughts,
+                activeSwipeIndex: nextIdx,
+                content: nextText,
+                thoughtContent: nextThought,
+              }
+            : m
+        ),
+        characters: isLastCharMsg
+          ? prev.characters.map(c => (c.id === targetCharId ? { ...c, lastMessage: nextText } : c))
+          : prev.characters,
+      }));
+      return;
+    }
+
+    const historyBefore = latest.messages.slice(0, msgIdx);
+    const prevUserMsg = [...historyBefore].reverse().find(m => belongsToChar(m) && m.sender === 'user');
+    const promptText =
+      prevUserMsg?.content || `请换一个不同的角度和语气继续回应，保持「${char.name}」的性格设定。`;
+
+    const res = await sendChatMessage(
+      { ...latest, messages: historyBefore },
+      promptText,
+      {
+        overrideChar: char,
+        chatMode: char.chatDisplayMode === 'novel' ? 'novel' : 'wechat',
+        includeThoughtChain: Boolean(char.showThoughtChain),
+      }
+    );
+    sounds.playReceive();
+
+    const parsed = parseCharacterRichActions(res.text);
+    const rawCandidate =
+      parsed.sing?.lyrics ||
+      parsed.cleanText ||
+      (parsed.moment ? '刚发好一条新朋友圈，快去看看吧~' : '嗯哼。');
+    const nextCandidate =
+      (char.roleplayStyle || 'natural') === 'natural' && char.chatDisplayMode !== 'novel'
+        ? stripBracketedDescriptions(rawCandidate) || rawCandidate
+        : rawCandidate;
+    if (!nextCandidate) return;
+
+    setState(prev => {
+      const liveMsg = prev.messages.find(m => m.id === msgId);
+      if (!liveMsg) return prev;
+      const curSwipes = liveMsg.swipes && liveMsg.swipes.length > 0 ? liveMsg.swipes : [liveMsg.content];
+      const curThoughts =
+        liveMsg.swipeThoughts && liveMsg.swipeThoughts.length === curSwipes.length
+          ? liveMsg.swipeThoughts
+          : curSwipes.map((_, i) => (i === 0 ? liveMsg.thoughtContent || '' : ''));
+      const nextSwipes = [...curSwipes, nextCandidate];
+      const nextThoughts = [...curThoughts, res.thoughtContent || ''];
+      const nextIdx = nextSwipes.length - 1;
+      return {
+        ...prev,
+        messages: prev.messages.map(m =>
+          m.id === msgId
+            ? {
+                ...m,
+                swipes: nextSwipes,
+                swipeThoughts: nextThoughts,
+                activeSwipeIndex: nextIdx,
+                content: nextCandidate,
+                thoughtContent: res.thoughtContent || undefined,
+              }
+            : m
+        ),
+        characters: isLastCharMsg
+          ? prev.characters.map(c =>
+              c.id === targetCharId ? { ...c, lastMessage: nextCandidate, lastMessageTime: Date.now() } : c
+            )
+          : prev.characters,
+      };
+    });
+  };
+
+  const parseLrc = (rawLrc: string): { timeSec: number; text: string }[] => {
+    const out: { timeSec: number; text: string }[] = [];
+    for (const line of rawLrc.split('\n')) {
+      const m = line.match(/\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\](.*)/);
+      if (!m) continue;
+      const min = parseInt(m[1], 10);
+      const sec = parseInt(m[2], 10);
+      const text = m[4].trim();
+      if (text) {
+        out.push({ timeSec: min * 60 + sec, text });
+      }
+    }
+    return out.sort((a, b) => a.timeSec - b.timeSec);
+  };
+
+  const handlePlayTrack = async (track: MusicTrack, announceInChat = false) => {
+    if (currentTrack?.id === track.id && audioRef.current) {
+      if (audioRef.current.paused) {
+        audioRef.current.play().then(() => setIsMusicPlaying(true)).catch(() => setIsMusicPlaying(false));
+      } else {
+        audioRef.current.pause();
+        setIsMusicPlaying(false);
+      }
+      return;
+    }
+
+    setCurrentTrack(track);
+    setLyricLines([]);
+    setCurrentLyricLine('');
+
+    if (audioRef.current) {
+      let resolvedUrl = track.streamUrl;
+      const kAuth = stateRef.current.kugouAuth;
+      if (
+        track.source === 'kugou' &&
+        resolvedUrl.startsWith('/api/music/stream') &&
+        kAuth?.token &&
+        kAuth?.userid
+      ) {
+        const sep = resolvedUrl.includes('?') ? '&' : '?';
+        resolvedUrl += `${sep}token=${encodeURIComponent(kAuth.token)}&userid=${encodeURIComponent(kAuth.userid)}`;
+        if (kAuth.dfid) {
+          resolvedUrl += `&dfid=${encodeURIComponent(kAuth.dfid)}`;
+        }
+      }
+      audioRef.current.src = resolvedUrl;
+      audioRef.current.play().then(() => setIsMusicPlaying(true)).catch(() => setIsMusicPlaying(false));
+    }
+
+    if (track.lyricUrl) {
+      fetch(track.lyricUrl)
+        .then(r => r.json())
+        .then(data => {
+          if (data?.lrc) {
+            setLyricLines(parseLrc(String(data.lrc)));
+          }
+        })
+        .catch(() => {
+          // ignore lyric fetch failure
+        });
+    }
+
+    if (announceInChat) {
+      if (activeChatView === 'group' && activeGroup) {
+        const sysMsg: Message = {
+          id: 'sys_gmusic_' + Date.now(),
+          groupId: activeGroup.id,
+          sender: 'system',
+          type: 'text',
+          content: `🎵 你在群里分享了一起听《${track.title}》- ${track.artist}`,
+          timestamp: Date.now(),
+        };
+        setState(prev => ({
+          ...prev,
+          messages: [...prev.messages, sysMsg],
+        }));
+      } else {
+        const targetChar = activeChar;
+        const sysMsg: Message = {
+          id: 'sys_music_' + Date.now(),
+          characterId: targetChar.id,
+          sender: 'system',
+          type: 'text',
+          content: `🎵 你邀请 ${targetChar.name || 'TA'} 一起听《${track.title}》- ${track.artist}`,
+          timestamp: Date.now(),
+        };
+        setState(prev => ({
+          ...prev,
+          messages: [...prev.messages, sysMsg],
+        }));
+      }
+    }
+  };
+
+  const handleToggleMusicPlay = () => {
+    if (!audioRef.current || !currentTrack) return;
+    if (audioRef.current.paused) {
+      audioRef.current.play().then(() => setIsMusicPlaying(true)).catch(() => setIsMusicPlaying(false));
+    } else {
+      audioRef.current.pause();
+      setIsMusicPlaying(false);
+    }
+  };
+
+  const handleStepMusic = (dir: -1 | 1) => {
+    const list = state.musicPlaylist || [];
+    if (list.length === 0) return;
+    const idx = currentTrack ? list.findIndex(t => t.id === currentTrack.id) : -1;
+    const nextIdx = idx === -1 ? 0 : (idx + dir + list.length) % list.length;
+    handlePlayTrack(list[nextIdx], false);
+  };
+
+  const handleCloseMusicPlayer = () => {
+    if (audioRef.current) {
+      audioRef.current.pause();
+      audioRef.current.src = '';
+    }
+    setIsMusicPlaying(false);
+    setCurrentTrack(null);
+    setLyricLines([]);
+    setCurrentLyricLine('');
+  };
+
+  const handleUpdateCharacterInline = (updatedChar: CharacterCard) => {
+    setState(prev => ({
+      ...prev,
+      characters: prev.characters.map(c => (c.id === updatedChar.id ? updatedChar : c)),
+      character: prev.character?.id === updatedChar.id ? updatedChar : prev.character,
+    }));
+  };
+
+  const handleSaveCharacter = (char: CharacterCard) => {
+    const isCreating = !stateRef.current.characters.some(c => c.id === char.id);
+    setState(prev => {
+      const exists = prev.characters.some(c => c.id === char.id);
+      const updatedChars = exists
+        ? prev.characters.map(c => (c.id === char.id ? char : c))
+        : [char, ...prev.characters];
+      return {
+        ...prev,
+        characters: updatedChars,
+        activeCharacterId: char.id,
+        character: char,
+      };
+    });
+    setWechatTab('chat');
+    setActiveChatView('chat');
+    if (isCreating) {
+      setActiveSettingsTab(null);
+      setCharacterToEdit(null);
+    }
+  };
+
+  const handleUpdateApiConfig = (nextCfgOrPartial: ApiConfig | Partial<ApiConfig>) => {
+    const prevWasOn = Boolean(stateRef.current.apiConfig.enableTestAssistant);
+    const mergedCfg: ApiConfig = { ...stateRef.current.apiConfig, ...nextCfgOrPartial };
+    const nextIsOn = Boolean(mergedCfg.enableTestAssistant);
+
+    setState(prev => {
+      let nextChars = prev.characters || [];
+      let nextActiveId = prev.activeCharacterId;
+
+      if (nextIsOn && !nextChars.some(c => c.id === TEST_ASSISTANT_ID)) {
+        nextChars = [testAssistantCharacter, ...nextChars];
+      }
+
+      if (nextIsOn && !nextActiveId) {
+        nextActiveId = TEST_ASSISTANT_ID;
+      } else if (!nextIsOn && nextActiveId === TEST_ASSISTANT_ID) {
+        const firstVisible = nextChars.find(c => c.id !== TEST_ASSISTANT_ID);
+        nextActiveId = firstVisible?.id || '';
+      }
+
+      return {
+        ...prev,
+        apiConfig: { ...prev.apiConfig, ...nextCfgOrPartial },
+        characters: nextChars,
+        activeCharacterId: nextActiveId,
+        character: nextChars.find(c => c.id === nextActiveId),
+      };
+    });
+
+    if (prevWasOn && !nextIsOn && stateRef.current.activeCharacterId === TEST_ASSISTANT_ID) {
+      setActiveChatView('list');
+    }
+  };
+
+  const handleDeleteCharacter = (charId: string) => {
+    setState(prev => {
+      const updated = prev.characters.filter(c => c.id !== charId);
+      const visibleRemaining = prev.apiConfig.enableTestAssistant
+        ? updated
+        : updated.filter(c => c.id !== TEST_ASSISTANT_ID);
+      const nextActiveId =
+        prev.activeCharacterId === charId ? (visibleRemaining[0]?.id || '') : prev.activeCharacterId;
+      const updatedGroups = (prev.groups || [])
+        .map(g => ({ ...g, memberIds: g.memberIds.filter(id => id !== charId) }))
+        .filter(g => g.memberIds.length > 0);
+      return {
+        ...prev,
+        characters: updated,
+        groups: updatedGroups,
+        activeCharacterId: nextActiveId,
+        character: updated.find(c => c.id === nextActiveId) || visibleRemaining[0],
+        messages: prev.messages.filter(m => m.groupId || m.characterId !== charId),
+        memories: prev.memories.filter(m => m.characterId !== charId),
+      };
+    });
+    if (state.activeCharacterId === charId) {
+      setActiveChatView('list');
+    }
+  };
+
+  const handleClearChatHistory = (charId: string) => {
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages.filter(m => m.groupId || m.characterId !== charId),
+      characters: prev.characters.map(c =>
+        c.id === charId ? { ...c, lastMessage: undefined, lastMessageTime: undefined } : c
+      ),
+    }));
+  };
+
+  const handleTogglePin = (charId: string) => {
+    setState(prev => ({
+      ...prev,
+      characters: prev.characters.map(c =>
+        c.id === charId ? { ...c, isPinned: !c.isPinned } : c
+      ),
+    }));
+  };
+
+  // ==================== 群聊创建、编辑与管理 ====================
+  const handleSaveGroup = (name: string, memberIds: string[]) => {
+    const now = Date.now();
+    if (editingGroup) {
+      const memberNames = memberIds
+        .map(id => state.characters.find(c => c.id === id)?.name)
+        .filter(Boolean)
+        .join('、');
+      const sysMsg: Message = {
+        id: 'sys_g_edit_' + now,
+        groupId: editingGroup.id,
+        sender: 'system',
+        type: 'text',
+        content: `群资料已更新 · 当前群成员：${state.userProfile?.name || '我'}、${memberNames}`,
+        timestamp: now,
+      };
+      setState(prev => ({
+        ...prev,
+        groups: (prev.groups || []).map(g =>
+          g.id === editingGroup.id ? { ...g, name, memberIds } : g
+        ),
+        activeGroupId: editingGroup.id,
+        messages: [...prev.messages, sysMsg],
+      }));
+      setEditingGroup(null);
+      setCreateGroupModalOpen(false);
+      setWechatTab('chat');
+      setActiveChatView('group');
+      return;
+    }
+
+    const newGroupId = 'grp_' + now;
+    const memberNames = memberIds
+      .map(id => state.characters.find(c => c.id === id)?.name)
+      .filter(Boolean)
+      .join('、');
+    const welcomeMsg: Message = {
+      id: 'sys_g_new_' + now,
+      groupId: newGroupId,
+      sender: 'system',
+      type: 'text',
+      content: `你邀请了 ${memberNames} 加入了群聊「${name}」`,
+      timestamp: now,
+    };
+    const newGroup: GroupChat = {
+      id: newGroupId,
+      name,
+      memberIds,
+      isPinned: false,
+      lastMessage: `${memberNames} 加入了群聊`,
+      lastMessageTime: now,
+      createdAt: now,
+    };
+    setState(prev => ({
+      ...prev,
+      groups: [newGroup, ...(prev.groups || [])],
+      activeGroupId: newGroupId,
+      messages: [...prev.messages, welcomeMsg],
+    }));
+    setCreateGroupModalOpen(false);
+    setWechatTab('chat');
+    setActiveChatView('group');
+  };
+
+  const handleDeleteGroup = (groupId: string) => {
+    setState(prev => ({
+      ...prev,
+      groups: (prev.groups || []).filter(g => g.id !== groupId),
+      activeGroupId: prev.activeGroupId === groupId ? '' : prev.activeGroupId,
+      messages: prev.messages.filter(m => m.groupId !== groupId),
+    }));
+    if (state.activeGroupId === groupId) {
+      setActiveChatView('list');
+    }
+  };
+
+  const handleClearGroupHistory = (groupId: string) => {
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages.filter(m => m.groupId !== groupId),
+      groups: (prev.groups || []).map(g =>
+        g.id === groupId ? { ...g, lastMessage: undefined, lastMessageTime: g.createdAt } : g
+      ),
+    }));
+  };
+
+  const handleToggleGroupPin = (groupId: string) => {
+    setState(prev => ({
+      ...prev,
+      groups: (prev.groups || []).map(g =>
+        g.id === groupId ? { ...g, isPinned: !g.isPinned } : g
+      ),
+    }));
+  };
+
+  const handleUpdateGroupSnippet = (groupId: string, lastMsg: string) => {
+    setState(prev => ({
+      ...prev,
+      groups: (prev.groups || []).map(g =>
+        g.id === groupId ? { ...g, lastMessage: lastMsg, lastMessageTime: Date.now() } : g
+      ),
+    }));
+  };
+
+  const handleOpenAddNewCharacter = () => {
+    const draft: CharacterCard = {
+      id: 'char_' + Date.now(),
+      name: '',
+      avatarText: 'TA',
+      avatarUrl: '',
+      avatarColor: '#5B8DEF',
+      userNickname: state.userProfile?.name || '你',
+      personality: '',
+      catchphrase: '',
+      taboos: '',
+      greeting: '在呢，今天想和我聊些什么？',
+      additionalNotes: '',
+      statusText: '在线',
+      roleplayStyle: 'action_brackets',
+      isPinned: false,
+    };
+    setCharacterToEdit(draft);
+    setActiveSettingsTab('character');
+  };
+
+  const handleTabChange = (tab: 'chat' | 'contacts' | 'discover' | 'me') => {
+    if (tab === 'chat' && wechatTab === 'chat' && activeChatView !== 'list') {
+      setActiveChatView('list');
+    }
+    setWechatTab(tab);
+  };
+
+  // 发红包（对方可选择收下或拒收，并在对话流显示微信样式领取/拒收结果 + 拒收退款）
+  const handleSendRedPacket = async (amount: number, wish: string) => {
+    const targetChar = activeChar;
+    if (stateRef.current.walletBalance < amount) return;
+    const tx: WalletTransaction = {
+      id: 'tx_' + Date.now(),
+      title: `发红包给 ${targetChar.name}`,
+      amount: -amount,
+      timestamp: Date.now(),
+      type: 'red_packet_out',
+    };
+    const redMsgId = 'msg_red_' + Date.now();
+    const redMsg: Message = {
+      id: redMsgId,
+      characterId: targetChar.id,
+      sender: 'user',
+      type: 'red_packet',
+      content: '[微信红包]',
+      redPacketAmount: amount,
+      redPacketWish: wish,
+      redPacketStatus: 'unread',
+      timestamp: Date.now(),
+    };
+    setState(prev => ({
+      ...prev,
+      walletBalance: prev.walletBalance - amount,
+      walletTransactions: [tx, ...prev.walletTransactions],
+      messages: [...prev.messages, redMsg],
+    }));
+    handleUpdateCharacterSnippet('[微信红包]', targetChar.id);
+
+    const decisionDelay = stateRef.current.apiConfig.mode === 'api' ? 0 : 1400;
+    const decision = await decideTransferOrRedPacket(
+      { ...stateRef.current, messages: [...stateRef.current.messages, redMsg] },
+      'red_packet',
+      amount,
+      wish,
+      targetChar
+    );
+
+    setTimeout(() => {
+      sounds.playReceive();
+      const now = Date.now();
+      const statusNotice: Message = {
+        id: 'sys_red_' + now,
+        characterId: targetChar.id,
+        sender: 'system',
+        type: 'text',
+        content: decision.accepted
+          ? `🧧 ${targetChar.name || 'TA'} 领取了你的红包`
+          : `🧧 ${targetChar.name || 'TA'} 拒收了你的红包，¥${amount.toFixed(2)} 已退回零钱`,
+        timestamp: now,
+      };
+      const parsedReply = parseCharacterRichActions(decision.replyText);
+      const safeReplyText =
+        (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+          ? stripBracketedDescriptions(parsedReply.cleanText || decision.replyText) || parsedReply.cleanText || decision.replyText
+          : parsedReply.cleanText || decision.replyText;
+      const charReplyMsg: Message = {
+        id: 'msg_r_' + (now + 1),
+        characterId: targetChar.id,
+        sender: 'character',
+        type: 'text',
+        content: safeReplyText,
+        timestamp: now + 1,
+      };
+
+      setState(prev => {
+        const refundTx: WalletTransaction[] = decision.accepted
+          ? []
+          : [
+              {
+                id: 'tx_ref_' + now,
+                title: `${targetChar.name || 'TA'} 拒收退回红包`,
+                amount: amount,
+                timestamp: now,
+                type: 'red_packet_in',
+              },
+            ];
+        return {
+          ...prev,
+          walletBalance: decision.accepted ? prev.walletBalance : prev.walletBalance + amount,
+          walletTransactions: [...refundTx, ...prev.walletTransactions],
+          messages: prev.messages
+            .map(m =>
+              m.id === redMsgId
+                ? { ...m, redPacketStatus: decision.accepted ? ('opened' as const) : ('rejected' as const) }
+                : m
+            )
+            .concat(statusNotice, charReplyMsg),
+        };
+      });
+      handleUpdateCharacterSnippet(charReplyMsg.content, targetChar.id);
+    }, decisionDelay);
+  };
+
+  // 发转账（对方可选择收款或拒收退回，并在对话流显示微信样式收款/拒收结果 + 拒收退款）
+  const handleSendTransfer = async (amount: number, remark: string) => {
+    const targetChar = activeChar;
+    if (stateRef.current.walletBalance < amount) return;
+    const tx: WalletTransaction = {
+      id: 'tx_' + Date.now(),
+      title: `转账给 ${targetChar.name}`,
+      amount: -amount,
+      timestamp: Date.now(),
+      type: 'transfer_out',
+    };
+    const transferMsgId = 'msg_tr_' + Date.now();
+    const transferMsg: Message = {
+      id: transferMsgId,
+      characterId: targetChar.id,
+      sender: 'user',
+      type: 'transfer',
+      content: `[微信转账] ¥${amount.toFixed(2)}`,
+      transferAmount: amount,
+      transferRemark: remark,
+      transferStatus: 'pending',
+      timestamp: Date.now(),
+    };
+    setState(prev => ({
+      ...prev,
+      walletBalance: prev.walletBalance - amount,
+      walletTransactions: [tx, ...prev.walletTransactions],
+      messages: [...prev.messages, transferMsg],
+    }));
+    handleUpdateCharacterSnippet(`[微信转账] ¥${amount.toFixed(2)}`, targetChar.id);
+
+    const decisionDelay = stateRef.current.apiConfig.mode === 'api' ? 0 : 1500;
+    const decision = await decideTransferOrRedPacket(
+      { ...stateRef.current, messages: [...stateRef.current.messages, transferMsg] },
+      'transfer',
+      amount,
+      remark,
+      targetChar
+    );
+
+    setTimeout(() => {
+      sounds.playReceive();
+      const now = Date.now();
+      const statusNotice: Message = {
+        id: 'sys_tr_' + now,
+        characterId: targetChar.id,
+        sender: 'system',
+        type: 'text',
+        content: decision.accepted
+          ? `💸 ${targetChar.name || 'TA'} 已确认收款 ¥${amount.toFixed(2)}`
+          : `💸 ${targetChar.name || 'TA'} 拒收了你的转账，¥${amount.toFixed(2)} 已退回零钱`,
+        timestamp: now,
+      };
+      const parsedReply = parseCharacterRichActions(decision.replyText);
+      const safeReplyText =
+        (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+          ? stripBracketedDescriptions(parsedReply.cleanText || decision.replyText) || parsedReply.cleanText || decision.replyText
+          : parsedReply.cleanText || decision.replyText;
+      const charReplyMsg: Message = {
+        id: 'msg_r_' + (now + 1),
+        characterId: targetChar.id,
+        sender: 'character',
+        type: 'text',
+        content: safeReplyText,
+        timestamp: now + 1,
+      };
+
+      setState(prev => {
+        const refundTx: WalletTransaction[] = decision.accepted
+          ? []
+          : [
+              {
+                id: 'tx_ref_' + now,
+                title: `${targetChar.name || 'TA'} 拒收退回转账`,
+                amount: amount,
+                timestamp: now,
+                type: 'transfer_in',
+              },
+            ];
+        return {
+          ...prev,
+          walletBalance: decision.accepted ? prev.walletBalance : prev.walletBalance + amount,
+          walletTransactions: [...refundTx, ...prev.walletTransactions],
+          messages: prev.messages
+            .map(m =>
+              m.id === transferMsgId
+                ? { ...m, transferStatus: decision.accepted ? ('received' as const) : ('rejected' as const) }
+                : m
+            )
+            .concat(statusNotice, charReplyMsg),
+        };
+      });
+      handleUpdateCharacterSnippet(charReplyMsg.content, targetChar.id);
+    }, decisionDelay);
+  };
+
+  // 发群拼手气红包（多名群友依次拆抢并互动感谢）
+  const handleSendGroupRedPacket = async (amount: number, wish: string) => {
+    if (!activeGroup) return;
+    if (stateRef.current.walletBalance < amount) return;
+
+    const now = Date.now();
+    const tx: WalletTransaction = {
+      id: 'tx_grp_' + now,
+      title: `发群红包 · ${activeGroup.name}`,
+      amount: -amount,
+      timestamp: now,
+      type: 'red_packet_out',
+    };
+    const redMsgId = 'msg_grp_red_' + now;
+    const redMsg: Message = {
+      id: redMsgId,
+      groupId: activeGroup.id,
+      sender: 'user',
+      senderName: stateRef.current.userProfile?.name || '我',
+      type: 'red_packet',
+      content: '[微信群红包]',
+      redPacketAmount: amount,
+      redPacketWish: wish,
+      redPacketStatus: 'unread',
+      timestamp: now,
+    };
+
+    setState(prev => ({
+      ...prev,
+      walletBalance: prev.walletBalance - amount,
+      walletTransactions: [tx, ...prev.walletTransactions],
+      messages: [...prev.messages, redMsg],
+    }));
+    handleUpdateGroupSnippet(activeGroup.id, `${stateRef.current.userProfile?.name || '我'}: [群红包] ${wish}`);
+
+    const groupMsgsSnapshot = [
+      ...stateRef.current.messages.filter(m => m.groupId === activeGroup.id),
+      redMsg,
+    ];
+    const grabbers = pickGroupResponders(activeGroup, stateRef.current.characters, groupMsgsSnapshot, '').slice(0, 3);
+    if (grabbers.length === 0) return;
+
+    // 按人头拆分随机金额
+    let remainingCents = Math.max(grabbers.length, Math.round(amount * 100));
+    const claims: { characterId: string; name: string; amount: number }[] = [];
+    for (let i = 0; i < grabbers.length; i++) {
+      const m = grabbers[i];
+      if (i === grabbers.length - 1) {
+        claims.push({ characterId: m.id, name: m.name || '群友', amount: remainingCents / 100 });
+      } else {
+        const maxTake = Math.max(1, remainingCents - (grabbers.length - i - 1));
+        const take = Math.max(1, Math.min(maxTake, Math.floor(Math.random() * maxTake * 0.75) + 1));
+        remainingCents -= take;
+        claims.push({ characterId: m.id, name: m.name || '群友', amount: take / 100 });
+      }
+    }
+
+    const claimNotice: Message = {
+      id: 'sys_grp_claim_' + Date.now(),
+      groupId: activeGroup.id,
+      sender: 'system',
+      type: 'text',
+      content: `🧧 ${claims.map(c => `${c.name} 抢到 ¥${c.amount.toFixed(2)}`).join('、')}`,
+      timestamp: Date.now() + 1,
+    };
+
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages
+        .map(m =>
+          m.id === redMsgId
+            ? { ...m, redPacketStatus: 'opened' as const, redPacketClaims: claims }
+            : m
+        )
+        .concat(claimNotice),
+    }));
+
+    // 选手气王和另外一名群友发言感谢
+    let rolling = [...groupMsgsSnapshot, claimNotice];
+    for (let i = 0; i < Math.min(2, grabbers.length); i++) {
+      const gChar = grabbers[i];
+      const grabbedAmt = claims[i]?.amount || amount / grabbers.length;
+      const reply = await generateGroupMemberReply(
+        stateRef.current,
+        activeGroup,
+        gChar,
+        rolling,
+        `玩家「${stateRef.current.userProfile?.name || '我'}」刚刚在群里发了一个「${wish}」的红包，你抢到了 ¥${grabbedAmt.toFixed(2)}！请开心感谢或调侃一句（12~50字）。`
+      );
+      sounds.playReceive();
+      const parsed = parseCharacterRichActions(reply.text);
+      const safeGrpText =
+        (gChar.roleplayStyle || 'natural') === 'natural'
+          ? stripBracketedDescriptions(parsed.cleanText)
+          : parsed.cleanText;
+      const replyMsg: Message = {
+        id: `g_rp_reply_${Date.now()}_${i}`,
+        groupId: activeGroup.id,
+        characterId: gChar.id,
+        senderCharacterId: gChar.id,
+        senderName: gChar.name || '群友',
+        senderAvatarText: gChar.avatarText || gChar.name?.[0] || 'TA',
+        senderAvatarUrl: gChar.avatarUrl,
+        senderAvatarColor: gChar.avatarColor || '#5B8DEF',
+        sender: 'character',
+        type: parsed.isVoice ? 'voice' : !safeGrpText && parsed.memeTag ? 'meme' : 'text',
+        content: safeGrpText || (parsed.memeTag ? `[表情包: ${parsed.memeTag}]` : '谢谢老板！'),
+        memeTag: parsed.memeTag,
+        thoughtContent: reply.thoughtContent,
+        voiceSeconds: parsed.isVoice ? Math.max(2, Math.min(20, Math.ceil((safeGrpText || reply.text).length / 4))) : undefined,
+        transcriptVisible: false,
+        timestamp: Date.now() + 10 + i,
+      };
+      rolling = [...rolling, replyMsg];
+      setState(prev => ({
+        ...prev,
+        messages: [...prev.messages, replyMsg],
+      }));
+      handleUpdateGroupSnippet(activeGroup.id, `${gChar.name}: ${replyMsg.content}`);
+    }
+  };
+
+  // 收红包（用户开启对方发来的红包，兼容单聊与群聊）
+  const handleOpenRedPacket = (msgId: string, amount: number) => {
+    const clickedMsg = stateRef.current.messages.find(m => m.id === msgId);
+    const ownerId = clickedMsg?.senderCharacterId || clickedMsg?.characterId;
+    const targetChar = stateRef.current.characters.find(c => c.id === ownerId) || activeChar;
+    const tx: WalletTransaction = {
+      id: 'tx_' + Date.now(),
+      title: `收到 ${targetChar.name || 'TA'} 的微信红包`,
+      amount: amount,
+      timestamp: Date.now(),
+      type: 'red_packet_in',
+    };
+    const noticeMsg: Message = {
+      id: 'sys_open_' + Date.now(),
+      characterId: targetChar.id,
+      groupId: clickedMsg?.groupId,
+      sender: 'system',
+      type: 'text',
+      content: `🧧 你领取了 ${targetChar.name || 'TA'} 的红包 (¥${amount.toFixed(2)})`,
+      timestamp: Date.now(),
+    };
+    setState(prev => ({
+      ...prev,
+      walletBalance: prev.walletBalance + amount,
+      walletTransactions: [tx, ...prev.walletTransactions],
+      messages: prev.messages
+        .map(m => (m.id === msgId ? { ...m, redPacketStatus: 'opened' as const } : m))
+        .concat(noticeMsg),
+    }));
+  };
+
+  // 拒收对方发来的红包（兼容单聊与群聊）
+  const handleRejectRedPacket = async (msgId: string, amount: number) => {
+    const clickedMsg = stateRef.current.messages.find(m => m.id === msgId);
+    const ownerId = clickedMsg?.senderCharacterId || clickedMsg?.characterId;
+    const targetChar = stateRef.current.characters.find(c => c.id === ownerId) || activeChar;
+    const isGroupRp = Boolean(clickedMsg?.groupId);
+    const groupObj = isGroupRp ? (stateRef.current.groups || []).find(g => g.id === clickedMsg?.groupId) : undefined;
+
+    const noticeMsg: Message = {
+      id: 'sys_rej_' + Date.now(),
+      characterId: targetChar.id,
+      groupId: clickedMsg?.groupId,
+      sender: 'system',
+      type: 'text',
+      content: `🧧 你拒收了 ${targetChar.name || 'TA'} 的红包 (¥${amount.toFixed(2)} 已退回)`,
+      timestamp: Date.now(),
+    };
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages
+        .map(m => (m.id === msgId ? { ...m, redPacketStatus: 'rejected' as const } : m))
+        .concat(noticeMsg),
+    }));
+    setViewingRedPacketMsg(null);
+
+    let replyText = `怎么把红包退回来啦？给你拿着自己买点喜欢吃的嘛。`;
+    if (groupObj) {
+      const gMsgs = stateRef.current.messages.filter(m => m.groupId === groupObj.id);
+      const res = await generateGroupMemberReply(
+        stateRef.current,
+        groupObj,
+        targetChar,
+        gMsgs,
+        `玩家在群里拒收并退回了你发来的红包（¥${amount.toFixed(2)}），请自然回应一句（15~55字）。`
+      );
+      replyText = res.text;
+    } else {
+      const res = await sendChatMessage(
+        stateRef.current,
+        `玩家刚刚拒收并退回了你发来的微信红包（¥${amount.toFixed(2)}）。请以「${targetChar.name}」的身份自然回应一句话（15~60字）。`,
+        {
+          overrideChar: targetChar,
+          appendExtraUserPrompt: true,
+          localFallbackText: replyText,
+        }
+      );
+      replyText = res.text;
+    }
+
+    sounds.playReceive();
+    const parsedRej = parseCharacterRichActions(replyText);
+    const safeRejText =
+      (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+        ? stripBracketedDescriptions(parsedRej.cleanText || replyText) || parsedRej.cleanText || replyText
+        : parsedRej.cleanText || replyText;
+    const replyMsg: Message = {
+      id: 'msg_r_' + Date.now(),
+      characterId: targetChar.id,
+      groupId: clickedMsg?.groupId,
+      senderCharacterId: isGroupRp ? targetChar.id : undefined,
+      senderName: isGroupRp ? targetChar.name : undefined,
+      senderAvatarText: isGroupRp ? targetChar.avatarText || targetChar.name?.[0] : undefined,
+      senderAvatarUrl: isGroupRp ? targetChar.avatarUrl : undefined,
+      senderAvatarColor: isGroupRp ? targetChar.avatarColor : undefined,
+      sender: 'character',
+      type: 'text',
+      content: safeRejText,
+      timestamp: Date.now(),
+    };
+    setState(prev => ({
+      ...prev,
+      messages: [...prev.messages, replyMsg],
+    }));
+    if (groupObj) {
+      handleUpdateGroupSnippet(groupObj.id, `${targetChar.name}: ${replyMsg.content}`);
+    } else {
+      handleUpdateCharacterSnippet(replyMsg.content, targetChar.id);
+    }
+  };
+
+  // 确认收款（用户接收对方发来的转账）
+  const handleAcceptCharacterTransfer = (msg: Message) => {
+    if (msg.transferStatus !== 'pending') return;
+    const targetChar = stateRef.current.characters.find(c => c.id === msg.characterId) || activeChar;
+    const amount = msg.transferAmount || 0;
+    sounds.playCoin();
+    const now = Date.now();
+    const tx: WalletTransaction = {
+      id: 'tx_tr_in_' + now,
+      title: `收到 ${targetChar.name || 'TA'} 的转账`,
+      amount,
+      timestamp: now,
+      type: 'transfer_in',
+    };
+    const noticeMsg: Message = {
+      id: 'sys_tr_acc_' + now,
+      characterId: targetChar.id,
+      sender: 'system',
+      type: 'text',
+      content: `💸 你已确认收款 ${targetChar.name || 'TA'} 的转账 (¥${amount.toFixed(2)})`,
+      timestamp: now,
+    };
+    setState(prev => ({
+      ...prev,
+      walletBalance: prev.walletBalance + amount,
+      walletTransactions: [tx, ...prev.walletTransactions],
+      messages: prev.messages
+        .map(m => (m.id === msg.id ? { ...m, transferStatus: 'received' as const } : m))
+        .concat(noticeMsg),
+    }));
+  };
+
+  // 退回转账（用户拒收对方发来的转账）
+  const handleRejectCharacterTransfer = async (msg: Message) => {
+    if (msg.transferStatus !== 'pending') return;
+    const targetChar = stateRef.current.characters.find(c => c.id === msg.characterId) || activeChar;
+    const amount = msg.transferAmount || 0;
+    sounds.playSend();
+    const now = Date.now();
+    const noticeMsg: Message = {
+      id: 'sys_tr_rej_' + now,
+      characterId: targetChar.id,
+      sender: 'system',
+      type: 'text',
+      content: `💸 你已退回 ${targetChar.name || 'TA'} 的转账 (¥${amount.toFixed(2)})`,
+      timestamp: now,
+    };
+    setState(prev => ({
+      ...prev,
+      messages: prev.messages
+        .map(m => (m.id === msg.id ? { ...m, transferStatus: 'rejected' as const } : m))
+        .concat(noticeMsg),
+    }));
+
+    const res = await sendChatMessage(
+      stateRef.current,
+      `玩家刚刚退回了你发来的微信转账（¥${amount.toFixed(2)}）。请以「${targetChar.name}」的身份自然回应一句话（15~60字）。`,
+      {
+        overrideChar: targetChar,
+        appendExtraUserPrompt: true,
+        localFallbackText: '怎么把转账退回来啦？留着买点自己喜欢的吧。',
+      }
+    );
+    sounds.playReceive();
+    const parsed = parseCharacterRichActions(res.text);
+    const safeTrClean =
+      (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+        ? stripBracketedDescriptions(parsed.cleanText)
+        : parsed.cleanText;
+    const replyMsg: Message = parsed.isVoice && safeTrClean
+      ? {
+          id: 'msg_r_v_' + Date.now(),
+          characterId: targetChar.id,
+          sender: 'character',
+          type: 'voice',
+          content: safeTrClean,
+          thoughtContent: res.thoughtContent,
+          voiceSeconds: Math.max(2, Math.min(25, Math.ceil(safeTrClean.length / 4))),
+          transcriptVisible: false,
+          timestamp: Date.now(),
+        }
+      : {
+          id: 'msg_r_' + Date.now(),
+          characterId: targetChar.id,
+          sender: 'character',
+          type: !safeTrClean && parsed.memeTag ? 'meme' : 'text',
+          content: safeTrClean || (parsed.memeTag ? `[表情包: ${parsed.memeTag}]` : '嗯好。'),
+          memeTag: parsed.memeTag,
+          thoughtContent: res.thoughtContent,
+          timestamp: Date.now(),
+        };
+    setState(prev => ({
+      ...prev,
+      messages: [...prev.messages, replyMsg],
+    }));
+    handleUpdateCharacterSnippet(
+      replyMsg.type === 'voice' ? `[语音] ${replyMsg.content}` : replyMsg.content,
+      targetChar.id
+    );
+  };
+
+  // 固定/取消固定工作台小组件到屏幕
+  const handleTogglePinWidget = (id: string) => {
+    setState(prev => {
+      const nextPinnedId = prev.pinnedWidgetId === id ? undefined : id;
+      return {
+        ...prev,
+        pinnedWidgetId: nextPinnedId,
+        workbenchItems: (prev.workbenchItems || []).map(it =>
+          it.id === id ? { ...it, pinned: nextPinnedId === id } : { ...it, pinned: false }
+        ),
+      };
+    });
+  };
+
+  // 让随机角色自发发朋友圈，并触发其他角色互相点赞/互评/回复
+  const handleCharacterPostMoment = async (): Promise<{ errorMessage?: string } | void> => {
+    const allChars = stateRef.current.characters || [];
+    const chars = stateRef.current.apiConfig.enableTestAssistant
+      ? allChars
+      : allChars.filter(c => c.id !== TEST_ASSISTANT_ID);
+    if (chars.length === 0) {
+      return { errorMessage: '暂无角色，请先创建角色卡' };
+    }
+    const targetChar = chars[Math.floor(Math.random() * chars.length)];
+    const res = await generateMomentPostContent(stateRef.current, targetChar);
+    sounds.playReceive();
+    const newPost: MomentPost = {
+      id: 'post_' + Date.now(),
+      characterId: targetChar.id,
+      author: 'character',
+      authorName: targetChar.name || 'TA',
+      authorAvatarText: targetChar.avatarText || targetChar.name?.[0] || 'TA',
+      authorAvatarUrl: targetChar.avatarUrl,
+      content: res.text,
+      images: res.imageUrl ? [res.imageUrl] : undefined,
+      timestamp: Date.now(),
+      likes: [],
+      comments: [],
+    };
+    setState(prev => ({
+      ...prev,
+      moments: [newPost, ...prev.moments],
+    }));
+
+    // 异步触发其他角色自发点赞与评论互动（不阻塞主发帖返回）
+    generateMutualMomentInteractions(stateRef.current, newPost, [newPost, ...stateRef.current.moments])
+      .then(mutual => {
+        if (mutual.likedByNames.length === 0 && mutual.newComments.length === 0) return;
+        sounds.playReceive();
+        setState(prev => ({
+          ...prev,
+          moments: prev.moments.map(m => {
+            if (m.id !== newPost.id) return m;
+            const mergedLikes = Array.from(new Set([...m.likes, ...mutual.likedByNames]));
+            return { ...m, likes: mergedLikes, comments: [...m.comments, ...mutual.newComments] };
+          }),
+        }));
+      })
+      .catch(() => {
+        // ignore mutual interaction error
+      });
+
+    if (res.source === 'local_fallback' && res.errorMessage) {
+      return { errorMessage: res.errorMessage };
+    }
+  };
+
+  // 角色在聊天中主动或按用户请求发布朋友圈（立即写入朋友圈列表，配图在后台异步补齐并触发好友互评）
+  const handleCharacterPostMomentFromChat = async (
+    targetChar: CharacterCard,
+    content: string,
+    imagePrompt?: string
+  ): Promise<void> => {
+    const cleanContent = content.trim();
+    if (!cleanContent) return;
+
+    const newPostId = 'post_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
+    const newPost: MomentPost = {
+      id: newPostId,
+      characterId: targetChar.id,
+      author: 'character',
+      authorName: targetChar.name || 'TA',
+      authorAvatarText: targetChar.avatarText || targetChar.name?.[0] || 'TA',
+      authorAvatarUrl: targetChar.avatarUrl,
+      content: cleanContent,
+      images: undefined,
+      timestamp: Date.now(),
+      likes: [],
+      comments: [],
+    };
+
+    sounds.playReceive();
+    setState(prev => ({
+      ...prev,
+      moments: [newPost, ...prev.moments],
+    }));
+
+    if (imagePrompt && imagePrompt.trim()) {
+      generateImageFromConfig(imagePrompt.trim(), stateRef.current.apiConfig)
+        .then(imgRes => {
+          if (!imgRes.imageUrl) return;
+          setState(prev => ({
+            ...prev,
+            moments: prev.moments.map(m =>
+              m.id === newPostId ? { ...m, images: [imgRes.imageUrl!] } : m
+            ),
+          }));
+        })
+        .catch(() => {
+          // ignore background image error
+        });
+    }
+
+    generateMutualMomentInteractions(stateRef.current, newPost, [newPost, ...stateRef.current.moments])
+      .then(mutual => {
+        if (mutual.likedByNames.length === 0 && mutual.newComments.length === 0) return;
+        sounds.playReceive();
+        setState(prev => ({
+          ...prev,
+          moments: prev.moments.map(m => {
+            if (m.id !== newPostId) return m;
+            const mergedLikes = Array.from(new Set([...m.likes, ...mutual.likedByNames]));
+            return { ...m, likes: mergedLikes, comments: [...m.comments, ...mutual.newComments] };
+          }),
+        }));
+      })
+      .catch(() => {
+        // ignore mutual interaction error
+      });
+  };
+
+  // 角色在聊天中删除自己发过的朋友圈
+  const handleDeleteCharacterMomentFromChat = (
+    targetChar: CharacterCard,
+    query?: string
+  ): boolean => {
+    const ownedPosts = stateRef.current.moments
+      .filter(
+        m =>
+          m.author === 'character' &&
+          (m.characterId === targetChar.id || (!m.characterId && m.authorName === targetChar.name))
+      )
+      .sort((a, b) => b.timestamp - a.timestamp);
+
+    if (ownedPosts.length === 0) return false;
+    const cleanQ = (query || '').trim().toLowerCase();
+    const isLatest = !cleanQ || /^(最新|latest|刚发的|刚才|那条|all)$/.test(cleanQ);
+    const targetPost = isLatest
+      ? ownedPosts[0]
+      : ownedPosts.find(p => p.content.toLowerCase().includes(cleanQ)) || ownedPosts[0];
+
+    setState(prev => ({
+      ...prev,
+      moments: prev.moments.filter(m => m.id !== targetPost.id),
+    }));
+    return true;
+  };
+
+  // 结束通话记录（仅保留微信通话时长气泡在发起方一侧，不将通话对话写入文字聊天记录）
+  const handleEndCall = (record: CallRecord) => {
+    const targetChar = activeCall?.targetChar || activeChar;
+    setActiveCall(null);
+    const m = String(Math.floor(record.durationSeconds / 60)).padStart(2, '0');
+    const s = String(record.durationSeconds % 60).padStart(2, '0');
+    const now = Date.now();
+
+    const logMsg: Message = {
+      id: 'call_log_' + now,
+      characterId: targetChar.id,
+      sender: record.direction === 'outgoing' ? 'user' : 'character',
+      type: 'call_log',
+      callType: record.type,
+      callDurationSeconds: record.durationSeconds,
+      callStatus: record.status,
+      content:
+        record.status === 'completed'
+          ? `${record.type === 'video' ? '视频通话时长' : '通话时长'} ${m}:${s}`
+          : record.direction === 'outgoing'
+            ? record.outcomeReason === 'char_rejected'
+              ? '对方已拒接'
+              : record.outcomeReason === 'no_answer'
+                ? '对方未接听'
+                : '已取消'
+            : '未接听',
+      timestamp: now,
+    };
+
+    setState(prev => ({
+      ...prev,
+      callRecords: [{ ...record, characterId: targetChar.id }, ...prev.callRecords],
+      messages: [...prev.messages, logMsg],
+    }));
+    handleUpdateCharacterSnippet(logMsg.content, targetChar.id);
+  };
+
+  const handleDeleteCallRecord = (recordId: string) => {
+    setState(prev => ({
+      ...prev,
+      callRecords: prev.callRecords.filter(r => r.id !== recordId),
+    }));
+  };
+
+  const handleClearCallRecords = () => {
+    setState(prev => ({
+      ...prev,
+      callRecords: [],
+    }));
+  };
+
+  const canPhoneSwipeBack = (wechatTab === 'chat' && activeChatView !== 'list') || wechatTab !== 'chat';
+
+  const handlePhoneSwipeBack = () => {
+    if (wechatTab === 'chat' && activeChatView !== 'list') {
+      setActiveChatView('list');
+    } else if (wechatTab !== 'chat') {
+      setWechatTab('chat');
+    }
+  };
+
+  const pinnedWidget = state.pinnedWidgetId
+    ? (state.workbenchItems || []).find(w => w.id === state.pinnedWidgetId)
+    : undefined;
+
+  return (
+    <PhoneFrame
+      theme={state.theme}
+      isBezelMode={isBezelMode}
+      onToggleBezel={() => setIsBezelMode(!isBezelMode)}
+      canSwipeBack={canPhoneSwipeBack}
+      onSwipeBack={handlePhoneSwipeBack}
+      appliedWorkbenchCss={state.appliedWorkbenchCss}
+      pinnedWidget={pinnedWidget}
+      onUnpinWidget={() =>
+        setState(prev => ({
+          ...prev,
+          pinnedWidgetId: undefined,
+          workbenchItems: (prev.workbenchItems || []).map(it => ({ ...it, pinned: false })),
+        }))
+      }
+      topOverlayNode={
+        currentTrack ? (
+          <MusicPlayerBar
+            track={currentTrack}
+            characterName={
+              activeChatView === 'group' && activeGroup
+                ? activeGroup.name
+                : activeChar.name || 'TA'
+            }
+            isPlaying={isMusicPlaying}
+            currentLyric={currentLyricLine}
+            theme={state.theme}
+            position={state.musicPlayerPos}
+            onPositionChange={pos => setState(prev => ({ ...prev, musicPlayerPos: pos }))}
+            onTogglePlay={handleToggleMusicPlay}
+            onPrev={() => handleStepMusic(-1)}
+            onNext={() => handleStepMusic(1)}
+            onOpenPlaylist={() => setMusicModalOpen(true)}
+            onClosePlayer={handleCloseMusicPlayer}
+          />
+        ) : undefined
+      }
+      callOverlayNode={
+        activeCall ? (
+          <CallModal
+            state={state}
+            character={activeCall.targetChar || activeChar}
+            type={activeCall.type}
+            direction={activeCall.direction}
+            isMinimized={activeCall.isMinimized}
+            floatingPos={state.callFloatingPos}
+            onToggleMinimize={() =>
+              setActiveCall(prev => (prev ? { ...prev, isMinimized: !prev.isMinimized } : null))
+            }
+            onFloatingPosChange={pos =>
+              setState(prev => ({ ...prev, callFloatingPos: pos }))
+            }
+            onUpdateCallMusicConfig={partial =>
+              setState(prev => ({
+                ...prev,
+                apiConfig: { ...prev.apiConfig, ...partial },
+              }))
+            }
+            onEndCall={handleEndCall}
+          />
+        ) : undefined
+      }
+    >
+      <audio
+        ref={audioRef}
+        className="hidden"
+        onEnded={() => handleStepMusic(1)}
+        onTimeUpdate={() => {
+          if (!audioRef.current || lyricLines.length === 0) return;
+          const t = audioRef.current.currentTime;
+          let matched = '';
+          for (const item of lyricLines) {
+            if (item.timeSec <= t + 0.3) matched = item.text;
+            else break;
+          }
+          if (matched !== currentLyricLine) {
+            setCurrentLyricLine(matched);
+          }
+        }}
+      />
+      <div className="flex-1 flex flex-col h-full overflow-hidden">
+        {storageWarning && (
+          <div className="bg-amber-50/95 text-amber-800 border-b border-amber-200 px-3 py-1.5 text-[11px] flex items-center justify-between shrink-0 z-30">
+            <span className="truncate">本地存储空间将满，建议在设置中备份导出或清理多余图片/旧消息</span>
+            <button
+              type="button"
+              onClick={() => setStorageWarning(false)}
+              className="text-slate-500 hover:text-slate-700 ml-2 shrink-0 cursor-pointer"
+            >
+              ×
+            </button>
+          </div>
+        )}
+        <div
+          key={`${wechatTab}-${wechatTab === 'chat' ? activeChatView : 'tab'}`}
+          className="flex-1 flex flex-col overflow-hidden animate-page-enter"
+        >
+          {wechatTab === 'chat' && (
+            activeChatView === 'list' ? (
+              <CharacterListView
+                characters={visibleCharacters}
+                groups={state.groups || []}
+                activeCharacterId={state.activeCharacterId}
+                activeGroupId={state.activeGroupId}
+                activeView={activeChatView}
+                theme={state.theme}
+                onSelectCharacter={id => {
+                  setState(prev => ({ ...prev, activeCharacterId: id }));
+                  setActiveChatView('chat');
+                }}
+                onSelectGroup={groupId => {
+                  setState(prev => ({ ...prev, activeGroupId: groupId }));
+                  setActiveChatView('group');
+                }}
+                onAddNewCharacter={handleOpenAddNewCharacter}
+                onCreateGroup={() => {
+                  setEditingGroup(null);
+                  setCreateGroupModalOpen(true);
+                }}
+                onEditCharacter={char => {
+                  setCharacterToEdit(char);
+                  setActiveSettingsTab('character');
+                }}
+                onEditGroup={grp => {
+                  setEditingGroup(grp);
+                  setCreateGroupModalOpen(true);
+                }}
+                onDeleteCharacter={handleDeleteCharacter}
+                onDeleteGroup={handleDeleteGroup}
+                onClearChatHistory={handleClearChatHistory}
+                onClearGroupHistory={handleClearGroupHistory}
+                onTogglePin={handleTogglePin}
+                onToggleGroupPin={handleToggleGroupPin}
+              />
+            ) : activeChatView === 'group' && activeGroup ? (
+              <GroupChatScreen
+                state={visibleState}
+                group={activeGroup}
+                onBackToChatList={() => setActiveChatView('list')}
+                onEditGroup={grp => {
+                  setEditingGroup(grp);
+                  setCreateGroupModalOpen(true);
+                }}
+                onUpdateMessages={handleUpdateMessages}
+                onUpdateGroupSnippet={handleUpdateGroupSnippet}
+                onAddMemoryForChar={handleAddMemoryForChar}
+                onOpenRedPacket={msg => setViewingRedPacketMsg(msg)}
+                onSendGroupRedPacketDialog={() => setGroupSendRedPacketOpen(true)}
+                onAddFavorite={msg => {
+                  sounds.playCoin();
+                  setState(prev => ({
+                    ...prev,
+                    favorites: prev.favorites.some(f => f.id === msg.id) ? prev.favorites : [msg, ...prev.favorites],
+                  }));
+                }}
+                onSaveWorkbenchItems={handleSaveWorkbenchItems}
+                onOpenWorkbench={() => setActiveSettingsTab('workbench')}
+                onOpenMusic={() => setMusicModalOpen(true)}
+                onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
+                onRejectCharacterTransfer={handleRejectCharacterTransfer}
+                quotedWorkbenchItem={quotedWorkbenchItem}
+                onClearQuotedWorkbenchItem={() => setQuotedWorkbenchItem(null)}
+                onTruncateAfterMessage={handleTruncateMessagesAfter}
+                onAddCustomMeme={handleAddCustomMeme}
+                onDeleteCustomMeme={handleDeleteCustomMeme}
+              />
+            ) : (
+              <ChatScreen
+                state={visibleState}
+                onBackToChatList={() => setActiveChatView('list')}
+                onUpdateMessages={handleUpdateMessages}
+                onUpdateCharacter={handleUpdateCharacterInline}
+                onAddMemory={handleAddMemory}
+                onOpenSettings={() => {
+                  setCharacterToEdit(activeChar);
+                  setActiveSettingsTab('character');
+                }}
+                onStartCall={type => {
+                  sounds.unlockAudio();
+                  setActiveCall({
+                    type,
+                    direction: 'outgoing',
+                    targetChar: activeChar,
+                    isMinimized: false,
+                  });
+                }}
+                onOpenTransfer={() => setTransferModalOpen(true)}
+                onOpenRedPacket={msg => setViewingRedPacketMsg(msg)}
+                onSendRedPacketDialog={() => setSendRedPacketModalOpen(true)}
+                onAddFavorite={msg => {
+                  sounds.playCoin();
+                  setState(prev => ({
+                    ...prev,
+                    favorites: prev.favorites.some(f => f.id === msg.id) ? prev.favorites : [msg, ...prev.favorites],
+                  }));
+                }}
+                onUpdateCharacterSnippet={lastMsg => handleUpdateCharacterSnippet(lastMsg)}
+                onSaveWorkbenchItems={handleSaveWorkbenchItems}
+                onOpenWorkbench={() => setActiveSettingsTab('workbench')}
+                onOpenMusic={() => setMusicModalOpen(true)}
+                onReinforceMemoryIds={handleReinforceMemories}
+                onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
+                onRejectCharacterTransfer={handleRejectCharacterTransfer}
+                quotedWorkbenchItem={quotedWorkbenchItem}
+                onClearQuotedWorkbenchItem={() => setQuotedWorkbenchItem(null)}
+                onSwipeMessage={handleSwipeMessage}
+                onPostCharacterMomentFromChat={handleCharacterPostMomentFromChat}
+                onDeleteCharacterMomentFromChat={handleDeleteCharacterMomentFromChat}
+                onTruncateAfterMessage={handleTruncateMessagesAfter}
+                onAddCustomMeme={handleAddCustomMeme}
+                onDeleteCustomMeme={handleDeleteCustomMeme}
+              />
+            )
+          )}
+
+          {wechatTab === 'contacts' && (
+            <ContactsScreen
+              character={activeChar}
+              characters={visibleCharacters}
+              groups={state.groups || []}
+              callRecords={state.callRecords}
+              memories={state.memories}
+              theme={state.theme}
+              onStartChat={charId => {
+                if (charId) {
+                  setState(prev => ({ ...prev, activeCharacterId: charId }));
+                }
+                setWechatTab('chat');
+                setActiveChatView('chat');
+              }}
+              onSelectGroup={groupId => {
+                setState(prev => ({ ...prev, activeGroupId: groupId }));
+                setWechatTab('chat');
+                setActiveChatView('group');
+              }}
+              onCreateGroup={() => {
+                setEditingGroup(null);
+                setCreateGroupModalOpen(true);
+              }}
+              onStartCall={(type, char) => {
+                sounds.unlockAudio();
+                setActiveCall({
+                  type,
+                  direction: 'outgoing',
+                  targetChar: char || activeChar,
+                  isMinimized: false,
+                });
+              }}
+              onDeleteCharacter={handleDeleteCharacter}
+              onEditCharacter={char => {
+                setCharacterToEdit(char);
+                setActiveSettingsTab('character');
+              }}
+              onAddNewCharacter={handleOpenAddNewCharacter}
+              onDeleteCallRecord={handleDeleteCallRecord}
+              onClearCallRecords={handleClearCallRecords}
+            />
+          )}
+
+          {wechatTab === 'discover' && (
+            <MomentsScreen
+              state={visibleState}
+              onUpdateMoments={handleUpdateMoments}
+              onCharacterPostMoment={handleCharacterPostMoment}
+              onUpdateMomentsCover={imageUrl =>
+                setState(prev => ({ ...prev, momentsCoverImage: imageUrl }))
+              }
+            />
+          )}
+
+          {wechatTab === 'me' && (
+            <MeScreen
+              state={visibleState}
+              onUpdateUserProfile={userProfile => setState(prev => ({ ...prev, userProfile }))}
+              onUpdateApiConfig={partial => handleUpdateApiConfig(partial)}
+              onOpenSettingsTab={tab => {
+                if (tab === 'character') {
+                  if (visibleCharacters.length > 0) {
+                    setCharacterToEdit(activeChar);
+                  } else {
+                    handleOpenAddNewCharacter();
+                    return;
+                  }
+                }
+                setActiveSettingsTab(tab);
+              }}
+            />
+          )}
+        </div>
+
+        <TabBar
+          activeTab={wechatTab}
+          onTabChange={handleTabChange}
+          unreadCount={0}
+          momentsHasNew={false}
+          theme={state.theme}
+        />
+      </div>
+
+      {activeSettingsTab && (
+        <SettingsModal
+          tab={activeSettingsTab}
+          state={visibleState}
+          characterToEdit={characterToEdit || activeChar}
+          onClose={() => {
+            setActiveSettingsTab(null);
+            setCharacterToEdit(null);
+          }}
+          onUpdateCharacter={handleSaveCharacter}
+          onDeleteCharacter={handleDeleteCharacter}
+          onUpdateMemories={mems => setState(prev => ({ ...prev, memories: mems }))}
+          onUpdateWorldBook={entries => setState(prev => ({ ...prev, worldBook: entries }))}
+          onImportWorldBookEntries={handleImportWorldBookEntries}
+          onUpdateApiConfig={cfg => handleUpdateApiConfig(cfg)}
+          onUpdateTheme={th => setState(prev => ({ ...prev, theme: th }))}
+          onRestoreState={restored => setState(restored)}
+          onUpdateWallet={(walletBalance, tx) =>
+            setState(prev => ({
+              ...prev,
+              walletBalance,
+              walletTransactions: [tx, ...prev.walletTransactions],
+            }))
+          }
+          onRemoveFavorite={id =>
+            setState(prev => ({
+              ...prev,
+              favorites: prev.favorites.filter(f => f.id !== id),
+            }))
+          }
+          onApplyCustomCss={css =>
+            setState(prev => ({ ...prev, appliedWorkbenchCss: css }))
+          }
+          onResetThemeAndCss={() =>
+            setState(prev => ({ ...prev, theme: defaultTheme, appliedWorkbenchCss: '' }))
+          }
+          onAddWorkbenchItem={item =>
+            setState(prev => ({
+              ...prev,
+              workbenchItems: [item, ...(prev.workbenchItems || [])],
+            }))
+          }
+          onToggleWorkbenchApplied={(id, applied) =>
+            setState(prev => ({
+              ...prev,
+              workbenchItems: (prev.workbenchItems || []).map(it =>
+                it.id === id ? { ...it, applied } : it
+              ),
+            }))
+          }
+          onDeleteWorkbenchItem={id =>
+            setState(prev => ({
+              ...prev,
+              pinnedWidgetId: prev.pinnedWidgetId === id ? undefined : prev.pinnedWidgetId,
+              workbenchItems: (prev.workbenchItems || []).filter(it => it.id !== id),
+            }))
+          }
+          onTogglePinWidget={handleTogglePinWidget}
+          onReferenceWorkbenchToChat={item => {
+            setQuotedWorkbenchItem(item);
+            setActiveSettingsTab(null);
+            setWechatTab('chat');
+            setActiveChatView('chat');
+          }}
+        />
+      )}
+
+      {viewingRedPacketMsg && (() => {
+        const rpOwnerId = viewingRedPacketMsg.senderCharacterId || viewingRedPacketMsg.characterId;
+        const rpOwnerChar = (rpOwnerId ? state.characters.find(c => c.id === rpOwnerId) : undefined) || activeChar;
+        return (
+          <RedPacketModal
+            message={viewingRedPacketMsg}
+            character={rpOwnerChar}
+            theme={state.theme}
+            onOpenRedPacket={handleOpenRedPacket}
+            onRejectRedPacket={handleRejectRedPacket}
+            onClose={() => setViewingRedPacketMsg(null)}
+          />
+        );
+      })()}
+
+      {sendRedPacketModalOpen && (
+        <SendRedPacketModal
+          character={activeChar}
+          currentBalance={state.walletBalance}
+          onSendRedPacket={handleSendRedPacket}
+          onClose={() => setSendRedPacketModalOpen(false)}
+        />
+      )}
+
+      {groupSendRedPacketOpen && activeGroup && (
+        <SendRedPacketModal
+          character={{ ...activeChar, name: activeGroup.name }}
+          currentBalance={state.walletBalance}
+          onSendRedPacket={handleSendGroupRedPacket}
+          onClose={() => setGroupSendRedPacketOpen(false)}
+        />
+      )}
+
+      {transferModalOpen && (
+        <TransferModal
+          character={activeChar}
+          currentBalance={state.walletBalance}
+          onSendTransfer={handleSendTransfer}
+          onClose={() => setTransferModalOpen(false)}
+        />
+      )}
+
+      {createGroupModalOpen && (
+        <CreateGroupModal
+          characters={visibleCharacters}
+          editingGroup={editingGroup}
+          theme={state.theme}
+          onSave={handleSaveGroup}
+          onClose={() => {
+            setCreateGroupModalOpen(false);
+            setEditingGroup(null);
+          }}
+        />
+      )}
+
+      {musicModalOpen && (
+        <MusicModal
+          characterName={
+            activeChatView === 'group' && activeGroup
+              ? activeGroup.name
+              : activeChar.name || 'TA'
+          }
+          playlist={state.musicPlaylist || []}
+          currentTrack={currentTrack}
+          isPlaying={isMusicPlaying}
+          kugouAuth={state.kugouAuth}
+          onUpdateKugouAuth={kugouAuth => setState(prev => ({ ...prev, kugouAuth }))}
+          onPlayTrack={(track, announce) => handlePlayTrack(track, announce)}
+          onAddToPlaylist={track =>
+            setState(prev => ({
+              ...prev,
+              musicPlaylist: (prev.musicPlaylist || []).some(t => t.id === track.id)
+                ? prev.musicPlaylist
+                : [track, ...(prev.musicPlaylist || [])],
+            }))
+          }
+          onRemoveFromPlaylist={trackId =>
+            setState(prev => ({
+              ...prev,
+              musicPlaylist: (prev.musicPlaylist || []).filter(t => t.id !== trackId),
+            }))
+          }
+          onClose={() => setMusicModalOpen(false)}
+        />
+      )}
+    </PhoneFrame>
+  );
+}

@@ -1,0 +1,1475 @@
+import React from 'react';
+import { ApiConfig, ApiProviderType, AppState, ConnectionProfile, ImageGenProviderType, SttProviderType, TtsProviderType } from '../types';
+import {
+  ArrowLeft, Cpu, Globe, Key, CheckCircle2, AlertCircle, Loader2,
+  Zap, Volume2, Image as ImageIcon, RefreshCw,
+  BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw
+} from 'lucide-react';
+import { testApiConnection, normalizeApiUrl, fetchAvailableModels, generateImageFromConfig } from '../utils/ai';
+import { DEFAULT_MINIMAX_VOICE_RULE } from '../utils/stDefaults';
+import {
+  sounds,
+  fetchEdgeVoices,
+  fetchMinimaxModels,
+  fetchMinimaxVoices,
+  EdgeVoiceItem,
+  MinimaxVoiceItem,
+  MinimaxModelItem,
+} from '../utils/audio';
+
+interface Props {
+  config: ApiConfig;
+  state?: AppState;
+  onSave: (config: ApiConfig) => void;
+  onClose: () => void;
+}
+
+export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) => {
+  const [formData, setFormData] = React.useState<ApiConfig>({
+    ...config,
+    apiType: config.apiType || 'openai',
+    topP: config.topP ?? 0.9,
+    topK: config.topK ?? 0,
+    repetitionPenalty: config.repetitionPenalty ?? 1.0,
+    frequencyPenalty: config.frequencyPenalty ?? 0,
+    presencePenalty: config.presencePenalty ?? 0,
+    maxTokens: config.maxTokens ?? 600,
+    worldBookScanDepth: config.worldBookScanDepth ?? 4,
+    authorNote: config.authorNote ?? '',
+    authorNoteDepth: config.authorNoteDepth ?? 2,
+    stripThoughtTags: config.stripThoughtTags ?? true,
+    connectionProfiles: config.connectionProfiles ?? [],
+    ttsProvider: config.ttsProvider || 'edge',
+    edgeVoice: config.edgeVoice || 'zh-CN-YunxiNeural',
+    edgeRate: config.edgeRate || '+0%',
+    edgePitch: config.edgePitch || '+0Hz',
+    minimaxApiKey: config.minimaxApiKey || '',
+    minimaxGroupId: config.minimaxGroupId || '',
+    minimaxEndpoint: config.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
+    minimaxModel: config.minimaxModel || 'speech-02-hd',
+    minimaxVoiceId: config.minimaxVoiceId || 'male-qn-qingse',
+    minimaxSpeed: config.minimaxSpeed ?? 1.0,
+    minimaxPitch: config.minimaxPitch ?? 0,
+    minimaxEmotion: config.minimaxEmotion || 'auto',
+    minimaxPromptRule: config.minimaxPromptRule ?? DEFAULT_MINIMAX_VOICE_RULE,
+    minimaxSingEnabled: config.minimaxSingEnabled ?? true,
+    minimaxMusicModel: config.minimaxMusicModel || 'music-1.5',
+    ttsCustomVoiceId: config.ttsCustomVoiceId || '',
+    sttProvider: config.sttProvider || 'browser',
+    sttEndpoint: config.sttEndpoint || '',
+    sttModel: config.sttModel || 'whisper-1',
+    sttApiKey: config.sttApiKey || '',
+    imageProvider: config.imageProvider || 'pollinations',
+    imageEndpoint: config.imageEndpoint || '',
+    imageApiKey: config.imageApiKey || '',
+    imageModel: config.imageModel || 'flux',
+    imageSize: config.imageSize || '768x1024',
+    enableTestAssistant: Boolean(config.enableTestAssistant),
+    enableProactiveMessage: config.enableProactiveMessage !== false,
+    proactiveIntervalMinutes: config.proactiveIntervalMinutes || 15,
+  });
+  const [activeTab, setActiveTab] = React.useState<'chat' | 'voice' | 'vision'>('chat');
+  const [testing, setTesting] = React.useState(false);
+  const [fetchingModels, setFetchingModels] = React.useState(false);
+  const [availableModels, setAvailableModels] = React.useState<string[]>([]);
+  const [modelsError, setModelsError] = React.useState<string | null>(null);
+  const [profileNameInput, setProfileNameInput] = React.useState('');
+  const [testResult, setTestResult] = React.useState<{
+    success: boolean;
+    message: string;
+    latencyMs: number;
+  } | null>(null);
+  const [savedTip, setSavedTip] = React.useState(false);
+
+  // TTS 状态
+  const [edgeVoices, setEdgeVoices] = React.useState<EdgeVoiceItem[]>([]);
+  const [loadingEdgeVoices, setLoadingEdgeVoices] = React.useState(false);
+  const [edgeVoiceLocaleFilter, setEdgeVoiceLocaleFilter] = React.useState<'zh' | 'all'>('zh');
+  const [edgeVoiceSearch, setEdgeVoiceSearch] = React.useState('');
+  const [minimaxModels, setMinimaxModels] = React.useState<MinimaxModelItem[]>([]);
+  const [minimaxVoices, setMinimaxVoices] = React.useState<MinimaxVoiceItem[]>([]);
+  const [loadingMinimaxModels, setLoadingMinimaxModels] = React.useState(false);
+  const [loadingMinimaxVoices, setLoadingMinimaxVoices] = React.useState(false);
+  const [ttsStatusMsg, setTtsStatusMsg] = React.useState<string | null>(null);
+  const [ttsSampleText, setTtsSampleText] = React.useState('你好呀，今天过得开心吗？一直都在想你。');
+  const [isTestingTts, setIsTestingTts] = React.useState(false);
+  const [isTestingSing, setIsTestingSing] = React.useState(false);
+
+  // 画图测试状态
+  const [testingImageGen, setTestingImageGen] = React.useState(false);
+  const [testImageResult, setTestImageResult] = React.useState<{ url?: string; error?: string } | null>(null);
+
+  const handleChange = (field: keyof ApiConfig, value: unknown) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleLoadEdgeVoices = React.useCallback(async () => {
+    setLoadingEdgeVoices(true);
+    setTtsStatusMsg(null);
+    try {
+      const res = await fetchEdgeVoices();
+      setEdgeVoices(res.voices);
+      if (res.warning) {
+        setTtsStatusMsg(res.warning);
+      } else {
+        setTtsStatusMsg(`已加载全部 ${res.voices.length} 个 EdgeTTS 神经网络音色（免费直连）`);
+      }
+    } catch {
+      setTtsStatusMsg('加载 EdgeTTS 音色失败，请检查网络或服务状态');
+    } finally {
+      setLoadingEdgeVoices(false);
+    }
+  }, []);
+
+  const handleLoadMinimaxModels = React.useCallback(async () => {
+    setLoadingMinimaxModels(true);
+    setTtsStatusMsg(null);
+    try {
+      const list = await fetchMinimaxModels();
+      setMinimaxModels(list);
+      setTtsStatusMsg(`已拉取 ${list.length} 个 MiniMax 官方语音模型`);
+    } catch {
+      setTtsStatusMsg('拉取 MiniMax 模型列表失败');
+    } finally {
+      setLoadingMinimaxModels(false);
+    }
+  }, []);
+
+  const handleLoadMinimaxVoices = React.useCallback(async () => {
+    setLoadingMinimaxVoices(true);
+    setTtsStatusMsg(null);
+    try {
+      const res = await fetchMinimaxVoices(
+        formData.minimaxApiKey || '',
+        formData.minimaxGroupId || '',
+        formData.minimaxEndpoint || ''
+      );
+      setMinimaxVoices(res.voices);
+      if (res.warning) {
+        setTtsStatusMsg(res.warning);
+      } else {
+        setTtsStatusMsg(`已加载全部 ${res.voices.length} 个 MiniMax 音色（含系统/复刻/生成音色）`);
+      }
+    } catch {
+      setTtsStatusMsg('拉取 MiniMax 音色失败');
+    } finally {
+      setLoadingMinimaxVoices(false);
+    }
+  }, [formData.minimaxApiKey, formData.minimaxGroupId, formData.minimaxEndpoint]);
+
+  // 切换到语音 Tab 时自动加载对应音色与模型
+  React.useEffect(() => {
+    if (activeTab === 'voice') {
+      if (edgeVoices.length === 0) {
+        handleLoadEdgeVoices();
+      }
+      if (minimaxModels.length === 0) {
+        handleLoadMinimaxModels();
+      }
+      if (minimaxVoices.length === 0) {
+        handleLoadMinimaxVoices();
+      }
+    }
+  }, [activeTab, edgeVoices.length, minimaxModels.length, minimaxVoices.length, handleLoadEdgeVoices, handleLoadMinimaxModels, handleLoadMinimaxVoices]);
+
+  const filteredEdgeVoices = React.useMemo(() => {
+    return edgeVoices.filter(v => {
+      if (edgeVoiceLocaleFilter === 'zh' && !v.Locale.toLowerCase().startsWith('zh')) {
+        return false;
+      }
+      if (edgeVoiceSearch.trim()) {
+        const q = edgeVoiceSearch.trim().toLowerCase();
+        return (
+          v.ShortName.toLowerCase().includes(q) ||
+          v.FriendlyName.toLowerCase().includes(q) ||
+          v.Locale.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [edgeVoices, edgeVoiceLocaleFilter, edgeVoiceSearch]);
+
+  const handleTestTts = async () => {
+    if (isTestingTts) {
+      sounds.stopSpeaking();
+      setIsTestingTts(false);
+      return;
+    }
+    setIsTestingSing(false);
+    setIsTestingTts(true);
+    setTtsStatusMsg(null);
+    await sounds.speakText(
+      ttsSampleText,
+      formData,
+      () => setIsTestingTts(false),
+      err => {
+        setTtsStatusMsg(err);
+        setIsTestingTts(false);
+      }
+    );
+  };
+
+  const handleTestMiniMaxSing = async () => {
+    if (isTestingSing) {
+      sounds.stopSpeaking();
+      setIsTestingSing(false);
+      return;
+    }
+    setIsTestingTts(false);
+    setIsTestingSing(true);
+    setTtsStatusMsg('正在调用 MiniMax 音乐/语音生成试听唱歌片段...');
+    await sounds.singWithMiniMax({
+      lyrics: '晚风轻轻吹过窗台，月光落进你的眼睛里，不管今天有多累，我都会一直陪着你。',
+      stylePrompt: '温柔治愈系吉他民谣女声/男声清唱，暖调浪漫抒情',
+      apiConfig: formData,
+      onEnd: () => setIsTestingSing(false),
+      onError: err => {
+        setTtsStatusMsg(`MiniMax 唱歌生成提示：${err}`);
+        setIsTestingSing(false);
+      },
+    });
+  };
+
+  const handleSaveConnectionProfile = () => {
+    const name = profileNameInput.trim() || `${formData.apiType || 'api'} · ${formData.modelName || '未命名'}`;
+    const newProfile: ConnectionProfile = {
+      id: 'prof_' + Date.now(),
+      name,
+      apiType: formData.apiType || 'openai',
+      chatEndpoint: formData.chatEndpoint,
+      modelName: formData.modelName,
+      apiKey: formData.apiKey,
+    };
+    handleChange('connectionProfiles', [newProfile, ...(formData.connectionProfiles || [])]);
+    setProfileNameInput('');
+  };
+
+  const handleApplyConnectionProfile = (p: ConnectionProfile) => {
+    setFormData(prev => ({
+      ...prev,
+      mode: 'api',
+      apiType: p.apiType,
+      chatEndpoint: p.chatEndpoint,
+      modelName: p.modelName,
+      apiKey: p.apiKey,
+    }));
+  };
+
+  const handleDeleteConnectionProfile = (id: string) => {
+    handleChange(
+      'connectionProfiles',
+      (formData.connectionProfiles || []).filter(p => p.id !== id)
+    );
+  };
+
+  const handleBlurEndpoint = () => {
+    if (formData.chatEndpoint) {
+      const normalized = normalizeApiUrl(formData.chatEndpoint, formData.apiType || 'openai');
+      if (normalized !== formData.chatEndpoint) {
+        handleChange('chatEndpoint', normalized);
+      }
+    }
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    setModelsError(null);
+    const res = await fetchAvailableModels(formData.chatEndpoint, formData.apiKey, formData.apiType || 'openai');
+    setFetchingModels(false);
+    if (res.success) {
+      setAvailableModels(res.models);
+      if (!formData.modelName && res.models.length > 0) {
+        handleChange('modelName', res.models[0]);
+      }
+    } else {
+      setModelsError(res.error || '拉取失败');
+    }
+  };
+
+  const handleTest = async () => {
+    setTesting(true);
+    setTestResult(null);
+    const result = await testApiConnection(
+      formData.chatEndpoint,
+      formData.modelName,
+      formData.apiKey,
+      formData.temperature,
+      formData.apiType || 'openai'
+    );
+    setTestResult(result);
+    setTesting(false);
+  };
+
+  const handleSave = () => {
+    onSave(formData);
+    setSavedTip(true);
+    setTimeout(() => setSavedTip(false), 2000);
+  };
+
+  const providerOptions: { id: ApiProviderType; label: string }[] = [
+    { id: 'openai', label: 'Chat Completion (OpenAI兼容)' },
+    { id: 'claude', label: 'Claude (Anthropic)' },
+    { id: 'gemini', label: 'Google Gemini' },
+    { id: 'ollama', label: 'Ollama 本地模型' },
+    { id: 'custom', label: '自定义反代/中转' },
+  ];
+
+  const applyQuickPreset = (preset: { type: ApiProviderType; url: string; model: string }) => {
+    setFormData(prev => ({
+      ...prev,
+      mode: 'api',
+      apiType: preset.type,
+      chatEndpoint: preset.url,
+      modelName: preset.model,
+    }));
+  };
+
+  const cardClass = 'p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-4';
+
+  return (
+    <div className="flex flex-col h-full bg-transparent text-slate-800">
+      {/* 顶栏 */}
+      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={onClose}
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-blue-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+          >
+            <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
+            <span className="text-xs font-semibold">返回</span>
+          </button>
+          <div className="w-[1px] h-4 bg-white/60 mx-0.5" />
+          <Cpu className="w-4 h-4 text-blue-600" />
+          <h2 className="font-bold text-sm text-slate-800">接口与语音配置</h2>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* 模式选择切换：本地模式 vs 接口模式 */}
+        <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
+          <label className="text-xs font-semibold text-slate-700 block">运行模式选择</label>
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => handleChange('mode', 'local')}
+              className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                formData.mode === 'local'
+                  ? 'border-sky-500 bg-sky-50/75 ring-2 ring-sky-500/20'
+                  : 'border-white/75 bg-white/55 hover:bg-white/80'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-bold text-xs text-slate-800">本地模式 (离线)</span>
+                {formData.mode === 'local' && <CheckCircle2 className="w-4 h-4 text-sky-600" />}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-tight">
+                不联网，基于内置人设词库与记忆回话。
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleChange('mode', 'api')}
+              className={`p-3 rounded-2xl border text-left transition-all cursor-pointer ${
+                formData.mode === 'api'
+                  ? 'border-blue-500 bg-blue-50/75 ring-2 ring-blue-500/20'
+                  : 'border-white/75 bg-white/55 hover:bg-white/80'
+              }`}
+            >
+              <div className="flex items-center justify-between mb-1">
+                <span className="font-bold text-xs text-slate-800">接口模式 (联网)</span>
+                {formData.mode === 'api' && <CheckCircle2 className="w-4 h-4 text-blue-600" />}
+              </div>
+              <p className="text-[11px] text-slate-500 leading-tight">
+                直连外部模型 API
+              </p>
+            </button>
+          </div>
+
+          <div className="pt-2 border-t border-white/60 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700">功能测试小助手</span>
+              <button
+                type="button"
+                onClick={() => handleChange('enableTestAssistant', !formData.enableTestAssistant)}
+                className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                  formData.enableTestAssistant ? 'bg-sky-500' : 'bg-slate-300'
+                }`}
+              >
+                <div
+                  className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                    formData.enableTestAssistant ? 'translate-x-4.5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-slate-700">不定时主动发消息（24h未回停止）</span>
+              <button
+                type="button"
+                onClick={() => handleChange('enableProactiveMessage', !formData.enableProactiveMessage)}
+                className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer ${
+                  formData.enableProactiveMessage ? 'bg-emerald-500' : 'bg-slate-300'
+                }`}
+              >
+                <div
+                  className={`w-4.5 h-4.5 rounded-full bg-white shadow transition-transform ${
+                    formData.enableProactiveMessage ? 'translate-x-4.5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {formData.enableProactiveMessage && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                <span>平均间隔 ({formData.proactiveIntervalMinutes || 15} 分钟)</span>
+                <input
+                  type="range"
+                  min={2}
+                  max={60}
+                  step={1}
+                  value={formData.proactiveIntervalMinutes || 15}
+                  onChange={e => handleChange('proactiveIntervalMinutes', Number(e.target.value))}
+                  className="w-32 accent-emerald-600 cursor-pointer"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* 子 Tab 切换 */}
+        <div className="grid grid-cols-3 gap-1 p-1 bg-white/45 backdrop-blur-md border border-white/60 rounded-2xl text-[11px]">
+          <button
+            onClick={() => setActiveTab('chat')}
+            className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'chat' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Cpu className="w-3.5 h-3.5" />
+            <span>连接API</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('voice')}
+            className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'voice' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Volume2 className="w-3.5 h-3.5" />
+            <span>语音设置</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('vision')}
+            className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
+              activeTab === 'vision' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <ImageIcon className="w-3.5 h-3.5" />
+            <span>画图识图</span>
+          </button>
+        </div>
+
+        {activeTab === 'chat' && (
+          <div className={cardClass}>
+            <div>
+              <label className="text-xs font-semibold text-slate-700 block mb-1">
+                API 来源协议 (Chat Completion Source)
+              </label>
+              <select
+                value={formData.apiType || 'openai'}
+                onChange={e => handleChange('apiType', e.target.value as ApiProviderType)}
+                className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 outline-none focus:border-blue-500"
+              >
+                {providerOptions.map(opt => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+                  <Globe className="w-3.5 h-3.5 text-slate-400" />
+                  反代 / 接口地址 (Endpoint URL)
+                </label>
+                <span className="text-[10px] text-slate-500">自动补全路径</span>
+              </div>
+              <input
+                type="text"
+                value={formData.chatEndpoint}
+                onChange={e => handleChange('chatEndpoint', e.target.value)}
+                onBlur={handleBlurEndpoint}
+                placeholder="例如: https://api.deepseek.com/v1/chat/completions"
+                className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+              />
+              <div className="flex flex-wrap gap-1.5 mt-2 text-[10px] text-slate-600">
+                <span className="text-slate-500 py-0.5">常用预设:</span>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'openai', url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  DeepSeek
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'openai', url: 'https://api.siliconflow.cn/v1/chat/completions', model: 'deepseek-ai/DeepSeek-V3' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  硅基流动
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'openai', url: 'https://openrouter.ai/api/v1/chat/completions', model: 'anthropic/claude-3.5-sonnet' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  OpenRouter
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'claude', url: 'https://api.anthropic.com/v1/messages', model: 'claude-3-5-sonnet-20241022' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  Claude
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'gemini', url: 'https://generativelanguage.googleapis.com/v1beta', model: 'gemini-2.0-flash' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  Gemini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyQuickPreset({ type: 'ollama', url: 'http://localhost:11434/v1/chat/completions', model: 'qwen2.5:7b' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  Ollama本地
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-slate-700 flex items-center gap-1 mb-1">
+                <Key className="w-3.5 h-3.5 text-slate-400" />
+                API Key (钥匙)
+              </label>
+              <input
+                type="password"
+                value={formData.apiKey}
+                onChange={e => handleChange('apiKey', e.target.value)}
+                placeholder="sk-..."
+                className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs font-semibold text-slate-700">模型名 (Model Name)</label>
+                <button
+                  type="button"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels || !formData.chatEndpoint}
+                  className="text-[11px] text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1 disabled:opacity-45 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${fetchingModels ? 'animate-spin' : ''}`} />
+                  <span>{fetchingModels ? '拉取中...' : '拉取可用模型列表'}</span>
+                </button>
+              </div>
+              <input
+                type="text"
+                value={formData.modelName}
+                onChange={e => handleChange('modelName', e.target.value)}
+                placeholder="例如: deepseek-chat, claude-3-5-sonnet, gpt-4o..."
+                className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+              />
+
+              {availableModels.length > 0 && (
+                <div className="mt-2">
+                  <select
+                    value={formData.modelName}
+                    onChange={e => handleChange('modelName', e.target.value)}
+                    className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50/75 text-xs font-mono text-blue-900 outline-none"
+                  >
+                    <option value="">-- 从拉取到的 {availableModels.length} 个模型中选择 --</option>
+                    {availableModels.map(m => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {modelsError && (
+                <div className="mt-1.5 text-[11px] text-rose-600 bg-rose-50/90 px-2.5 py-1.5 rounded-lg">
+                  {modelsError}
+                </div>
+              )}
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={handleTest}
+                disabled={testing || !formData.chatEndpoint}
+                className="w-full py-2.5 rounded-xl border border-blue-200/80 bg-blue-50/80 hover:bg-blue-100 text-blue-700 text-xs font-medium flex items-center justify-center gap-2 transition-all active:scale-[0.99] disabled:opacity-50 cursor-pointer"
+              >
+                {testing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Zap className="w-4 h-4" />}
+                <span>{testing ? '正在测试...' : '测试连接'}</span>
+              </button>
+
+              {testResult && (
+                <div
+                  className={`mt-3 p-3 rounded-xl text-xs leading-relaxed flex items-start gap-2 ${
+                    testResult.success
+                      ? 'bg-emerald-50/90 text-emerald-900 border border-emerald-200'
+                      : 'bg-rose-50/90 text-rose-900 border border-rose-200'
+                  }`}
+                >
+                  {testResult.success ? (
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  )}
+                  <div>
+                    <div className="font-semibold">
+                      {testResult.success ? `测试通过 (${testResult.latencyMs}ms)` : '连接测试失败'}
+                    </div>
+                    <div className="text-[11px] mt-0.5 break-all">{testResult.message}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-white/60 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-700">连接配置预设槽 (Connection Profiles)</span>
+                <span className="text-[10px] text-slate-500">多中转/模型一键切换</span>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={profileNameInput}
+                  onChange={e => setProfileNameInput(e.target.value)}
+                  placeholder="预设名 (如: DeepSeek中转)"
+                  className="flex-1 px-3 py-1.5 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 outline-none focus:border-blue-500"
+                />
+                <button
+                  type="button"
+                  onClick={handleSaveConnectionProfile}
+                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <BookmarkPlus className="w-3.5 h-3.5" />
+                  <span>存为预设</span>
+                </button>
+              </div>
+              {(formData.connectionProfiles || []).length > 0 && (
+                <div className="space-y-1.5 max-h-32 overflow-y-auto">
+                  {(formData.connectionProfiles || []).map(prof => (
+                    <div
+                      key={prof.id}
+                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/75 border border-white/80 text-xs"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => handleApplyConnectionProfile(prof)}
+                        className="flex-1 text-left truncate hover:text-blue-600 font-medium cursor-pointer"
+                        title="点击载入此连接预设"
+                      >
+                        {prof.name} <span className="text-[10px] text-slate-400 font-mono">({prof.modelName || prof.apiType})</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteConnectionProfile(prof.id)}
+                        className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                        title="删除预设"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'voice' && (
+          <div className="space-y-4">
+            {/* 语音引擎选择 */}
+            <div className={cardClass}>
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold text-slate-700">语音合成引擎 (TTS Provider)</label>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { id: 'edge' as TtsProviderType, title: 'EdgeTTS (免费推荐)', desc: '已内置配置，支持男女分声线神经音色' },
+                  { id: 'minimax' as TtsProviderType, title: 'MiniMax 语音', desc: '超拟人高表现力语音，支持复刻音色' },
+                  { id: 'custom' as TtsProviderType, title: '自定义 OpenAI 语音', desc: 'OpenAI Speech / GPT-SoVITS' },
+                  { id: 'browser' as TtsProviderType, title: '浏览器原生朗读', desc: '纯离线本地系统语音库' },
+                ].map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleChange('ttsProvider', item.id)}
+                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                      (formData.ttsProvider || 'edge') === item.id
+                        ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-500/20'
+                        : 'border-white/80 bg-white/55 hover:bg-white/80'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800">{item.title}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">{item.desc}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* EdgeTTS 配置面板 */}
+            {(formData.ttsProvider || 'edge') === 'edge' && (
+              <div className={cardClass}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-800">EdgeTTS 音色配置（男女声线分明）</h3>
+                    <p className="text-[10px] text-slate-500">支持男声/女声/方言神经音色，选即生效</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadEdgeVoices}
+                    disabled={loadingEdgeVoices}
+                    className="px-2.5 py-1.5 rounded-xl bg-blue-50/90 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer border border-blue-200/70"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${loadingEdgeVoices ? 'animate-spin' : ''}`} />
+                    <span>{loadingEdgeVoices ? '加载中...' : '加载全部音色'}</span>
+                  </button>
+                </div>
+
+                {/* 语种筛选 + 搜索 */}
+                <div className="flex items-center gap-2">
+                  <div className="flex p-0.5 rounded-xl bg-white/60 border border-white/80 text-[10px] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setEdgeVoiceLocaleFilter('zh')}
+                      className={`px-2 py-1 rounded-lg font-medium cursor-pointer ${
+                        edgeVoiceLocaleFilter === 'zh' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      中文音色
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setEdgeVoiceLocaleFilter('all')}
+                      className={`px-2 py-1 rounded-lg font-medium cursor-pointer ${
+                        edgeVoiceLocaleFilter === 'all' ? 'bg-blue-600 text-white' : 'text-slate-600'
+                      }`}
+                    >
+                      全部 ({edgeVoices.length})
+                    </button>
+                  </div>
+                  <input
+                    type="text"
+                    value={edgeVoiceSearch}
+                    onChange={e => setEdgeVoiceSearch(e.target.value)}
+                    placeholder="搜索音色名 / 地区..."
+                    className="flex-1 px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                {/* 下拉选择全部加载出的音色 */}
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                    选择 EdgeTTS 音色 ({filteredEdgeVoices.length} 个可选)
+                  </label>
+                  <select
+                    value={formData.edgeVoice || 'zh-CN-YunxiNeural'}
+                    onChange={e => handleChange('edgeVoice', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    {filteredEdgeVoices.length === 0 ? (
+                      <option value={formData.edgeVoice || 'zh-CN-YunxiNeural'}>
+                        {formData.edgeVoice || 'zh-CN-YunxiNeural'}
+                      </option>
+                    ) : (
+                      filteredEdgeVoices.map(v => (
+                        <option key={v.ShortName} value={v.ShortName}>
+                          [{v.Gender === 'Female' ? '女' : '男'} · {v.Locale}] {v.ShortName} — {v.FriendlyName}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                </div>
+
+                {/* 语速与音调 */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600 block mb-1">语速 (Rate)</label>
+                    <select
+                      value={formData.edgeRate || '+0%'}
+                      onChange={e => handleChange('edgeRate', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none"
+                    >
+                      {['-30%', '-20%', '-10%', '+0%', '+10%', '+20%', '+30%'].map(r => (
+                        <option key={r} value={r}>{r}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-medium text-slate-600 block mb-1">音调 (Pitch)</label>
+                    <select
+                      value={formData.edgePitch || '+0Hz'}
+                      onChange={e => handleChange('edgePitch', e.target.value)}
+                      className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none"
+                    >
+                      {['-20Hz', '-10Hz', '-5Hz', '+0Hz', '+5Hz', '+10Hz', '+20Hz'].map(p => (
+                        <option key={p} value={p}>{p}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* MiniMax 语音配置面板 */}
+            {formData.ttsProvider === 'minimax' && (
+              <div className={cardClass}>
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-bold text-slate-800">MiniMax 语音接口与音色库</h3>
+                    <p className="text-[10px] text-slate-500">支持拉取语音模型、官方及个人复刻全部音色</p>
+                  </div>
+                  <div className="flex items-center gap-1 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => handleChange('minimaxEndpoint', 'https://api.minimax.chat/v1/t2a_v2')}
+                      className="px-2 py-0.5 rounded bg-white/80 border border-white text-slate-600 hover:text-blue-600 cursor-pointer"
+                    >
+                      国内版
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleChange('minimaxEndpoint', 'https://api.minimaxi.com/v1/t2a_v2')}
+                      className="px-2 py-0.5 rounded bg-white/80 border border-white text-slate-600 hover:text-blue-600 cursor-pointer"
+                    >
+                      海外版
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">MiniMax 接口地址 (t2a_v2)</label>
+                  <input
+                    type="text"
+                    value={formData.minimaxEndpoint || ''}
+                    onChange={e => handleChange('minimaxEndpoint', e.target.value)}
+                    placeholder="https://api.minimax.chat/v1/t2a_v2"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="col-span-2">
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">MiniMax API Key</label>
+                    <input
+                      type="password"
+                      value={formData.minimaxApiKey || ''}
+                      onChange={e => handleChange('minimaxApiKey', e.target.value)}
+                      placeholder="输入 MiniMax API Key..."
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">GroupId (选填)</label>
+                    <input
+                      type="text"
+                      value={formData.minimaxGroupId || ''}
+                      onChange={e => handleChange('minimaxGroupId', e.target.value)}
+                      placeholder="可选"
+                      className="w-full px-2.5 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
+                {/* 拉取模型 */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-700">语音模型 (Model)</label>
+                    <button
+                      type="button"
+                      onClick={handleLoadMinimaxModels}
+                      disabled={loadingMinimaxModels}
+                      className="text-[11px] text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingMinimaxModels ? 'animate-spin' : ''}`} />
+                      <span>拉取模型</span>
+                    </button>
+                  </div>
+                  <select
+                    value={formData.minimaxModel || 'speech-02-hd'}
+                    onChange={e => handleChange('minimaxModel', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    {(minimaxModels.length > 0
+                      ? minimaxModels
+                      : [{ id: 'speech-02-hd', name: 'speech-02-hd (高音质旗舰)' }, { id: 'speech-02-turbo', name: 'speech-02-turbo (低延迟极速)' }]
+                    ).map(m => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 拉取全部音色 */}
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      音色列表 ({minimaxVoices.length} 个已加载)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleLoadMinimaxVoices}
+                      disabled={loadingMinimaxVoices}
+                      className="text-[11px] text-blue-600 hover:text-blue-700 font-medium flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${loadingMinimaxVoices ? 'animate-spin' : ''}`} />
+                      <span>{loadingMinimaxVoices ? '拉取中...' : '拉取全部音色'}</span>
+                    </button>
+                  </div>
+                  <select
+                    value={formData.minimaxVoiceId || 'male-qn-qingse'}
+                    onChange={e => handleChange('minimaxVoiceId', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    {minimaxVoices.map(v => (
+                      <option key={v.voice_id} value={v.voice_id}>
+                        [{v.category === 'cloning' ? '复刻' : v.category === 'generation' ? '生成' : '系统'}] {v.voice_name} ({v.voice_id})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* 语速、音调与情绪情感 */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">语速 (Speed):</span>
+                      <span className="font-mono font-bold text-blue-600">{formData.minimaxSpeed ?? 1.0}x</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.0}
+                      step={0.05}
+                      value={formData.minimaxSpeed ?? 1.0}
+                      onChange={e => handleChange('minimaxSpeed', parseFloat(e.target.value))}
+                      className="w-full accent-blue-600 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">音高微调 (Pitch):</span>
+                      <span className="font-mono font-bold text-blue-600">{formData.minimaxPitch ?? 0}</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={1}
+                      value={formData.minimaxPitch ?? 0}
+                      onChange={e => handleChange('minimaxPitch', parseInt(e.target.value, 10))}
+                      className="w-full accent-blue-600 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">默认情绪 (Emotion)</label>
+                    <select
+                      value={formData.minimaxEmotion || 'auto'}
+                      onChange={e => handleChange('minimaxEmotion', e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
+                    >
+                      {[
+                        { id: 'auto', label: '自动识别情绪 (auto)' },
+                        { id: 'happy', label: '开心愉悦 (happy)' },
+                        { id: 'sad', label: '低落轻柔 (sad)' },
+                        { id: 'angry', label: '生气傲娇 (angry)' },
+                        { id: 'calm', label: '平静温和 (calm)' },
+                        { id: 'fluent', label: '生动流畅 (fluent)' },
+                        { id: 'surprised', label: '惊喜雀跃 (surprised)' },
+                        { id: 'neutral', label: '自然中性 (neutral)' },
+                      ].map(em => (
+                        <option key={em.id} value={em.id}>{em.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">唱歌音乐模型</label>
+                    <select
+                      value={formData.minimaxMusicModel || 'music-1.5'}
+                      onChange={e => handleChange('minimaxMusicModel', e.target.value)}
+                      className="w-full px-2.5 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    >
+                      <option value="music-1.5">music-1.5 (高音质人声演唱)</option>
+                      <option value="music-01">music-01 (经典流行演唱)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {/* MiniMax 唱歌开关与可编辑生成规则 */}
+                <div className="p-3 rounded-2xl bg-white/70 border border-white/85 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                        <Music className="w-3.5 h-3.5 text-rose-500" />
+                        <span>允许角色用 MiniMax 语音唱歌</span>
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        开启后，AI 可输出 [SING:歌名|曲风]歌词[/SING]，点击聊天卡片直接演唱播放
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={formData.minimaxSingEnabled !== false}
+                      onChange={e => handleChange('minimaxSingEnabled', e.target.checked)}
+                      className="w-4 h-4 accent-blue-600 cursor-pointer shrink-0"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-[11px] font-semibold text-slate-700">
+                        MiniMax 语音与唱歌生成提示词 / 规则（可自由编辑）
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => handleChange('minimaxPromptRule', DEFAULT_MINIMAX_VOICE_RULE)}
+                        className="text-[10px] text-blue-600 hover:underline flex items-center gap-1 cursor-pointer"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>恢复默认规则</span>
+                      </button>
+                    </div>
+                    <textarea
+                      value={formData.minimaxPromptRule ?? DEFAULT_MINIMAX_VOICE_RULE}
+                      onChange={e => handleChange('minimaxPromptRule', e.target.value)}
+                      rows={5}
+                      placeholder="在这里自定义告诉 AI 什么时候发语音、怎么断句、什么场景下用 [SING:歌名|曲风]...[/SING] 给你唱歌..."
+                      className="w-full p-2.5 rounded-xl border border-white/85 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500 resize-y leading-relaxed"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={handleTestMiniMaxSing}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-all ${
+                        isTestingSing
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                      }`}
+                    >
+                      {isTestingSing ? <Square className="w-3 h-3 fill-current" /> : <Music className="w-3.5 h-3.5" />}
+                      <span>{isTestingSing ? '停止试听唱歌' : '试听 MiniMax 唱歌'}</span>
+                    </button>
+                    <span className="text-[10px] text-slate-500">
+                      若账号未开通 music 模型将自动回退 MiniMax 语音吟唱
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 自定义音色 ID + 通用自定义 TTS 端点 */}
+            {formData.ttsProvider === 'custom' && (
+              <div className={cardClass}>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    自定义语音合成 API 地址 (OpenAI Speech / GPT-SoVITS)
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.voiceEndpoint || ''}
+                    onChange={e => handleChange('voiceEndpoint', e.target.value)}
+                    placeholder="例如: https://api.openai.com/v1/audio/speech"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-slate-700 block mb-1">
+                    语音 API 钥匙 (选填)
+                  </label>
+                  <input
+                    type="password"
+                    value={formData.voiceApiKey || ''}
+                    onChange={e => handleChange('voiceApiKey', e.target.value)}
+                    placeholder="留空则复用主 API Key"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 自定义音色 ID 输入（EdgeTTS / MiniMax 语音 / Custom 通用覆盖） */}
+            {(formData.ttsProvider || 'edge') !== 'browser' && (
+              <div className={cardClass}>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-700">
+                      自定义音色 ID (Custom Voice ID · 选填覆盖)
+                    </label>
+                    {formData.ttsCustomVoiceId?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleChange('ttsCustomVoiceId', '')}
+                        className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                      >
+                        清空使用上方选择
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={formData.ttsCustomVoiceId || ''}
+                    onChange={e => handleChange('ttsCustomVoiceId', e.target.value)}
+                    placeholder="填入任意自定义/复刻 Voice ID（填写后优先于上方列表）..."
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+
+                {/* 语音试听卡片 */}
+                <div className="pt-2 border-t border-white/60 space-y-2">
+                  <label className="text-[11px] font-semibold text-slate-700 block">音色试听测试</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={ttsSampleText}
+                      onChange={e => setTtsSampleText(e.target.value)}
+                      placeholder="输入试听文本..."
+                      className="flex-1 px-3 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleTestTts}
+                      className="px-3.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer shrink-0 shadow-sm"
+                    >
+                      {isTestingTts ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                      <span>{isTestingTts ? '停止' : '试听'}</span>
+                    </button>
+                  </div>
+                  {ttsStatusMsg && (
+                    <div className="text-[11px] text-slate-600 bg-white/70 px-3 py-1.5 rounded-xl border border-white/80">
+                      {ttsStatusMsg}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+            {/* 语音识别 API (STT · 语音转文字) */}
+            <div className={cardClass}>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  <Mic className="w-4 h-4 text-emerald-600" />
+                  <h3 className="text-xs font-bold text-slate-800">语音识别 API (Speech-to-Text)</h3>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  {
+                    id: 'browser' as SttProviderType,
+                    title: '浏览器原生 + 备用API',
+                    desc: '优先本地识别，失败时自动走下方STT接口',
+                    endpoint: formData.sttEndpoint || '',
+                    model: formData.sttModel || 'whisper-1',
+                  },
+                  {
+                    id: 'openai' as SttProviderType,
+                    title: 'OpenAI Whisper',
+                    desc: '标准 Whisper-1 精准语音识别',
+                    endpoint: 'https://api.openai.com/v1/audio/transcriptions',
+                    model: 'whisper-1',
+                  },
+                  {
+                    id: 'groq' as SttProviderType,
+                    title: 'Groq Whisper',
+                    desc: '超高速免费额度 Whisper-Large-V3',
+                    endpoint: 'https://api.groq.com/openai/v1/audio/transcriptions',
+                    model: 'whisper-large-v3-turbo',
+                  },
+                  {
+                    id: 'siliconflow' as SttProviderType,
+                    title: '硅基流动 SenseVoice',
+                    desc: '中文识别极强 · SenseVoiceSmall',
+                    endpoint: 'https://api.siliconflow.cn/v1/audio/transcriptions',
+                    model: 'FunAudioLLM/SenseVoiceSmall',
+                  },
+                  {
+                    id: 'custom' as SttProviderType,
+                    title: '自定义 STT 接口',
+                    desc: '任意兼容 OpenAI Audio Transcriptions 的中转',
+                    endpoint: formData.sttEndpoint || '',
+                    model: formData.sttModel || 'whisper-1',
+                  },
+                ].map(preset => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      setFormData(prev => ({
+                        ...prev,
+                        sttProvider: preset.id,
+                        sttEndpoint: preset.id === 'browser' || preset.id === 'custom' ? prev.sttEndpoint || '' : preset.endpoint,
+                        sttModel: preset.id === 'browser' || preset.id === 'custom' ? prev.sttModel || 'whisper-1' : preset.model,
+                      }))
+                    }
+                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                      (formData.sttProvider || 'browser') === preset.id
+                        ? 'border-indigo-400 bg-white/75 ring-2 ring-indigo-500/20'
+                        : 'border-white/80 bg-white/55 hover:bg-white/80'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800">{preset.title}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">{preset.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                    语音识别 API 地址 (Transcriptions Endpoint，选填备用)
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.sttEndpoint || ''}
+                    onChange={e => handleChange('sttEndpoint', e.target.value)}
+                    placeholder="例如: https://api.siliconflow.cn/v1/audio/transcriptions"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">识别模型 (Model)</label>
+                    <input
+                      type="text"
+                      value={formData.sttModel || ''}
+                      onChange={e => handleChange('sttModel', e.target.value)}
+                      placeholder="whisper-1 / FunAudioLLM/SenseVoiceSmall"
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">STT API Key (选填)</label>
+                    <input
+                      type="password"
+                      value={formData.sttApiKey || ''}
+                      onChange={e => handleChange('sttApiKey', e.target.value)}
+                      placeholder="留空则复用主 API Key"
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'vision' && (
+          <div className="space-y-4">
+            <div className={cardClass}>
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-bold text-slate-800">画图 / 生图 API 预设 (Image Generation)</h3>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  {
+                    id: 'pollinations' as ImageGenProviderType,
+                    title: 'Pollinations (免费免Key)',
+                    desc: '内置免费直连，支持 FLUX / Turbo 实时生图',
+                    endpoint: '',
+                    model: 'flux',
+                  },
+                  {
+                    id: 'openai' as ImageGenProviderType,
+                    title: 'OpenAI DALL-E / GPT-Image',
+                    desc: 'DALL-E 3 或 gpt-image-1 官方高清生图',
+                    endpoint: 'https://api.openai.com/v1/images/generations',
+                    model: 'dall-e-3',
+                  },
+                  {
+                    id: 'siliconflow' as ImageGenProviderType,
+                    title: '硅基流动 FLUX / Kolors',
+                    desc: '国内直连 · 可免费额度跑 FLUX.1-schnell',
+                    endpoint: 'https://api.siliconflow.cn/v1/images/generations',
+                    model: 'black-forest-labs/FLUX.1-schnell',
+                  },
+                  {
+                    id: 'custom' as ImageGenProviderType,
+                    title: '自定义画图接口',
+                    desc: '兼容 OpenAI Images API 的各类中转/反代',
+                    endpoint: formData.imageEndpoint || '',
+                    model: formData.imageModel || 'flux',
+                  },
+                ].map(preset => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    onClick={() =>
+                      setFormData(prev => ({
+                        ...prev,
+                        imageProvider: preset.id,
+                        imageEndpoint: preset.id === 'custom' ? prev.imageEndpoint || '' : preset.endpoint,
+                        imageModel: preset.id === 'custom' ? prev.imageModel || 'flux' : preset.model,
+                      }))
+                    }
+                    className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                      (formData.imageProvider || 'pollinations') === preset.id
+                        ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-500/20'
+                        : 'border-white/80 bg-white/55 hover:bg-white/80'
+                    }`}
+                  >
+                    <div className="text-xs font-bold text-slate-800">{preset.title}</div>
+                    <div className="text-[10px] text-slate-500 mt-0.5 leading-tight">{preset.desc}</div>
+                  </button>
+                ))}
+              </div>
+
+              {(formData.imageProvider || 'pollinations') !== 'pollinations' && (
+                <>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      画图接口地址 (Image Generations Endpoint)
+                    </label>
+                    <input
+                      type="text"
+                      value={formData.imageEndpoint || ''}
+                      onChange={e => handleChange('imageEndpoint', e.target.value)}
+                      placeholder="https://api.openai.com/v1/images/generations"
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold text-slate-700 block mb-1">
+                      画图 API 钥匙 (API Key · 选填)
+                    </label>
+                    <input
+                      type="password"
+                      value={formData.imageApiKey || ''}
+                      onChange={e => handleChange('imageApiKey', e.target.value)}
+                      placeholder="留空则复用主 API Key"
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">画图模型 (Model)</label>
+                  <input
+                    type="text"
+                    value={formData.imageModel || ''}
+                    onChange={e => handleChange('imageModel', e.target.value)}
+                    placeholder="flux / dall-e-3 / gpt-image-1"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-[11px] font-semibold text-slate-700 block mb-1">生成尺寸 (Size)</label>
+                  <select
+                    value={formData.imageSize || '768x1024'}
+                    onChange={e => handleChange('imageSize', e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  >
+                    <option value="768x1024">768x1024 (竖屏通话推荐)</option>
+                    <option value="1024x1792">1024x1792 (高清竖屏 9:16)</option>
+                    <option value="1024x1024">1024x1024 (正方形)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5 text-[10px]">
+                <span className="text-slate-500 py-0.5">常用画图模型:</span>
+                {[
+                  'flux',
+                  'turbo',
+                  'dall-e-3',
+                  'gpt-image-1',
+                  'black-forest-labs/FLUX.1-schnell',
+                  'Kwai-Kolors/Kolors',
+                ].map(m => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => handleChange('imageModel', m)}
+                    className="px-2 py-0.5 rounded bg-white/80 hover:bg-white border border-white/80 text-slate-600 cursor-pointer font-mono"
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+
+              <div className="pt-2 border-t border-white/60 space-y-2">
+                <button
+                  type="button"
+                  disabled={testingImageGen}
+                  onClick={async () => {
+                    setTestingImageGen(true);
+                    setTestImageResult(null);
+                    const res = await generateImageFromConfig(
+                      'Vertical WeChat video call portrait of a warm smiling East Asian companion in cozy soft window light, aesthetic cinematic illustration',
+                      formData
+                    );
+                    setTestingImageGen(false);
+                    setTestImageResult({ url: res.imageUrl, error: res.error });
+                  }}
+                  className="w-full py-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/85 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {testingImageGen ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
+                  <span>{testingImageGen ? '正在测试画图接口...' : '测试画图效果'}</span>
+                </button>
+
+                {testImageResult?.error && (
+                  <div className="text-[11px] text-rose-600 bg-rose-50/90 px-3 py-2 rounded-xl border border-rose-200">
+                    生成失败: {testImageResult.error}
+                  </div>
+                )}
+                {testImageResult?.url && (
+                  <div className="rounded-2xl overflow-hidden border border-white/80 shadow-sm max-w-[180px] mx-auto bg-slate-900">
+                    <img src={testImageResult.url} alt="Generated test preview" className="w-full h-48 object-cover" />
+                  </div>
+                )}
+              </div>
+            </div>
+
+          </div>
+        )}
+      </div>
+
+      {/* 底部保存 */}
+      <div className="p-4 bg-white/55 backdrop-blur-xl border-t border-white/50 flex items-center justify-between">
+        <div className="text-xs text-slate-600">
+          {savedTip && (
+            <span className="text-sky-700 font-semibold flex items-center gap-1">
+              <CheckCircle2 className="w-4 h-4" /> 已保存
+            </span>
+          )}
+        </div>
+        <button
+          onClick={handleSave}
+          className="px-6 py-2.5 rounded-2xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs shadow-md active:scale-95 transition-all cursor-pointer"
+        >
+          保存设置
+        </button>
+      </div>
+    </div>
+  );
+};
