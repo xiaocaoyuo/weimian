@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       server_url:
-        description: '填入部署上线后的网址（以 https:// 开头，例如 https://weimian.zeabur.app）'
+        description: '填入部署上线后的网址（以 https:// 开头，例如 https://weimian.onrender.com）'
         required: true
         type: string
 
@@ -24,7 +24,7 @@ jobs:
           node -e '
             const raw = (process.env.INPUT_URL || "").trim().replace(/\/+$/, "");
             if (!/^https?:\/\/.+/i.test(raw)) {
-              console.error("❌ 请填写有效的 https:// 网址（例如 https://weimian.zeabur.app）");
+              console.error("❌ 请填写有效的 https:// 网址（例如 https://weimian.onrender.com）");
               process.exit(1);
             }
             const fs = require("fs");
@@ -34,16 +34,24 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup Java 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure pre-installed Android SDK
+        shell: bash
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=${SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=${SDK_ROOT}" >> "$GITHUB_ENV"
+          SDKMGR=$(find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMGR" ]; then
+            { yes || true; } | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+          fi
 
       - name: Install dependencies and build web bundle
         run: |
@@ -52,6 +60,7 @@ jobs:
 
       - name: Configure Capacitor Android project for 未眠
         env:
+          CI: true
           SERVER_URL: ${{ steps.url_check.outputs.url }}
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android

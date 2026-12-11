@@ -158,7 +158,7 @@ export const PhoneFrame: React.FC<Props> = ({
           <style>{sanitizeWorkbenchCss(appliedWorkbenchCss)}</style>
         ) : null}
         <div
-          className="flex-1 flex flex-col relative overflow-hidden z-10 wechat-app-shell"
+          className="flex-1 min-h-0 flex flex-col relative overflow-hidden z-10 wechat-app-shell"
           style={{
             padding: appContentPaddingPx > 0 ? `${appContentPaddingPx}px` : undefined,
             ['--app-title-color' as string]: theme.titleColor,

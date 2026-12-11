@@ -306,11 +306,80 @@ export function getDefaultState(): AppState {
   };
 }
 
+function coerceText(val: unknown): string {
+  if (typeof val === 'string') return val;
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'object') {
+    try {
+      return JSON.stringify(val);
+    } catch {
+      return String(val);
+    }
+  }
+  return String(val);
+}
+
+function sanitizeMessagesList(rawMessages: unknown): Message[] {
+  if (!Array.isArray(rawMessages)) return [];
+  const baseTs = Date.now();
+  return rawMessages
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((m, idx) => {
+      const tsNum = Number(m.timestamp);
+      const quoteRaw = m.quote && typeof m.quote === 'object' ? (m.quote as Record<string, unknown>) : null;
+      return {
+        ...(m as unknown as Message),
+        id: typeof m.id === 'string' && m.id ? m.id : `msg_safe_${baseTs}_${idx}`,
+        content: coerceText(m.content),
+        thoughtContent: m.thoughtContent != null ? coerceText(m.thoughtContent) : undefined,
+        translatedContent: m.translatedContent != null ? coerceText(m.translatedContent) : undefined,
+        timestamp: Number.isFinite(tsNum) && tsNum > 0 ? tsNum : baseTs + idx,
+        redPacketAmount: m.redPacketAmount !== undefined ? (Number(m.redPacketAmount) || 0) : undefined,
+        transferAmount: m.transferAmount !== undefined ? (Number(m.transferAmount) || 0) : undefined,
+        voiceSeconds: m.voiceSeconds !== undefined ? (Number(m.voiceSeconds) || 1) : undefined,
+        quote: quoteRaw
+          ? {
+              id: typeof quoteRaw.id === 'string' ? quoteRaw.id : '',
+              senderName: coerceText(quoteRaw.senderName),
+              content: coerceText(quoteRaw.content),
+            }
+          : undefined,
+      };
+    });
+}
+
+function sanitizeGroupsList(rawGroups: unknown): GroupChat[] {
+  if (!Array.isArray(rawGroups)) return [];
+  return rawGroups
+    .filter((g): g is Record<string, unknown> => Boolean(g && typeof g === 'object'))
+    .map((g, idx) => ({
+      ...(g as unknown as GroupChat),
+      id: typeof g.id === 'string' && g.id ? g.id : `grp_${idx}`,
+      name: coerceText(g.name) || '未命名群聊',
+      memberIds: Array.isArray(g.memberIds) ? g.memberIds.filter((id): id is string => typeof id === 'string') : [],
+    }));
+}
+
+function sanitizeWorldBookList(rawWorldBook: unknown): WorldBookEntry[] {
+  if (!Array.isArray(rawWorldBook)) return [];
+  return rawWorldBook
+    .filter((w): w is Record<string, unknown> => Boolean(w && typeof w === 'object'))
+    .map((w, idx) => ({
+      ...(w as unknown as WorldBookEntry),
+      id: typeof w.id === 'string' && w.id ? w.id : `wb_${idx}`,
+      title: coerceText(w.title),
+      content: coerceText(w.content),
+      keywords: Array.isArray(w.keywords) ? w.keywords.map(k => coerceText(k)).filter(Boolean) : [],
+      secondaryKeys: Array.isArray(w.secondaryKeys) ? w.secondaryKeys.map(k => coerceText(k)).filter(Boolean) : [],
+    }));
+}
+
 export function loadAppState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return getDefaultState();
     const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return getDefaultState();
     const shouldCleanLegacyPresets = parsed.migratedCleanPresetsV1 !== true;
 
     let characters: CharacterCard[] = [];
@@ -355,20 +424,26 @@ export function loadAppState(): AppState {
     const fallbackOwnerId = activeId || visibleInitChars[0]?.id || 'global';
 
     let memories: MemoryEntry[] = Array.isArray(parsed.memories)
-      ? parsed.memories.map((m: MemoryEntry) => ({
-          ...m,
-          characterId: m.characterId || fallbackOwnerId,
-          lastReviewedAt: m.lastReviewedAt || m.createdAt || Date.now(),
-          reviewCount: m.reviewCount ?? 0,
-          stabilityHours:
-            m.stabilityHours ??
-            (m.importance === 'high' ? 168 : m.importance === 'medium' ? 24 : 6),
-        }))
+      ? parsed.memories
+          .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
+          .map((m: MemoryEntry) => ({
+            ...m,
+            content: coerceText(m.content),
+            category: coerceText(m.category) || '重要事件',
+            characterId: m.characterId || fallbackOwnerId,
+            lastReviewedAt: m.lastReviewedAt || m.createdAt || Date.now(),
+            reviewCount: m.reviewCount ?? 0,
+            stabilityHours:
+              m.stabilityHours ??
+              (m.importance === 'high' ? 168 : m.importance === 'medium' ? 24 : 6),
+          }))
       : [];
 
-    let worldBook: WorldBookEntry[] = Array.isArray(parsed.worldBook) ? parsed.worldBook : [];
-    let messages: Message[] = Array.isArray(parsed.messages) ? parsed.messages : [];
-    let moments: MomentPost[] = Array.isArray(parsed.moments) ? parsed.moments : [];
+    let worldBook: WorldBookEntry[] = sanitizeWorldBookList(parsed.worldBook);
+    let messages: Message[] = sanitizeMessagesList(parsed.messages);
+    let moments: MomentPost[] = Array.isArray(parsed.moments)
+      ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
+      : [];
 
     if (shouldCleanLegacyPresets) {
       memories = memories.filter(
@@ -395,7 +470,7 @@ export function loadAppState(): AppState {
       userProfile: { ...defaultUserProfile, ...(parsed.userProfile || {}) },
       characters,
       activeCharacterId: activeId,
-      groups: Array.isArray(parsed.groups) ? (parsed.groups as GroupChat[]) : [],
+      groups: sanitizeGroupsList(parsed.groups),
       activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
       character: activeChar,
       memories,
@@ -406,6 +481,10 @@ export function loadAppState(): AppState {
       workbenchItems: Array.isArray(parsed.workbenchItems) ? parsed.workbenchItems : [],
       pinnedWidgetId: typeof parsed.pinnedWidgetId === 'string' ? parsed.pinnedWidgetId : '',
       musicPlaylist: Array.isArray(parsed.musicPlaylist) ? parsed.musicPlaylist : [],
+      walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
+      walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
+      callRecords: Array.isArray(parsed.callRecords) ? parsed.callRecords : [],
+      favorites: sanitizeMessagesList(parsed.favorites),
       kugouAuth: parsed.kugouAuth && typeof parsed.kugouAuth === 'object' ? parsed.kugouAuth : undefined,
       musicPlayerPos: parsed.musicPlayerPos && typeof parsed.musicPlayerPos.x === 'number' ? parsed.musicPlayerPos : undefined,
       callFloatingPos: parsed.callFloatingPos && typeof parsed.callFloatingPos.x === 'number' ? parsed.callFloatingPos : undefined,
@@ -591,7 +670,11 @@ export function getStorageMetrics(state: AppState): {
 } {
   const jsonStr = JSON.stringify(state);
   const bytes = new Blob([jsonStr]).size;
-  const imageCount = state.messages.filter(m => m.type === 'image').length;
+  const safeMessages = Array.isArray(state.messages) ? state.messages : [];
+  const safeMemories = Array.isArray(state.memories) ? state.memories : [];
+  const safeWorldBook = Array.isArray(state.worldBook) ? state.worldBook : [];
+  const safeMoments = Array.isArray(state.moments) ? state.moments : [];
+  const imageCount = safeMessages.filter(m => m.type === 'image').length;
 
   let formatted = `${bytes} B`;
   if (bytes > 1024 * 1024) {
@@ -601,10 +684,10 @@ export function getStorageMetrics(state: AppState): {
   }
 
   return {
-    messageCount: state.messages.length,
-    memoryCount: state.memories.length,
-    worldBookCount: state.worldBook.length,
-    momentCount: state.moments.length,
+    messageCount: safeMessages.length,
+    memoryCount: safeMemories.length,
+    worldBookCount: safeWorldBook.length,
+    momentCount: safeMoments.length,
     imageCount,
     estimatedBytes: bytes,
     formattedSize: formatted,
@@ -647,17 +730,48 @@ export function importBackupFromFile(file: File): Promise<AppState> {
         if (!parsed || typeof parsed !== 'object') {
           throw new Error('无效的 JSON 文件格式');
         }
-        const chars = Array.isArray(parsed.characters)
-          ? parsed.characters
-          : parsed.character
-          ? [parsed.character]
-          : defaultCharacters;
+        const chars: CharacterCard[] = (
+          Array.isArray(parsed.characters)
+            ? parsed.characters
+            : parsed.character
+            ? [parsed.character]
+            : defaultCharacters
+        )
+          .filter((c: unknown): c is CharacterCard => Boolean(c && typeof c === 'object'))
+          .map((c: CharacterCard, idx: number) => ({
+            ...defaultCharacterCard,
+            ...c,
+            id: c.id || `char_${idx}`,
+          }));
         const state: AppState = {
           ...getDefaultState(),
           ...parsed,
           userProfile: { ...defaultUserProfile, ...(parsed.userProfile || {}) },
           characters: chars,
           activeCharacterId: parsed.activeCharacterId || (chars[0]?.id || ''),
+          groups: sanitizeGroupsList(parsed.groups),
+          activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
+          worldBook: sanitizeWorldBookList(parsed.worldBook),
+          memories: Array.isArray(parsed.memories)
+            ? parsed.memories
+                .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
+                .map((m: MemoryEntry) => ({
+                  ...m,
+                  content: coerceText(m.content),
+                  category: coerceText(m.category) || '重要事件',
+                }))
+            : [],
+          messages: sanitizeMessagesList(parsed.messages),
+          customMemes: Array.isArray(parsed.customMemes) ? parsed.customMemes : [],
+          moments: Array.isArray(parsed.moments)
+            ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
+            : [],
+          workbenchItems: Array.isArray(parsed.workbenchItems) ? parsed.workbenchItems : [],
+          musicPlaylist: Array.isArray(parsed.musicPlaylist) ? parsed.musicPlaylist : [],
+          walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
+          walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
+          callRecords: Array.isArray(parsed.callRecords) ? parsed.callRecords : [],
+          favorites: sanitizeMessagesList(parsed.favorites),
           apiConfig: {
             ...defaultApiConfig,
             ...parsed.apiConfig,

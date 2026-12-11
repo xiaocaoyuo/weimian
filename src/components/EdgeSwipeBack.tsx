@@ -132,7 +132,7 @@ export const EdgeSwipeBack: React.FC<Props> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={resetSwipe}
-      className={`relative flex-1 flex flex-col overflow-hidden ${className}`}
+      className={`relative flex-1 min-h-0 flex flex-col overflow-hidden ${className}`}
       style={{ touchAction: 'pan-y' }}
     >
       {children}
