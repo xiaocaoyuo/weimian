@@ -47,14 +47,14 @@ jobs:
 
       - name: Install dependencies and build web bundle
         run: |
-          npm install
+          npm install --include=dev --legacy-peer-deps
           npm run build
 
       - name: Configure Capacitor Android project for 未眠
         env:
           SERVER_URL: ${{ steps.url_check.outputs.url }}
         run: |
-          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           node -e '
             const fs = require("fs");
             const cfg = {
