@@ -619,8 +619,7 @@ class SoundEffects {
     blob: Blob,
     onEnd?: () => void,
     onError?: (err: string) => void,
-    playbackRate = 1.0,
-    detuneCents = 0
+    playbackRate = 1.0
   ) {
     this.stopSpeaking();
     const session = this.speechSessionId;
@@ -647,26 +646,7 @@ class SoundEffects {
       const source = ctx.createBufferSource();
       source.buffer = decoded;
       source.playbackRate.value = safeRate;
-      if (detuneCents !== 0 && 'detune' in source) {
-        source.detune.value = detuneCents;
-      }
-      if (detuneCents <= -300) {
-        // 备用女声转男声时增加低频胸腔共鸣并柔化高频齿音，避免音色尖细
-        const lowShelf = ctx.createBiquadFilter();
-        lowShelf.type = 'lowshelf';
-        lowShelf.frequency.value = 210;
-        lowShelf.gain.value = 6.5;
-
-        const highCut = ctx.createBiquadFilter();
-        highCut.type = 'lowpass';
-        highCut.frequency.value = 3800;
-
-        source.connect(lowShelf);
-        lowShelf.connect(highCut);
-        highCut.connect(ctx.destination);
-      } else {
-        source.connect(ctx.destination);
-      }
+      source.connect(ctx.destination);
       this.currentBufferSource = source;
       source.onended = () => {
         if (this.currentBufferSource === source) {
@@ -835,19 +815,12 @@ class SoundEffects {
         } else if (pool[0]) {
           utterance.voice = pool[0];
           chosenName = pool[0].name;
-          if (wantsMale) {
-            utterance.pitch = 0.72;
-            utterance.rate = 0.95;
-          }
         }
-      } else if (wantsMale) {
-        utterance.pitch = 0.72;
-        utterance.rate = 0.95;
       }
 
       onEngineInfo?.({
         engine: '浏览器本地兜底',
-        voice: `${voiceHint || chosenName}${wantsMale && !chosenName.toLowerCase().includes('male') ? ' (已降调适配男声)' : ''}`,
+        voice: voiceHint || chosenName,
       });
       addLog('info', 'TTS', `已调用系统本地朗读 (${chosenName})`, `可用音色数: ${voices.length}`);
 
@@ -939,7 +912,7 @@ class SoundEffects {
           );
           onEngineInfo?.({ engine: 'edge-tts-native', voice: targetEdgeVoice });
           addLog('info', 'TTS', `手机直连语音合成成功 (${targetEdgeVoice})`, `引擎: edge-tts-native · 字节: ${nativeBlob.size}`);
-          await this.playAudioBlob(nativeBlob, callback, onError, 1.0, 0);
+          await this.playAudioBlob(nativeBlob, callback, onError, 1.0);
           return;
         } catch (nativeErr: unknown) {
           const nativeMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr);
@@ -981,32 +954,24 @@ class SoundEffects {
         }
         const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
         const usedVoice = res.headers.get('x-tts-voice') || targetEdgeVoice;
-        const gender = res.headers.get('x-tts-gender') || '';
         const warningHeader = res.headers.get('x-tts-warning');
         const isFallbackEngine = engine === 'free-fallback' || engine === 'youdao-fallback';
-        const isMaleVoice =
-          gender === 'Male' ||
-          /(yunxi|yunjian|yunyang|yunxia|yunfeng|yunhao|yunze|yunjhe|wanlung|andrew|guy|keita|injoon|henri|alvaro|dmitry|conrad|male)/i.test(
-            usedVoice
-          );
-        const baseRateMult = isFallbackEngine ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
-        const rateMult = isFallbackEngine && isMaleVoice ? Math.min(1.45, baseRateMult * 1.06) : baseRateMult;
-        const detuneCents = isFallbackEngine && isMaleVoice ? -500 : 0;
+        const rateMult = isFallbackEngine ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
         const blob = await res.blob();
         onEngineInfo?.({
-          engine: isFallbackEngine && isMaleVoice ? `${engine} (男声降调)` : engine,
+          engine,
           voice: usedVoice,
         });
         if (warningHeader) {
           addLog(
             'warn',
             'TTS',
-            `Render 云端节点被微软限制(${engine})，已降调兼容播放`,
-            `${decodeURIComponent(warningHeader)} · 提示：重新同步打包新版 APK 可直接手机端直连 Edge 真实男声`
+            `EdgeTTS 自动切换备用引擎 (${engine})`,
+            decodeURIComponent(warningHeader)
           );
         }
         addLog('info', 'TTS', `语音合成成功 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
-        await this.playAudioBlob(blob, callback, onError, rateMult, detuneCents);
+        await this.playAudioBlob(blob, callback, onError, rateMult);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
