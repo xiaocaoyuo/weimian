@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Validate server URL
         id: url_check
@@ -32,7 +32,7 @@ jobs:
           '
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: '22'
 
@@ -383,7 +383,7 @@ public class MainActivity extends BridgeActivity {
           ./gradlew assembleDebug
 
       - name: Upload 未眠 APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: weimian-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
