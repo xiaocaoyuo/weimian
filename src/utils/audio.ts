@@ -2,6 +2,78 @@ import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack } from '../types';
 import { addLog } from './logger';
 import { getRingtoneObjectUrl } from './ringtoneStore';
 
+interface NativeTtsResult {
+  ok: boolean;
+  audioBase64?: string;
+  error?: string;
+}
+
+declare global {
+  interface Window {
+    WeimianNativeTts?: {
+      isAvailable?: () => boolean;
+      synthesize?: (reqId: string, text: string, voice: string, rate: string, pitch: string) => void;
+    };
+    __weimianNativeTtsResolve?: (reqId: string, result: NativeTtsResult) => void;
+  }
+}
+
+const pendingNativeTtsResolvers = new Map<string, (res: NativeTtsResult) => void>();
+
+if (typeof window !== 'undefined') {
+  window.__weimianNativeTtsResolve = (reqId: string, result: NativeTtsResult) => {
+    const resolver = pendingNativeTtsResolvers.get(reqId);
+    if (resolver) {
+      pendingNativeTtsResolvers.delete(reqId);
+      resolver(result);
+    }
+  };
+}
+
+function base64ToBlob(base64: string, mime = 'audio/mpeg'): Blob {
+  const binStr = atob(base64);
+  const len = binStr.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binStr.charCodeAt(i);
+  }
+  return new Blob([bytes], { type: mime });
+}
+
+async function synthesizeViaNativeAndroid(
+  text: string,
+  voice: string,
+  rate: string,
+  pitch: string
+): Promise<Blob> {
+  const bridge = typeof window !== 'undefined' ? window.WeimianNativeTts : undefined;
+  if (!bridge || typeof bridge.synthesize !== 'function') {
+    throw new Error('NO_NATIVE_TTS_BRIDGE');
+  }
+  const reqId = `ntts_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const res = await new Promise<NativeTtsResult>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      pendingNativeTtsResolvers.delete(reqId);
+      reject(new Error('手机直连 EdgeTTS 超时'));
+    }, 10000);
+    pendingNativeTtsResolvers.set(reqId, result => {
+      window.clearTimeout(timer);
+      resolve(result);
+    });
+    try {
+      bridge.synthesize!(reqId, text, voice, rate, pitch);
+    } catch (err) {
+      window.clearTimeout(timer);
+      pendingNativeTtsResolvers.delete(reqId);
+      reject(err instanceof Error ? err : new Error(String(err)));
+    }
+  });
+  if (!res.ok || !res.audioBase64) {
+    throw new Error(res.error || '手机直连 EdgeTTS 未返回音频');
+  }
+  return base64ToBlob(res.audioBase64, 'audio/mpeg');
+}
+
 export interface EdgeVoiceItem {
   Name: string;
   ShortName: string;
@@ -578,7 +650,23 @@ class SoundEffects {
       if (detuneCents !== 0 && 'detune' in source) {
         source.detune.value = detuneCents;
       }
-      source.connect(ctx.destination);
+      if (detuneCents <= -300) {
+        // 备用女声转男声时增加低频胸腔共鸣并柔化高频齿音，避免音色尖细
+        const lowShelf = ctx.createBiquadFilter();
+        lowShelf.type = 'lowshelf';
+        lowShelf.frequency.value = 210;
+        lowShelf.gain.value = 6.5;
+
+        const highCut = ctx.createBiquadFilter();
+        highCut.type = 'lowpass';
+        highCut.frequency.value = 3800;
+
+        source.connect(lowShelf);
+        lowShelf.connect(highCut);
+        highCut.connect(ctx.destination);
+      } else {
+        source.connect(ctx.destination);
+      }
       this.currentBufferSource = source;
       source.onended = () => {
         if (this.currentBufferSource === source) {
@@ -837,6 +925,30 @@ class SoundEffects {
     }
 
     if (provider === 'edge') {
+      const targetRate = config?.edgeRate || '+0%';
+      const targetPitch = config?.edgePitch || '+0Hz';
+
+      // 优先尝试安卓 APK 原生直连 EdgeTTS（直接走手机网络，彻底绕过 Render 云端 IP 的 403/401 限制）
+      if (typeof window !== 'undefined' && window.WeimianNativeTts?.synthesize) {
+        try {
+          const nativeBlob = await synthesizeViaNativeAndroid(
+            cleanText,
+            targetEdgeVoice,
+            targetRate,
+            targetPitch
+          );
+          onEngineInfo?.({ engine: 'edge-tts-native', voice: targetEdgeVoice });
+          addLog('info', 'TTS', `手机直连语音合成成功 (${targetEdgeVoice})`, `引擎: edge-tts-native · 字节: ${nativeBlob.size}`);
+          await this.playAudioBlob(nativeBlob, callback, onError, 1.0, 0);
+          return;
+        } catch (nativeErr: unknown) {
+          const nativeMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr);
+          if (nativeMsg !== 'NO_NATIVE_TTS_BRIDGE') {
+            addLog('warn', 'TTS', '手机直连 EdgeTTS 失败，尝试服务器中转', nativeMsg);
+          }
+        }
+      }
+
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 18000);
       try {
@@ -847,8 +959,8 @@ class SoundEffects {
           body: JSON.stringify({
             text: cleanText,
             voice: targetEdgeVoice,
-            rate: config?.edgeRate || '+0%',
-            pitch: config?.edgePitch || '+0Hz',
+            rate: targetRate,
+            pitch: targetPitch,
           }),
         });
         if (!res.ok) {
@@ -872,12 +984,26 @@ class SoundEffects {
         const gender = res.headers.get('x-tts-gender') || '';
         const warningHeader = res.headers.get('x-tts-warning');
         const isFallbackEngine = engine === 'free-fallback' || engine === 'youdao-fallback';
-        const rateMult = isFallbackEngine ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
-        const detuneCents = isFallbackEngine && gender === 'Male' ? -240 : 0;
+        const isMaleVoice =
+          gender === 'Male' ||
+          /(yunxi|yunjian|yunyang|yunxia|yunfeng|yunhao|yunze|yunjhe|wanlung|andrew|guy|keita|injoon|henri|alvaro|dmitry|conrad|male)/i.test(
+            usedVoice
+          );
+        const baseRateMult = isFallbackEngine ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
+        const rateMult = isFallbackEngine && isMaleVoice ? Math.min(1.45, baseRateMult * 1.06) : baseRateMult;
+        const detuneCents = isFallbackEngine && isMaleVoice ? -500 : 0;
         const blob = await res.blob();
-        onEngineInfo?.({ engine, voice: usedVoice });
+        onEngineInfo?.({
+          engine: isFallbackEngine && isMaleVoice ? `${engine} (男声降调)` : engine,
+          voice: usedVoice,
+        });
         if (warningHeader) {
-          addLog('warn', 'TTS', `EdgeTTS 自动切换备用引擎 (${engine})`, decodeURIComponent(warningHeader));
+          addLog(
+            'warn',
+            'TTS',
+            `Render 云端节点被微软限制(${engine})，已降调兼容播放`,
+            `${decodeURIComponent(warningHeader)} · 提示：重新同步打包新版 APK 可直接手机端直连 Edge 真实男声`
+          );
         }
         addLog('info', 'TTS', `语音合成成功 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
         await this.playAudioBlob(blob, callback, onError, rateMult, detuneCents);

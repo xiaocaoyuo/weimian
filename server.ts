@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { EdgeTTS, listVoices } from 'edge-tts-universal';
+import { listVoices } from 'edge-tts-universal';
 import { createHash, randomBytes } from 'crypto';
 import { createRequire } from 'module';
 import path from 'path';
@@ -295,6 +295,7 @@ function resolveVoiceGender(voice: string): 'Male' | 'Female' {
 }
 
 interface BingTranslatorSession {
+  origin: string;
   ig: string;
   key: string;
   token: string;
@@ -313,8 +314,15 @@ async function getBingTranslatorSession(forceRefresh = false): Promise<BingTrans
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
     },
   });
+  let origin = 'https://www.bing.com';
+  try {
+    origin = new URL(page.url).origin;
+  } catch {
+    // keep default
+  }
   const html = await page.text();
   const cookies = (page.headers.getSetCookie ? page.headers.getSetCookie() : [])
     .map(c => c.split(';')[0])
@@ -327,7 +335,7 @@ async function getBingTranslatorSession(forceRefresh = false): Promise<BingTrans
   if (!ig || !key || !token) {
     throw new Error('Bing Neural 令牌获取失败');
   }
-  cachedBingSession = { ig, key, token, iid, cookies, fetchedAt: Date.now() };
+  cachedBingSession = { origin, ig, key, token, iid, cookies, fetchedAt: Date.now() };
   return cachedBingSession;
 }
 
@@ -363,14 +371,15 @@ async function synthesizeBingNeuralMp3(
       `</voice></speak>`;
 
     const sendReq = async (sess: BingTranslatorSession, ssmlBody: string) => {
-      return fetch(`https://www.bing.com/tfettts?isVertical=1&&IG=${encodeURIComponent(sess.ig)}&IID=${encodeURIComponent(sess.iid)}.${i + 1}`, {
+      return fetch(`${sess.origin}/tfettts?isVertical=1&&IG=${encodeURIComponent(sess.ig)}&IID=${encodeURIComponent(sess.iid)}.${i + 1}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/x-www-form-urlencoded',
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
-          Referer: 'https://www.bing.com/translator',
-          Origin: 'https://www.bing.com',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          Referer: `${sess.origin}/translator`,
+          Origin: sess.origin,
           ...(sess.cookies ? { Cookie: sess.cookies } : {}),
         },
         body: new URLSearchParams({
@@ -611,6 +620,7 @@ async function startServer() {
     const errors: string[] = [];
 
     if (Date.now() > edgeWsBlockedUntil) {
+      const prevSkew = edgeClockSkewSeconds;
       try {
         const buf = await synthesizeEdgeTtsBuffer(
           cleanText,
@@ -618,7 +628,7 @@ async function startServer() {
           targetRate,
           targetPitch,
           targetVolume,
-          6500
+          4500
         );
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('X-TTS-Engine', 'edge-tts');
@@ -629,36 +639,28 @@ async function startServer() {
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         errors.push(`EdgeWS: ${msg}`);
-        // 若首次因时钟偏差被拒 403，立即再试一次已校准时钟的 EdgeTTS / universal 包
-        try {
-          const pkgBuf = await Promise.race([
-            (async () => {
-              const tts = new EdgeTTS(cleanText, targetVoice, {
-                rate: targetRate,
-                pitch: targetPitch,
-                volume: targetVolume,
-              });
-              const out = await tts.synthesize();
-              const ab = await out.audio.arrayBuffer();
-              if (ab.byteLength < 64) throw new Error('EdgeTTS universal 返回空音频');
-              return Buffer.from(ab);
-            })(),
-            new Promise<Buffer>((_, reject) =>
-              setTimeout(() => reject(new Error('EdgeTTS universal 超时')), 6500)
-            ),
-          ]);
-          res.setHeader('Content-Type', 'audio/mpeg');
-          res.setHeader('X-TTS-Engine', 'edge-tts');
-          res.setHeader('X-TTS-Voice', targetVoice);
-          res.setHeader('X-TTS-Gender', targetGender);
-          res.setHeader('Cache-Control', 'no-store');
-          return res.send(pkgBuf);
-        } catch (err2: unknown) {
-          const msg2 = err2 instanceof Error ? err2.message : String(err2);
-          errors.push(`EdgeUniversal: ${msg2}`);
-          if (/403/.test(msg) && /403/.test(msg2)) {
-            edgeWsBlockedUntil = Date.now() + 60 * 1000;
+        if (Math.abs(edgeClockSkewSeconds - prevSkew) > 1) {
+          try {
+            const retryBuf = await synthesizeEdgeTtsBuffer(
+              cleanText,
+              targetVoice,
+              targetRate,
+              targetPitch,
+              targetVolume,
+              4500
+            );
+            res.setHeader('Content-Type', 'audio/mpeg');
+            res.setHeader('X-TTS-Engine', 'edge-tts');
+            res.setHeader('X-TTS-Voice', targetVoice);
+            res.setHeader('X-TTS-Gender', targetGender);
+            res.setHeader('Cache-Control', 'no-store');
+            return res.send(retryBuf);
+          } catch (err2: unknown) {
+            errors.push(`EdgeWSRetry: ${err2 instanceof Error ? err2.message : String(err2)}`);
           }
+        }
+        if (/403/.test(msg)) {
+          edgeWsBlockedUntil = Date.now() + 60 * 1000;
         }
       }
     }

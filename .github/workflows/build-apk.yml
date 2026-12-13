@@ -101,20 +101,275 @@ jobs:
           node -e '
             const fs = require("fs");
             const path = require("path");
+
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+              if (!gradle.includes("com.squareup.okhttp3:okhttp")) {
+                gradle = gradle.replace(
+                  /dependencies\s*\{/,
+                  "dependencies {\n    implementation \x27com.squareup.okhttp3:okhttp:4.12.0\x27"
+                );
+                fs.writeFileSync(gradlePath, gradle);
+              }
+            }
+
             const base = "android/app/src/main/java";
             function walk(dir) {
               for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
                 const p = path.join(dir, entry.name);
                 if (entry.isDirectory()) walk(p);
                 else if (entry.name === "MainActivity.java") {
-                  let src = fs.readFileSync(p, "utf8");
-                  if (!src.includes("setMediaPlaybackRequiresUserGesture")) {
-                    src = src.replace(
-                      "public class MainActivity extends BridgeActivity {}",
-                      "public class MainActivity extends BridgeActivity {\n  @Override\n  public void onStart() {\n    super.onStart();\n    try {\n      if (this.getBridge() != null && this.getBridge().getWebView() != null) {\n        this.getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);\n      }\n    } catch (Throwable ignored) {}\n  }\n}"
-                    );
-                    fs.writeFileSync(p, src);
-                  }
+                  const orig = fs.readFileSync(p, "utf8");
+                  const pkgMatch = orig.match(/^\s*package\s+([^;]+);/m);
+                  const pkgName = pkgMatch ? pkgMatch[1].trim() : "com.weimian.companion";
+                  const javaSrc = `package ${pkgName};
+
+import android.os.Bundle;
+import android.util.Base64;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import com.getcapacitor.BridgeActivity;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
+import java.util.TimeZone;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import okhttp3.OkHttpClient;
+import okhttp3.Request;
+import okhttp3.Response;
+import okhttp3.WebSocket;
+import okhttp3.WebSocketListener;
+import okio.ByteString;
+import org.json.JSONObject;
+
+public class MainActivity extends BridgeActivity {
+  private static final String EDGE_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
+  private static final String EDGE_VER = "1-143.0.3650.75";
+  private static volatile double clockSkewSec = 0.0;
+  private boolean bridgeAttached = false;
+  private final OkHttpClient httpClient = new OkHttpClient.Builder()
+      .connectTimeout(8, TimeUnit.SECONDS)
+      .readTimeout(14, TimeUnit.SECONDS)
+      .build();
+
+  @Override
+  public void onCreate(Bundle savedInstanceState) {
+    super.onCreate(savedInstanceState);
+    attachTtsBridge();
+  }
+
+  @Override
+  public void onStart() {
+    super.onStart();
+    attachTtsBridge();
+  }
+
+  private void attachTtsBridge() {
+    try {
+      if (this.getBridge() != null && this.getBridge().getWebView() != null) {
+        WebView wv = this.getBridge().getWebView();
+        WebSettings ws = wv.getSettings();
+        ws.setMediaPlaybackRequiresUserGesture(false);
+        if (!bridgeAttached) {
+          wv.addJavascriptInterface(new EdgeTtsNativeBridge(), "WeimianNativeTts");
+          bridgeAttached = true;
+        }
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  private static String escapeXml(String s) {
+    if (s == null) return "";
+    return s.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\\\"", "&quot;")
+        .replace("\x27", "&apos;");
+  }
+
+  private static String generateSecMsGec() throws Exception {
+    long unixSec = (long) Math.floor(System.currentTimeMillis() / 1000.0 + clockSkewSec);
+    long ticks = unixSec + 11644473600L;
+    ticks -= ticks % 300L;
+    long winTicks = ticks * 10000000L;
+    String input = winTicks + EDGE_TOKEN;
+    MessageDigest md = MessageDigest.getInstance("SHA-256");
+    byte[] digest = md.digest(input.getBytes(StandardCharsets.US_ASCII));
+    StringBuilder sb = new StringBuilder();
+    for (byte b : digest) {
+      sb.append(String.format(Locale.US, "%02X", b));
+    }
+    return sb.toString();
+  }
+
+  private static String randomHex16() {
+    byte[] buf = new byte[16];
+    new SecureRandom().nextBytes(buf);
+    StringBuilder sb = new StringBuilder();
+    for (byte b : buf) {
+      sb.append(String.format(Locale.US, "%02X", b));
+    }
+    return sb.toString();
+  }
+
+  private void resolveJs(String reqId, boolean ok, String base64, String errorMsg) {
+    try {
+      JSONObject payload = new JSONObject();
+      payload.put("ok", ok);
+      if (ok) payload.put("audioBase64", base64);
+      else payload.put("error", errorMsg != null ? errorMsg : "Native EdgeTTS error");
+      final String js = "window.__weimianNativeTtsResolve && window.__weimianNativeTtsResolve("
+          + JSONObject.quote(reqId) + ", " + payload.toString() + ");";
+      runOnUiThread(() -> {
+        try {
+          if (getBridge() != null && getBridge().getWebView() != null) {
+            getBridge().getWebView().evaluateJavascript(js, null);
+          }
+        } catch (Throwable ignored) {}
+      });
+    } catch (Throwable ignored) {}
+  }
+
+  private void runEdgeSynth(String reqId, String text, String voice, String rate, String pitch, boolean retried) {
+    try {
+      String connId = UUID.randomUUID().toString().replace("-", "");
+      String muid = randomHex16();
+      String secMsGec = generateSecMsGec();
+      String url = "wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1"
+          + "?TrustedClientToken=" + EDGE_TOKEN
+          + "&Sec-MS-GEC=" + secMsGec
+          + "&Sec-MS-GEC-Version=" + EDGE_VER
+          + "&ConnectionId=" + connId;
+
+      Request req = new Request.Builder()
+          .url(url)
+          .header("Pragma", "no-cache")
+          .header("Cache-Control", "no-cache")
+          .header("Origin", "chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold")
+          .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0")
+          .header("Accept-Language", "en-US,en;q=0.9")
+          .header("Cookie", "muid=" + muid + ";")
+          .build();
+
+      final ByteArrayOutputStream baos = new ByteArrayOutputStream();
+      final AtomicBoolean settled = new AtomicBoolean(false);
+
+      httpClient.newWebSocket(req, new WebSocketListener() {
+        @Override
+        public void onOpen(WebSocket ws, Response response) {
+          try {
+            SimpleDateFormat fmt = new SimpleDateFormat("EEE MMM dd yyyy HH:mm:ss", Locale.US);
+            fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
+            String ts = fmt.format(new Date()) + " GMT+0000 (Coordinated Universal Time)";
+            ws.send("X-Timestamp:" + ts + "\\r\\nContent-Type:application/json; charset=utf-8\\r\\nPath:speech.config\\r\\n\\r\\n"
+                + "{\\"context\\":{\\"synthesis\\":{\\"audio\\":{\\"metadataoptions\\":{\\"sentenceBoundaryEnabled\\":\\"false\\",\\"wordBoundaryEnabled\\":\\"false\\"},\\"outputFormat\\":\\"audio-24khz-48kbitrate-mono-mp3\\"}}}}\\r\\n");
+            String v = (voice != null && !voice.isEmpty()) ? voice : "zh-CN-YunxiNeural";
+            String r = (rate != null && !rate.isEmpty()) ? rate : "+0%";
+            String p = (pitch != null && !pitch.isEmpty()) ? pitch : "+0Hz";
+            String ssml = "<speak version=\x271.0\x27 xmlns=\x27http://www.w3.org/2001/10/synthesis\x27 xml:lang=\x27en-US\x27>"
+                + "<voice name=\x27" + escapeXml(v) + "\x27>"
+                + "<prosody pitch=\x27" + escapeXml(p) + "\x27 rate=\x27" + escapeXml(r) + "\x27 volume=\x27+0%\x27>"
+                + escapeXml(text)
+                + "</prosody></voice></speak>";
+            String msgId = UUID.randomUUID().toString().replace("-", "");
+            ws.send("X-RequestId:" + msgId + "\\r\\nContent-Type:application/ssml+xml\\r\\nX-Timestamp:" + ts + "Z\\r\\nPath:ssml\\r\\n\\r\\n" + ssml);
+          } catch (Throwable e) {
+            if (settled.compareAndSet(false, true)) {
+              resolveJs(reqId, false, null, e.getMessage());
+            }
+          }
+        }
+
+        @Override
+        public void onMessage(WebSocket ws, ByteString bytes) {
+          byte[] data = bytes.toByteArray();
+          if (data.length < 2) return;
+          int headerLen = ((data[0] & 0xFF) << 8) | (data[1] & 0xFF);
+          if (headerLen + 2 <= data.length) {
+            String headerStr = new String(data, 2, headerLen, StandardCharsets.UTF_8);
+            if (headerStr.contains("Path:audio")) {
+              baos.write(data, 2 + headerLen, data.length - 2 - headerLen);
+            }
+          }
+        }
+
+        @Override
+        public void onMessage(WebSocket ws, String textMsg) {
+          if (textMsg.contains("Path:turn.end")) {
+            if (settled.compareAndSet(false, true)) {
+              byte[] audio = baos.toByteArray();
+              if (audio.length > 64) {
+                resolveJs(reqId, true, Base64.encodeToString(audio, Base64.NO_WRAP), null);
+              } else {
+                resolveJs(reqId, false, null, "手机直连 EdgeTTS 未返回音频");
+              }
+            }
+            ws.close(1000, "done");
+          }
+        }
+
+        @Override
+        public void onClosing(WebSocket ws, int code, String reason) {
+          ws.close(1000, null);
+          if (settled.compareAndSet(false, true)) {
+            byte[] audio = baos.toByteArray();
+            if (audio.length > 64) {
+              resolveJs(reqId, true, Base64.encodeToString(audio, Base64.NO_WRAP), null);
+            } else {
+              resolveJs(reqId, false, null, "EdgeTTS 连接提前关闭");
+            }
+          }
+        }
+
+        @Override
+        public void onFailure(WebSocket ws, Throwable t, Response response) {
+          if (!retried && response != null && response.code() == 403) {
+            try {
+              String dateHdr = response.header("Date");
+              if (dateHdr != null) {
+                SimpleDateFormat rfc = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US);
+                Date serverDate = rfc.parse(dateHdr);
+                if (serverDate != null) {
+                  clockSkewSec = (serverDate.getTime() / 1000.0) - (System.currentTimeMillis() / 1000.0);
+                }
+              }
+              runEdgeSynth(reqId, text, voice, rate, pitch, true);
+              return;
+            } catch (Throwable ignored) {}
+          }
+          if (settled.compareAndSet(false, true)) {
+            String msg = (response != null ? "HTTP " + response.code() + " " : "") + (t != null ? t.getMessage() : "连接失败");
+            resolveJs(reqId, false, null, msg);
+          }
+        }
+      });
+    } catch (Throwable e) {
+      resolveJs(reqId, false, null, e.getMessage());
+    }
+  }
+
+  public class EdgeTtsNativeBridge {
+    @JavascriptInterface
+    public boolean isAvailable() {
+      return true;
+    }
+
+    @JavascriptInterface
+    public void synthesize(String reqId, String text, String voice, String rate, String pitch) {
+      new Thread(() -> runEdgeSynth(reqId, text, voice, rate, pitch, false)).start();
+    }
+  }
+}
+`;
+                  fs.writeFileSync(p, javaSrc);
                 }
               }
             }
