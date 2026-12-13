@@ -2,6 +2,7 @@ import React from 'react';
 import { Message, ThemeColors } from '../types';
 import { ArrowLeft, Star, Trash2, Copy, Check, Image as ImageIcon, MessageSquareHeart } from 'lucide-react';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { copyTextToClipboard } from '../utils/deviceTransfer';
 
 interface Props {
   favorites: Message[];
@@ -22,10 +23,12 @@ export const FavoritesView: React.FC<Props> = ({ favorites, theme, onRemoveFavor
     return true;
   });
 
-  const handleCopy = (fav: Message) => {
-    navigator.clipboard?.writeText(fav.content);
-    setCopiedId(fav.id);
-    setTimeout(() => setCopiedId(null), 1500);
+  const handleCopy = async (fav: Message) => {
+    const ok = await copyTextToClipboard(fav.content);
+    if (ok) {
+      setCopiedId(fav.id);
+      setTimeout(() => setCopiedId(null), 1500);
+    }
   };
 
   return (

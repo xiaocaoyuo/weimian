@@ -23,6 +23,7 @@ import {
   DEFAULT_QUICK_REPLIES,
 } from '../utils/stDefaults';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { saveExportFile } from '../utils/deviceTransfer';
 
 interface Props {
   config: ApiConfig;
@@ -224,16 +225,17 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
       ],
       prompt_order_wechat_rp: currentPromptBlocks,
     };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `sillytavern_${editingMode}_preset.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    setPresetFeedback(`已导出 ${editingMode === 'novel' ? '小说模式' : '微信模式'} SillyTavern 预设 JSON`);
+    void saveExportFile({
+      filename: `sillytavern_${editingMode}_preset.json`,
+      content: JSON.stringify(payload, null, 2),
+      mimeType: 'application/json',
+    }).then(res => {
+      if (res.ok) {
+        setPresetFeedback(`已导出 ${editingMode === 'novel' ? '小说模式' : '微信模式'} SillyTavern 预设 JSON`);
+      } else {
+        setPresetFeedback(res.detail);
+      }
+    });
   };
 
   const handleImportStPresetFile = (e: React.ChangeEvent<HTMLInputElement>) => {

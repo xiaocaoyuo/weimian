@@ -1,8 +1,25 @@
 import React from 'react';
 import { AppState, ThemeColors } from '../types';
 import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTriangle, Database, MessageSquareOff } from 'lucide-react';
-import { exportBackup, importBackupFromFile, getStorageMetrics, getDefaultState } from '../utils/storage';
+import {
+  exportBackup,
+  importBackupFromFile,
+  getStorageMetrics,
+  getDefaultState,
+  getRealStorageQuota,
+  clearAllAppStorage,
+  saveAppStateAsync,
+} from '../utils/storage';
 import { resolveThemeBars } from '../utils/themeStyle';
+
+function formatCapacity(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '10+ GB';
+  const gb = bytes / (1024 * 1024 * 1024);
+  if (gb >= 1) return `${gb.toFixed(1)} GB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 interface Props {
   state: AppState;
@@ -13,6 +30,12 @@ interface Props {
 
 export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onClose }) => {
   const [metrics, setMetrics] = React.useState(getStorageMetrics(state));
+  const [quotaInfo, setQuotaInfo] = React.useState<{
+    usageBytes: number;
+    quotaBytes: number;
+    persisted: boolean;
+    engine: 'indexeddb' | 'localstorage';
+  } | null>(null);
   const [includeApiConfig, setIncludeApiConfig] = React.useState(true);
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -21,6 +44,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
 
   React.useEffect(() => {
     setMetrics(getStorageMetrics(state));
+    void getRealStorageQuota().then(setQuotaInfo);
   }, [state]);
 
   const showFeedback = (type: 'success' | 'error', text: string) => {
@@ -61,11 +85,13 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
     showFeedback('success', '已清空所有角色和群聊的聊天记录，人设卡、记忆与配置均完整保留。');
   };
 
-  const handleClearAll = () => {
+  const handleClearAll = async () => {
     const fresh = getDefaultState();
+    await clearAllAppStorage();
+    await saveAppStateAsync(fresh);
     onRestoreState(fresh);
     setClearConfirmOpen('none');
-    showFeedback('success', '已成功清空本设备浏览器中的所有数据，已恢复默认状态。');
+    showFeedback('success', '已成功清空本设备中的所有数据，已恢复默认状态。');
   };
 
   return (
@@ -112,7 +138,20 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
               <HardDrive className="w-4 h-4 text-purple-600" />
               当前本地存储占用
             </span>
-            <span className="text-xs font-mono font-bold text-purple-600">{metrics.formattedSize}</span>
+            <span className="text-xs font-mono font-bold text-purple-600">
+              {metrics.formattedSize}
+              {quotaInfo && quotaInfo.quotaBytes > 0 ? ` / ${formatCapacity(quotaInfo.quotaBytes)}` : ''}
+            </span>
+          </div>
+
+          <div className="px-3 py-2 rounded-2xl bg-purple-50/75 border border-purple-200/60 text-[11px] text-purple-900 flex items-center justify-between gap-2">
+            <span>
+              存储引擎：{quotaInfo?.engine === 'indexeddb' ? '手机本地大容量库 (IndexedDB)' : '本地存储'}
+              {quotaInfo?.persisted ? ' · 已开启防清理保护' : ''}
+            </span>
+            <span className="font-mono font-semibold shrink-0">
+              可用 {quotaInfo && quotaInfo.quotaBytes > 0 ? formatCapacity(Math.max(0, quotaInfo.quotaBytes - quotaInfo.usageBytes)) : '10+ GB'}
+            </span>
           </div>
 
           <div className="grid grid-cols-4 gap-2 pt-1 text-center">
@@ -156,7 +195,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
-              onClick={() => exportBackup(state, includeApiConfig)}
+              onClick={async () => {
+                const res = await exportBackup(state, includeApiConfig);
+                showFeedback(res.ok ? 'success' : 'error', res.detail);
+              }}
               className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">

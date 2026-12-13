@@ -15,6 +15,7 @@ import {
   MinimaxVoiceItem,
 } from '../utils/audio';
 import { compressImageFile } from '../utils/storage';
+import { saveExportFile } from '../utils/deviceTransfer';
 import { saveRingtoneBlob } from '../utils/ringtoneStore';
 import { resolveThemeBars } from '../utils/themeStyle';
 
@@ -265,7 +266,7 @@ export const CharacterCardView: React.FC<Props> = ({
   };
 
   // 导出角色卡 JSON (兼容 SillyTavern V2/V3 标准字段与内嵌世界书)
-  const handleExportJson = () => {
+  const handleExportJson = async () => {
     const embeddedEntries = (formData.embeddedWorldBook || []).map((e, idx) => ({
       id: idx,
       keys: e.keywords || [],
@@ -305,13 +306,11 @@ export const CharacterCardView: React.FC<Props> = ({
         character_book: embeddedEntries.length > 0 ? { name: `${formData.name || '角色'}专属世界书`, entries: embeddedEntries } : undefined,
       },
     };
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(exportPayload, null, 2));
-    const a = document.createElement('a');
-    a.href = dataStr;
-    a.download = `character_card_${formData.name || 'unnamed'}.json`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    await saveExportFile({
+      filename: `character_card_${formData.name || 'unnamed'}.json`,
+      content: JSON.stringify(exportPayload, null, 2),
+      mimeType: 'application/json',
+    });
   };
 
   // 从 PNG 图片提取 SillyTavern tEXt "chara" 角色卡数据

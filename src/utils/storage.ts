@@ -7,8 +7,13 @@ import {
   DEFAULT_NOVEL_PROMPT_BLOCKS,
   DEFAULT_QUICK_REPLIES,
 } from './stDefaults';
+import { saveExportFile } from './deviceTransfer';
 
 const STORAGE_KEY = 'wechat_arp_phone_state_v1';
+const IDB_DB_NAME = 'weimian_local_db';
+const IDB_STORE_NAME = 'kv';
+const IDB_VERSION = 1;
+const LOCAL_MIRROR_MAX_CHARS = 1_200_000;
 
 export const defaultUserProfile: UserProfile = {
   name: '我',
@@ -386,218 +391,440 @@ function sanitizeWorldBookList(rawWorldBook: unknown): WorldBookEntry[] {
     }));
 }
 
+function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
+  const shouldCleanLegacyPresets = parsed.migratedCleanPresetsV1 !== true;
+
+  let characters: CharacterCard[] = [];
+  if (Array.isArray(parsed.characters)) {
+    characters = parsed.characters
+      .filter((c: unknown): c is CharacterCard => Boolean(c && typeof c === 'object'))
+      .map((c: CharacterCard, idx: number) => ({
+        ...defaultCharacterCard,
+        ...c,
+        id: c.id || `char_${idx}`,
+      }));
+  } else if (parsed.character && typeof parsed.character === 'object') {
+    const legacyChar = parsed.character as CharacterCard;
+    characters = [{ ...defaultCharacterCard, ...legacyChar, id: legacyChar.id || `char_${Date.now()}` }];
+  }
+
+  const removedLegacyIds = new Set<string>();
+  if (shouldCleanLegacyPresets) {
+    characters = characters.filter(c => {
+      const isLegacyTestChar =
+        (c.id === 'char_default' && c.name === '顾淮') ||
+        (c.id === 'char_2' && c.name === '沈星回');
+      if (isLegacyTestChar) {
+        removedLegacyIds.add(c.id);
+        return false;
+      }
+      return true;
+    });
+  }
+
+  const rawApiConfig = (parsed.apiConfig && typeof parsed.apiConfig === 'object'
+    ? parsed.apiConfig
+    : {}) as Partial<ApiConfig>;
+  const enableAssistant = Boolean(rawApiConfig.enableTestAssistant);
+  if (enableAssistant && !characters.some(c => c.id === TEST_ASSISTANT_ID)) {
+    characters = [testAssistantCharacter, ...characters];
+  }
+
+  const visibleInitChars = enableAssistant
+    ? characters
+    : characters.filter(c => c.id !== TEST_ASSISTANT_ID);
+
+  const requestedActiveId = typeof parsed.activeCharacterId === 'string' ? parsed.activeCharacterId : '';
+  const activeId =
+    requestedActiveId && visibleInitChars.some(c => c.id === requestedActiveId)
+      ? requestedActiveId
+      : (visibleInitChars[0]?.id || '');
+  const activeChar = characters.find(c => c.id === activeId) || visibleInitChars[0];
+  const fallbackOwnerId = activeId || visibleInitChars[0]?.id || 'global';
+
+  let memories: MemoryEntry[] = Array.isArray(parsed.memories)
+    ? parsed.memories
+        .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
+        .map((m: MemoryEntry) => ({
+          ...m,
+          content: coerceText(m.content),
+          category: (coerceText(m.category) || '重要事件') as MemoryEntry['category'],
+          characterId: m.characterId || fallbackOwnerId,
+          lastReviewedAt: m.lastReviewedAt || m.createdAt || Date.now(),
+          reviewCount: m.reviewCount ?? 0,
+          stabilityHours:
+            m.stabilityHours ??
+            (m.importance === 'high' ? 168 : m.importance === 'medium' ? 24 : 6),
+        }))
+    : [];
+
+  let worldBook: WorldBookEntry[] = sanitizeWorldBookList(parsed.worldBook);
+  let messages: Message[] = sanitizeMessagesList(parsed.messages);
+  let moments: MomentPost[] = Array.isArray(parsed.moments)
+    ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
+    : [];
+
+  if (shouldCleanLegacyPresets) {
+    memories = memories.filter(
+      m => m.id !== 'mem_1' && !removedLegacyIds.has(m.characterId || '')
+    );
+    worldBook = worldBook.filter(
+      w =>
+        w.id !== 'wb_constant_sample' &&
+        w.id !== 'wb_keyword_sample' &&
+        !removedLegacyIds.has(w.characterId || '')
+    );
+    messages = messages.filter(
+      m => m.id !== 'msg_greet' && (m.groupId || !removedLegacyIds.has(m.characterId || ''))
+    );
+    moments = moments.filter(
+      p => p.id !== 'post_1' && !removedLegacyIds.has(p.characterId || '')
+    );
+  }
+
+  // 严格隔离 1v1 私聊归属，避免历史无 characterId 消息在多个角色间串台
+  if (fallbackOwnerId && fallbackOwnerId !== 'global') {
+    messages = messages.map(m => (!m.groupId && !m.characterId ? { ...m, characterId: fallbackOwnerId } : m));
+  } else {
+    messages = messages.filter(m => m.groupId || Boolean(m.characterId));
+  }
+
+  const rawMusicPos = parsed.musicPlayerPos as { x?: unknown; y?: unknown } | undefined;
+  const rawCallPos = parsed.callFloatingPos as { x?: unknown; y?: unknown } | undefined;
+
+  return {
+    ...getDefaultState(),
+    ...(parsed as Partial<AppState>),
+    migratedCleanPresetsV1: true,
+    userProfile: {
+      ...defaultUserProfile,
+      ...(parsed.userProfile && typeof parsed.userProfile === 'object' ? (parsed.userProfile as Partial<UserProfile>) : {}),
+    },
+    characters,
+    activeCharacterId: activeId,
+    groups: sanitizeGroupsList(parsed.groups),
+    activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
+    character: activeChar,
+    memories,
+    worldBook,
+    messages,
+    moments,
+    customMemes: Array.isArray(parsed.customMemes) ? (parsed.customMemes as CustomMemeSticker[]) : [],
+    workbenchItems: Array.isArray(parsed.workbenchItems) ? (parsed.workbenchItems as AppState['workbenchItems']) : [],
+    pinnedWidgetId: typeof parsed.pinnedWidgetId === 'string' ? parsed.pinnedWidgetId : '',
+    musicPlaylist: Array.isArray(parsed.musicPlaylist) ? (parsed.musicPlaylist as AppState['musicPlaylist']) : [],
+    walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
+    walletTransactions: Array.isArray(parsed.walletTransactions) ? (parsed.walletTransactions as AppState['walletTransactions']) : [],
+    callRecords: Array.isArray(parsed.callRecords) ? (parsed.callRecords as AppState['callRecords']) : [],
+    favorites: sanitizeMessagesList(parsed.favorites),
+    kugouAuth: parsed.kugouAuth && typeof parsed.kugouAuth === 'object' ? (parsed.kugouAuth as AppState['kugouAuth']) : undefined,
+    musicPlayerPos: rawMusicPos && typeof rawMusicPos.x === 'number' && typeof rawMusicPos.y === 'number' ? { x: rawMusicPos.x, y: rawMusicPos.y } : undefined,
+    callFloatingPos: rawCallPos && typeof rawCallPos.x === 'number' && typeof rawCallPos.y === 'number' ? { x: rawCallPos.x, y: rawCallPos.y } : undefined,
+    momentsCoverImage: typeof parsed.momentsCoverImage === 'string' ? parsed.momentsCoverImage : '',
+    appliedWorkbenchCss: typeof parsed.appliedWorkbenchCss === 'string' ? parsed.appliedWorkbenchCss : '',
+    apiConfig: (() => {
+      const merged: ApiConfig = { ...defaultApiConfig, ...rawApiConfig };
+      if (!Array.isArray(merged.jailbreakPresets) || merged.jailbreakPresets.length === 0) {
+        merged.jailbreakPresets = defaultApiConfig.jailbreakPresets;
+        merged.activeJailbreakPresetId = merged.activeJailbreakPresetId || defaultApiConfig.activeJailbreakPresetId;
+      }
+      if (merged.jailbreakPrompt && merged.jailbreakPresets && !merged.jailbreakPresets.some(p => p.content === merged.jailbreakPrompt)) {
+        merged.jailbreakPresets = [
+          { id: 'jb_migrated', name: '原有破限提示词', modeScope: 'all', content: merged.jailbreakPrompt },
+          ...merged.jailbreakPresets,
+        ];
+        merged.activeJailbreakPresetId = 'jb_migrated';
+      }
+      const savedWechat = (rawApiConfig.wechatPreset || {}) as Partial<ModeSamplingPreset>;
+      const savedNovel = (rawApiConfig.novelPreset || {}) as Partial<ModeSamplingPreset>;
+      const nextWechatPreset = {
+        ...defaultWechatPreset,
+        temperature: merged.temperature ?? defaultWechatPreset.temperature,
+        topP: merged.topP ?? defaultWechatPreset.topP,
+        topK: merged.topK ?? defaultWechatPreset.topK,
+        repetitionPenalty: merged.repetitionPenalty ?? defaultWechatPreset.repetitionPenalty,
+        frequencyPenalty: merged.frequencyPenalty ?? defaultWechatPreset.frequencyPenalty,
+        presencePenalty: merged.presencePenalty ?? defaultWechatPreset.presencePenalty,
+        maxTokens: merged.maxTokens ?? defaultWechatPreset.maxTokens,
+        maxContextTokens: merged.maxContextTokens ?? defaultWechatPreset.maxContextTokens,
+        worldBookScanDepth: merged.worldBookScanDepth ?? defaultWechatPreset.worldBookScanDepth,
+        systemPromptOverride:
+          (savedWechat.systemPromptOverride ?? merged.systemPromptOverride)?.trim()
+            ? (savedWechat.systemPromptOverride ?? merged.systemPromptOverride)!
+            : DEFAULT_WECHAT_CORE_RULES,
+        enableAuthorNote: merged.enableAuthorNote ?? defaultWechatPreset.enableAuthorNote,
+        authorNote: merged.authorNote ?? defaultWechatPreset.authorNote,
+        authorNoteDepth: merged.authorNoteDepth ?? defaultWechatPreset.authorNoteDepth,
+        enableJailbreak: merged.enableJailbreak ?? defaultWechatPreset.enableJailbreak,
+        activeJailbreakPresetId: merged.activeJailbreakPresetId ?? defaultWechatPreset.activeJailbreakPresetId,
+        stripThoughtTags: merged.stripThoughtTags ?? defaultWechatPreset.stripThoughtTags,
+        ...savedWechat,
+        promptBlocks:
+          Array.isArray(savedWechat.promptBlocks) && savedWechat.promptBlocks.length > 0
+            ? savedWechat.promptBlocks
+            : DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b })),
+      };
+      if (!nextWechatPreset.systemPromptOverride?.trim()) {
+        nextWechatPreset.systemPromptOverride = DEFAULT_WECHAT_CORE_RULES;
+      }
+      merged.wechatPreset = nextWechatPreset;
+      merged.novelPreset = {
+        ...defaultNovelPreset,
+        ...savedNovel,
+        systemPromptOverride: savedNovel.systemPromptOverride?.trim()
+          ? savedNovel.systemPromptOverride
+          : DEFAULT_NOVEL_CORE_RULES,
+        promptBlocks:
+          Array.isArray(savedNovel.promptBlocks) && savedNovel.promptBlocks.length > 0
+            ? savedNovel.promptBlocks
+            : DEFAULT_NOVEL_PROMPT_BLOCKS.map(b => ({ ...b })),
+      };
+      if (!merged.minimaxPromptRule?.trim()) {
+        merged.minimaxPromptRule = DEFAULT_MINIMAX_VOICE_RULE;
+      }
+      if (!Array.isArray(merged.quickReplies)) {
+        merged.quickReplies = DEFAULT_QUICK_REPLIES.map(q => ({ ...q }));
+      }
+      if (!Array.isArray(merged.regexScripts)) {
+        merged.regexScripts = [];
+      }
+      if (!Array.isArray(merged.connectionProfiles)) {
+        merged.connectionProfiles = [];
+      }
+      if (!Array.isArray(merged.savedSamplingPresets)) {
+        merged.savedSamplingPresets = [];
+      }
+      return merged;
+    })(),
+    theme: {
+      ...defaultTheme,
+      ...(parsed.theme && typeof parsed.theme === 'object' ? (parsed.theme as Partial<ThemeColors>) : {}),
+    },
+  };
+}
+
+function openAppIdb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('INDEXEDDB_UNAVAILABLE'));
+      return;
+    }
+    const req = indexedDB.open(IDB_DB_NAME, IDB_VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE_NAME)) {
+        db.createObjectStore(IDB_STORE_NAME);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('OPEN_IDB_FAILED'));
+  });
+}
+
+async function readIdbRawState(): Promise<Record<string, unknown> | null> {
+  const db = await openAppIdb();
+  try {
+    return await new Promise<Record<string, unknown> | null>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readonly');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      const req = store.get(STORAGE_KEY);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (!val) {
+          resolve(null);
+          return;
+        }
+        if (typeof val === 'string') {
+          try {
+            const parsed = JSON.parse(val);
+            resolve(parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null);
+          } catch {
+            resolve(null);
+          }
+          return;
+        }
+        resolve(typeof val === 'object' ? (val as Record<string, unknown>) : null);
+      };
+      req.onerror = () => reject(req.error || new Error('READ_IDB_FAILED'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function writeIdbState(state: AppState): Promise<void> {
+  const db = await openAppIdb();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_NAME);
+      try {
+        store.put(state, STORAGE_KEY);
+      } catch {
+        // 如果结构化克隆遇到异常字段，降级为纯 JSON 对象写入
+        store.put(JSON.parse(JSON.stringify(state)), STORAGE_KEY);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error || new Error('WRITE_IDB_FAILED'));
+      tx.onabort = () => reject(tx.error || new Error('WRITE_IDB_ABORTED'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+      return await navigator.storage.persist();
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+export async function getRealStorageQuota(): Promise<{
+  usageBytes: number;
+  quotaBytes: number;
+  persisted: boolean;
+  engine: 'indexeddb' | 'localstorage';
+}> {
+  let usageBytes = 0;
+  let quotaBytes = 0;
+  let persisted = false;
+  const hasIdb = typeof indexedDB !== 'undefined';
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage?.estimate) {
+      const est = await navigator.storage.estimate();
+      usageBytes = Number(est.usage || 0);
+      quotaBytes = Number(est.quota || 0);
+    }
+    if (typeof navigator !== 'undefined' && navigator.storage?.persisted) {
+      persisted = await navigator.storage.persisted();
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    usageBytes,
+    quotaBytes,
+    persisted,
+    engine: hasIdb ? 'indexeddb' : 'localstorage',
+  };
+}
+
 export function loadAppState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return getDefaultState();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return getDefaultState();
-    const shouldCleanLegacyPresets = parsed.migratedCleanPresetsV1 !== true;
-
-    let characters: CharacterCard[] = [];
-    if (Array.isArray(parsed.characters)) {
-      characters = parsed.characters.map((c: CharacterCard, idx: number) => ({
-        ...defaultCharacterCard,
-        ...c,
-        id: c.id || `char_${idx}`,
-      }));
-    } else if (parsed.character) {
-      characters = [{ ...defaultCharacterCard, ...parsed.character, id: parsed.character.id || `char_${Date.now()}` }];
+    if ((parsed as Record<string, unknown>).__idbOnly === true) {
+      return getDefaultState();
     }
-
-    const removedLegacyIds = new Set<string>();
-    if (shouldCleanLegacyPresets) {
-      characters = characters.filter(c => {
-        const isLegacyTestChar =
-          (c.id === 'char_default' && c.name === '顾淮') ||
-          (c.id === 'char_2' && c.name === '沈星回');
-        if (isLegacyTestChar) {
-          removedLegacyIds.add(c.id);
-          return false;
-        }
-        return true;
-      });
-    }
-
-    const enableAssistant = Boolean(parsed.apiConfig?.enableTestAssistant);
-    if (enableAssistant && !characters.some(c => c.id === TEST_ASSISTANT_ID)) {
-      characters = [testAssistantCharacter, ...characters];
-    }
-
-    const visibleInitChars = enableAssistant
-      ? characters
-      : characters.filter(c => c.id !== TEST_ASSISTANT_ID);
-
-    const activeId =
-      parsed.activeCharacterId && visibleInitChars.some(c => c.id === parsed.activeCharacterId)
-        ? parsed.activeCharacterId
-        : (visibleInitChars[0]?.id || '');
-    const activeChar = characters.find(c => c.id === activeId) || visibleInitChars[0];
-    const fallbackOwnerId = activeId || visibleInitChars[0]?.id || 'global';
-
-    let memories: MemoryEntry[] = Array.isArray(parsed.memories)
-      ? parsed.memories
-          .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
-          .map((m: MemoryEntry) => ({
-            ...m,
-            content: coerceText(m.content),
-            category: coerceText(m.category) || '重要事件',
-            characterId: m.characterId || fallbackOwnerId,
-            lastReviewedAt: m.lastReviewedAt || m.createdAt || Date.now(),
-            reviewCount: m.reviewCount ?? 0,
-            stabilityHours:
-              m.stabilityHours ??
-              (m.importance === 'high' ? 168 : m.importance === 'medium' ? 24 : 6),
-          }))
-      : [];
-
-    let worldBook: WorldBookEntry[] = sanitizeWorldBookList(parsed.worldBook);
-    let messages: Message[] = sanitizeMessagesList(parsed.messages);
-    let moments: MomentPost[] = Array.isArray(parsed.moments)
-      ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
-      : [];
-
-    if (shouldCleanLegacyPresets) {
-      memories = memories.filter(
-        m => m.id !== 'mem_1' && !removedLegacyIds.has(m.characterId || '')
-      );
-      worldBook = worldBook.filter(
-        w =>
-          w.id !== 'wb_constant_sample' &&
-          w.id !== 'wb_keyword_sample' &&
-          !removedLegacyIds.has(w.characterId || '')
-      );
-      messages = messages.filter(
-        m => m.id !== 'msg_greet' && (m.groupId || !removedLegacyIds.has(m.characterId || ''))
-      );
-      moments = moments.filter(
-        p => p.id !== 'post_1' && !removedLegacyIds.has(p.characterId || '')
-      );
-    }
-
-    // 严格隔离 1v1 私聊归属，避免历史无 characterId 消息在多个角色间串台
-    if (fallbackOwnerId && fallbackOwnerId !== 'global') {
-      messages = messages.map(m => (!m.groupId && !m.characterId ? { ...m, characterId: fallbackOwnerId } : m));
-    } else {
-      messages = messages.filter(m => m.groupId || Boolean(m.characterId));
-    }
-
-    return {
-      ...getDefaultState(),
-      ...parsed,
-      migratedCleanPresetsV1: true,
-      userProfile: { ...defaultUserProfile, ...(parsed.userProfile || {}) },
-      characters,
-      activeCharacterId: activeId,
-      groups: sanitizeGroupsList(parsed.groups),
-      activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
-      character: activeChar,
-      memories,
-      worldBook,
-      messages,
-      moments,
-      customMemes: Array.isArray(parsed.customMemes) ? (parsed.customMemes as CustomMemeSticker[]) : [],
-      workbenchItems: Array.isArray(parsed.workbenchItems) ? parsed.workbenchItems : [],
-      pinnedWidgetId: typeof parsed.pinnedWidgetId === 'string' ? parsed.pinnedWidgetId : '',
-      musicPlaylist: Array.isArray(parsed.musicPlaylist) ? parsed.musicPlaylist : [],
-      walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
-      walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
-      callRecords: Array.isArray(parsed.callRecords) ? parsed.callRecords : [],
-      favorites: sanitizeMessagesList(parsed.favorites),
-      kugouAuth: parsed.kugouAuth && typeof parsed.kugouAuth === 'object' ? parsed.kugouAuth : undefined,
-      musicPlayerPos: parsed.musicPlayerPos && typeof parsed.musicPlayerPos.x === 'number' ? parsed.musicPlayerPos : undefined,
-      callFloatingPos: parsed.callFloatingPos && typeof parsed.callFloatingPos.x === 'number' ? parsed.callFloatingPos : undefined,
-      momentsCoverImage: typeof parsed.momentsCoverImage === 'string' ? parsed.momentsCoverImage : '',
-      appliedWorkbenchCss: typeof parsed.appliedWorkbenchCss === 'string' ? parsed.appliedWorkbenchCss : '',
-      apiConfig: (() => {
-        const merged: ApiConfig = { ...defaultApiConfig, ...parsed.apiConfig };
-        if (!Array.isArray(merged.jailbreakPresets) || merged.jailbreakPresets.length === 0) {
-          merged.jailbreakPresets = defaultApiConfig.jailbreakPresets;
-          merged.activeJailbreakPresetId = merged.activeJailbreakPresetId || defaultApiConfig.activeJailbreakPresetId;
-        }
-        if (merged.jailbreakPrompt && merged.jailbreakPresets && !merged.jailbreakPresets.some(p => p.content === merged.jailbreakPrompt)) {
-          merged.jailbreakPresets = [
-            { id: 'jb_migrated', name: '原有破限提示词', modeScope: 'all', content: merged.jailbreakPrompt },
-            ...merged.jailbreakPresets,
-          ];
-          merged.activeJailbreakPresetId = 'jb_migrated';
-        }
-        const savedWechat = parsed.apiConfig?.wechatPreset || {};
-        const savedNovel = parsed.apiConfig?.novelPreset || {};
-        const nextWechatPreset = {
-          ...defaultWechatPreset,
-          temperature: merged.temperature ?? defaultWechatPreset.temperature,
-          topP: merged.topP ?? defaultWechatPreset.topP,
-          topK: merged.topK ?? defaultWechatPreset.topK,
-          repetitionPenalty: merged.repetitionPenalty ?? defaultWechatPreset.repetitionPenalty,
-          frequencyPenalty: merged.frequencyPenalty ?? defaultWechatPreset.frequencyPenalty,
-          presencePenalty: merged.presencePenalty ?? defaultWechatPreset.presencePenalty,
-          maxTokens: merged.maxTokens ?? defaultWechatPreset.maxTokens,
-          maxContextTokens: merged.maxContextTokens ?? defaultWechatPreset.maxContextTokens,
-          worldBookScanDepth: merged.worldBookScanDepth ?? defaultWechatPreset.worldBookScanDepth,
-          systemPromptOverride:
-            (savedWechat.systemPromptOverride ?? merged.systemPromptOverride)?.trim()
-              ? (savedWechat.systemPromptOverride ?? merged.systemPromptOverride)!
-              : DEFAULT_WECHAT_CORE_RULES,
-          enableAuthorNote: merged.enableAuthorNote ?? defaultWechatPreset.enableAuthorNote,
-          authorNote: merged.authorNote ?? defaultWechatPreset.authorNote,
-          authorNoteDepth: merged.authorNoteDepth ?? defaultWechatPreset.authorNoteDepth,
-          enableJailbreak: merged.enableJailbreak ?? defaultWechatPreset.enableJailbreak,
-          activeJailbreakPresetId: merged.activeJailbreakPresetId ?? defaultWechatPreset.activeJailbreakPresetId,
-          stripThoughtTags: merged.stripThoughtTags ?? defaultWechatPreset.stripThoughtTags,
-          ...savedWechat,
-          promptBlocks:
-            Array.isArray(savedWechat.promptBlocks) && savedWechat.promptBlocks.length > 0
-              ? savedWechat.promptBlocks
-              : DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b })),
-        };
-        if (!nextWechatPreset.systemPromptOverride?.trim()) {
-          nextWechatPreset.systemPromptOverride = DEFAULT_WECHAT_CORE_RULES;
-        }
-        merged.wechatPreset = nextWechatPreset;
-        merged.novelPreset = {
-          ...defaultNovelPreset,
-          ...savedNovel,
-          systemPromptOverride: savedNovel.systemPromptOverride?.trim()
-            ? savedNovel.systemPromptOverride
-            : DEFAULT_NOVEL_CORE_RULES,
-          promptBlocks:
-            Array.isArray(savedNovel.promptBlocks) && savedNovel.promptBlocks.length > 0
-              ? savedNovel.promptBlocks
-              : DEFAULT_NOVEL_PROMPT_BLOCKS.map(b => ({ ...b })),
-        };
-        if (!merged.minimaxPromptRule?.trim()) {
-          merged.minimaxPromptRule = DEFAULT_MINIMAX_VOICE_RULE;
-        }
-        if (!Array.isArray(merged.quickReplies)) {
-          merged.quickReplies = DEFAULT_QUICK_REPLIES.map(q => ({ ...q }));
-        }
-        if (!Array.isArray(merged.regexScripts)) {
-          merged.regexScripts = [];
-        }
-        if (!Array.isArray(merged.connectionProfiles)) {
-          merged.connectionProfiles = [];
-        }
-        if (!Array.isArray(merged.savedSamplingPresets)) {
-          merged.savedSamplingPresets = [];
-        }
-        return merged;
-      })(),
-      theme: { ...defaultTheme, ...parsed.theme },
-    };
+    return normalizeLoadedState(parsed as Record<string, unknown>);
   } catch (err) {
     console.error('加载本地状态失败，已恢复默认状态:', err);
     return getDefaultState();
   }
 }
 
-export function saveAppState(state: AppState): boolean {
+/**
+ * 异步从手机本地 IndexedDB 读取大容量数据（支持 10GB+），若尚未迁移则自动把旧 localStorage 数据迁移进去
+ */
+export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    const idbRaw = await readIdbRawState();
+    if (idbRaw && idbRaw.__idbOnly !== true) {
+      return normalizeLoadedState(idbRaw);
+    }
+    // 若 IndexedDB 为空，尝试迁移 localStorage 里的旧聊天记录
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).__idbOnly !== true) {
+        const normalized = normalizeLoadedState(parsed as Record<string, unknown>);
+        await writeIdbState(normalized);
+        return normalized;
+      }
+    }
+    return null;
+  } catch (err) {
+    console.warn('读取 IndexedDB 状态失败，继续使用 localStorage 回退:', err);
+    return null;
+  }
+}
+
+export async function saveAppStateAsync(state: AppState): Promise<boolean> {
+  let idbOk = false;
+  try {
+    await writeIdbState(state);
+    idbOk = true;
+  } catch (err) {
+    console.error('保存状态至 IndexedDB 失败:', err);
+  }
+
+  // 仅当整体数据小于 ~1.2MB 时同步镜像一份到 localStorage（加快首次同步渲染）；
+  // 超过 1.2MB 时只写一个极小标记，彻底告别 5MB 爆满报警！
+  try {
+    const jsonStr = JSON.stringify(state);
+    if (jsonStr.length <= LOCAL_MIRROR_MAX_CHARS) {
+      localStorage.setItem(STORAGE_KEY, jsonStr);
+    } else if (idbOk) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ __idbOnly: true, savedAt: Date.now() }));
+    }
     return true;
   } catch (err) {
-    console.error('保存状态至 localStorage 失败:', err);
+    if (idbOk) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ __idbOnly: true, savedAt: Date.now() }));
+      } catch {
+        // ignore marker failure
+      }
+      return true;
+    }
+    console.error('保存状态至本地存储失败:', err);
     return false;
+  }
+}
+
+export function saveAppState(state: AppState): boolean {
+  void saveAppStateAsync(state);
+  try {
+    const jsonStr = JSON.stringify(state);
+    if (jsonStr.length <= LOCAL_MIRROR_MAX_CHARS) {
+      localStorage.setItem(STORAGE_KEY, jsonStr);
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ __idbOnly: true, savedAt: Date.now() }));
+    }
+    return true;
+  } catch {
+    return typeof indexedDB !== 'undefined';
+  }
+}
+
+export async function clearAllAppStorage(): Promise<void> {
+  try {
+    localStorage.clear();
+  } catch {
+    // ignore
+  }
+  try {
+    const db = await openAppIdb();
+    try {
+      await new Promise<void>(resolve => {
+        const tx = db.transaction(IDB_STORE_NAME, 'readwrite');
+        tx.objectStore(IDB_STORE_NAME).clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      });
+    } finally {
+      db.close();
+    }
+  } catch {
+    // ignore
   }
 }
 
@@ -722,7 +949,7 @@ export function getStorageMetrics(state: AppState): {
 /**
  * 导出全量备份 JSON（可选是否包含 API / 语音 / 生图配置）
  */
-export function exportBackup(state: AppState, includeApiConfig = true): void {
+export async function exportBackup(state: AppState, includeApiConfig = true): Promise<{ ok: boolean; detail: string }> {
   const payload: AppState = includeApiConfig
     ? state
     : {
@@ -730,16 +957,14 @@ export function exportBackup(state: AppState, includeApiConfig = true): void {
         apiConfig: { ...defaultApiConfig },
         kugouAuth: undefined,
       };
-  const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
-  const a = document.createElement('a');
-  a.setAttribute('href', dataStr);
   const dateStr = new Date().toISOString().slice(0, 10);
   const activeChar = state.characters?.find(c => c.id === state.activeCharacterId) || state.character || state.characters?.[0];
   const charName = activeChar?.name ? `_${activeChar.name}` : '';
-  a.setAttribute('download', `wechat_arp_backup${charName}_${dateStr}.json`);
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  return saveExportFile({
+    filename: `wechat_arp_backup${charName}_${dateStr}.json`,
+    content: JSON.stringify(payload, null, 2),
+    mimeType: 'application/json',
+  });
 }
 
 /**
@@ -837,7 +1062,10 @@ export function importBackupFromFile(file: File): Promise<AppState> {
 /**
  * 导出世界书 JSON（支持标准 SillyTavern Lorebook 格式与轻量数组格式）
  */
-export function exportWorldBookJson(worldBook: WorldBookEntry[], format: 'sillytavern' | 'array' = 'sillytavern'): void {
+export async function exportWorldBookJson(
+  worldBook: WorldBookEntry[],
+  format: 'sillytavern' | 'array' = 'sillytavern'
+): Promise<{ ok: boolean; detail: string }> {
   let payload: unknown = worldBook;
   if (format === 'sillytavern') {
     const positionMap: Record<string, number> = {
@@ -888,11 +1116,9 @@ export function exportWorldBookJson(worldBook: WorldBookEntry[], format: 'sillyt
     payload = { entries: entriesObj };
   }
 
-  const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(payload, null, 2));
-  const a = document.createElement('a');
-  a.href = dataStr;
-  a.download = `world_book_${format}_${new Date().toISOString().slice(0, 10)}.json`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
+  return saveExportFile({
+    filename: `world_book_${format}_${new Date().toISOString().slice(0, 10)}.json`,
+    content: JSON.stringify(payload, null, 2),
+    mimeType: 'application/json',
+  });
 }

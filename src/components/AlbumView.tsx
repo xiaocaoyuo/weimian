@@ -3,6 +3,7 @@ import { Message, CharacterCard, ThemeColors } from '../types';
 import { X, Image as ImageIcon, Download, Plus } from 'lucide-react';
 import { compressImageFile } from '../utils/storage';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { saveExportFile } from '../utils/deviceTransfer';
 
 interface Props {
   character: CharacterCard;
@@ -99,15 +100,21 @@ export const AlbumView: React.FC<Props> = ({ character, messages, theme, onUploa
         >
           <img src={selectedImg} alt="Preview" className="max-w-full max-h-[80vh] object-contain rounded-2xl" />
           <div className="mt-4 flex items-center gap-4">
-            <a
-              href={selectedImg}
-              download="wechat_photo.png"
-              onClick={e => e.stopPropagation()}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/20 text-white text-xs hover:bg-white/30 backdrop-blur-md"
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                void saveExportFile({
+                  filename: `weimian_photo_${Date.now()}.png`,
+                  dataUrl: selectedImg,
+                  mimeType: 'image/png',
+                });
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-full bg-white/20 text-white text-xs hover:bg-white/30 backdrop-blur-md cursor-pointer"
             >
               <Download className="w-4 h-4" />
               <span>保存原图</span>
-            </a>
+            </button>
           </div>
         </div>
       )}

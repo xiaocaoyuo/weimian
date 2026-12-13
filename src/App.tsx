@@ -5,7 +5,9 @@ import {
 } from './types';
 import {
   loadAppState,
-  saveAppState,
+  hydrateAppStateFromIdb,
+  saveAppStateAsync,
+  requestPersistentStorage,
   defaultCharacterCard,
   defaultTheme,
   TEST_ASSISTANT_ID,
@@ -69,6 +71,8 @@ export default function App() {
   const [isBezelMode, setIsBezelMode] = React.useState(true);
   const [quotedWorkbenchItem, setQuotedWorkbenchItem] = React.useState<WorkbenchItem | null>(null);
   const [storageWarning, setStorageWarning] = React.useState(false);
+  const [appToast, setAppToast] = React.useState<string | null>(null);
+  const idbHydratedRef = React.useRef(false);
   const [pendingReplyCounts, setPendingReplyCounts] = React.useState<Record<string, number>>({});
   const pendingReplyCountsRef = React.useRef(pendingReplyCounts);
   pendingReplyCountsRef.current = pendingReplyCounts;
@@ -92,24 +96,69 @@ export default function App() {
     sounds.installAutoUnlock();
   }, []);
 
+  // 全局 Toast 事件监听（复制/导出成功与失败反馈）
+  React.useEffect(() => {
+    let timer: number | undefined;
+    const onToast = (ev: Event) => {
+      const msg = (ev as CustomEvent<string>).detail;
+      if (!msg) return;
+      setAppToast(msg);
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(() => setAppToast(null), 2600);
+    };
+    window.addEventListener('weimian-toast', onToast as EventListener);
+    return () => {
+      window.removeEventListener('weimian-toast', onToast as EventListener);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, []);
+
+  // 从大容量 IndexedDB 异步恢复完整记录（支持 10GB+），并向系统申请持久化存储防自动清理
+  React.useEffect(() => {
+    let active = true;
+    (async () => {
+      const hydrated = await hydrateAppStateFromIdb();
+      if (!active) return;
+      if (hydrated) {
+        stateRef.current = hydrated;
+        setState(hydrated);
+      }
+      idbHydratedRef.current = true;
+      void requestPersistentStorage();
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
-      const ok = saveAppState(stateRef.current);
-      setStorageWarning(!ok);
+      if (!idbHydratedRef.current) return;
+      void saveAppStateAsync(stateRef.current).then(ok => {
+        setStorageWarning(!ok);
+      });
     }, 450);
     return () => window.clearTimeout(timer);
   }, [state]);
 
   React.useEffect(() => {
     const flushSave = () => {
-      saveAppState(stateRef.current);
+      if (!idbHydratedRef.current) return;
+      void saveAppStateAsync(stateRef.current);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushSave();
+      }
     };
     window.addEventListener('beforeunload', flushSave);
     window.addEventListener('pagehide', flushSave);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       window.removeEventListener('beforeunload', flushSave);
       window.removeEventListener('pagehide', flushSave);
-      saveAppState(stateRef.current);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flushSave();
     };
   }, []);
 
@@ -2219,10 +2268,15 @@ export default function App() {
           }
         }}
       />
-      <div className="flex-1 flex flex-col h-full overflow-hidden">
+      <div className="flex-1 flex flex-col h-full overflow-hidden relative">
+        {appToast && (
+          <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-[120] max-w-[88%] px-3.5 py-2 rounded-2xl bg-slate-900/88 text-white text-[12px] font-medium shadow-lg backdrop-blur-md text-center animate-pop-in">
+            {appToast}
+          </div>
+        )}
         {storageWarning && (
           <div className="bg-amber-50/95 text-amber-800 border-b border-amber-200 px-3 py-1.5 text-[11px] flex items-center justify-between shrink-0 z-30">
-            <span className="truncate">本地存储空间将满，建议在设置中备份导出或清理多余图片/旧消息</span>
+            <span className="truncate">手机可用存储空间不足或写入受限，建议在设置中导出备份</span>
             <button
               type="button"
               onClick={() => setStorageWarning(false)}

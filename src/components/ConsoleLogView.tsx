@@ -4,6 +4,7 @@ import {
   Terminal, AlertCircle, AlertTriangle, Info, Cpu
 } from 'lucide-react';
 import { AppLogEntry, LogLevel, clearLogs, getLogs, subscribeLogs } from '../utils/logger';
+import { copyTextToClipboard } from '../utils/deviceTransfer';
 
 interface Props {
   onClose: () => void;
@@ -64,12 +65,10 @@ export const ConsoleLogView: React.FC<Props> = ({ onClose }) => {
   const handleCopyEntry = async (entry: AppLogEntry, e: React.MouseEvent) => {
     e.stopPropagation();
     const text = `[${formatTime(entry.timestamp)}] [${entry.level.toUpperCase()}] [${entry.module}] ${entry.title}${entry.detail ? `\n${entry.detail}` : ''}`;
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
       setCopiedId(entry.id);
       setTimeout(() => setCopiedId(null), 1500);
-    } catch {
-      // ignore clipboard errors
     }
   };
 
@@ -80,12 +79,10 @@ export const ConsoleLogView: React.FC<Props> = ({ onClose }) => {
           `[${formatTime(entry.timestamp)}] [${entry.level.toUpperCase()}] [${entry.module}] ${entry.title}${entry.detail ? `\n${entry.detail}` : ''}`
       )
       .join('\n\n');
-    try {
-      await navigator.clipboard.writeText(text || '（暂无日志）');
+    const ok = await copyTextToClipboard(text || '（暂无日志）', '已复制全部运行日志');
+    if (ok) {
       setCopiedAll(true);
       setTimeout(() => setCopiedAll(false), 1600);
-    } catch {
-      // ignore clipboard errors
     }
   };
 

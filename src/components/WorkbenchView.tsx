@@ -12,6 +12,7 @@ import {
   wrapWorkbenchWidgetHtml,
 } from '../utils/workbench';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 
 interface Props {
   state: AppState;
@@ -100,16 +101,16 @@ export const WorkbenchView: React.FC<Props> = ({
   };
 
   const handleCopy = async (item: WorkbenchItem) => {
-    try {
-      await navigator.clipboard.writeText(item.content);
+    const ok = await copyTextToClipboard(item.content, `已复制「${item.title}」`);
+    if (ok) {
       setCopiedId(item.id);
       setTimeout(() => setCopiedId(null), 1600);
-    } catch {
-      showToast('浏览器未授予剪贴板权限');
+    } else {
+      showToast('剪贴板复制失败');
     }
   };
 
-  const handleDownload = (item: WorkbenchItem) => {
+  const handleDownload = async (item: WorkbenchItem) => {
     const extMap: Record<string, string> = {
       theme: 'json',
       json: 'json',
@@ -123,15 +124,13 @@ export const WorkbenchView: React.FC<Props> = ({
     };
     const ext = extMap[item.language.toLowerCase()] || item.language || 'txt';
     const safeName = item.title.replace(/[^\u4e00-\u9fa5a-zA-Z0-9_-]/g, '_');
-    const blob = new Blob([item.content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = safeName.endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
+    const filename = safeName.endsWith(`.${ext}`) ? safeName : `${safeName}.${ext}`;
+    const res = await saveExportFile({
+      filename,
+      content: item.content,
+      mimeType: ext === 'json' ? 'application/json' : 'text/plain',
+    });
+    showToast(res.detail);
   };
 
   const handleCreateSubmit = (e: React.FormEvent) => {

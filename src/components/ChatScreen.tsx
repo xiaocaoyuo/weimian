@@ -19,6 +19,7 @@ import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { selectBrainMemoriesForPrompt } from '../utils/memory';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { copyTextToClipboard, showAppToast } from '../utils/deviceTransfer';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -199,6 +200,8 @@ export const ChatScreen: React.FC<Props> = ({
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
   const [activeMenuMsgId, setActiveMenuMsgId] = React.useState<string | null>(null);
   const [activeMenuPlacement, setActiveMenuPlacement] = React.useState<'top' | 'bottom'>('top');
+  const [selectTextModalContent, setSelectTextModalContent] = React.useState<string | null>(null);
+  const selectTextAreaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
   const [apiFallbackNotice, setApiFallbackNotice] = React.useState<string | null>(null);
   const activeFallbackNotice = externalFallbackNotice || apiFallbackNotice;
@@ -2145,12 +2148,23 @@ export const ChatScreen: React.FC<Props> = ({
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          navigator.clipboard?.writeText(msg.content);
+                          const sel = window.getSelection()?.toString()?.trim();
+                          void copyTextToClipboard(sel || msg.content);
                           setActiveMenuMsgId(null);
                         }}
                         className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
                       >
                         <Copy className="w-3.5 h-3.5" /><span>复制</span>
+                      </button>
+                      <button
+                        onClick={e => {
+                          e.stopPropagation();
+                          setSelectTextModalContent(msg.content);
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" /><span>选字</span>
                       </button>
                       {!isUser && (
                         <button
@@ -2877,13 +2891,26 @@ export const ChatScreen: React.FC<Props> = ({
                     <button
                       onClick={e => {
                         e.stopPropagation();
-                        navigator.clipboard?.writeText(msg.content);
+                        const sel = window.getSelection()?.toString()?.trim();
+                        void copyTextToClipboard(sel || msg.content);
                         setActiveMenuMsgId(null);
                       }}
                       className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       <span>复制</span>
+                    </button>
+
+                    <button
+                      onClick={e => {
+                        e.stopPropagation();
+                        setSelectTextModalContent(msg.content);
+                        setActiveMenuMsgId(null);
+                      }}
+                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>选字</span>
                     </button>
 
                     {!isUser && (msg.type === 'text' || msg.type === 'voice') && (
@@ -3715,6 +3742,75 @@ export const ChatScreen: React.FC<Props> = ({
                     <span>确认生成并发送</span>
                   </>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 自由选字复制弹窗 */}
+      {selectTextModalContent !== null && (
+        <div
+          onClick={() => setSelectTextModalContent(null)}
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 select-text"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                <FileText className="w-4 h-4 text-sky-600" />
+                <span>自由选字复制</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectTextModalContent(null)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              在下方文本框内长按可拖动选区挑选任意片段，或直接点底部按钮复制。
+            </p>
+            <textarea
+              ref={selectTextAreaRef}
+              readOnly
+              value={selectTextModalContent}
+              rows={7}
+              className="w-full p-3 rounded-2xl border border-slate-200 bg-slate-50 text-xs leading-relaxed text-slate-800 select-text outline-none focus:border-sky-400 resize-none"
+            />
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  const ta = selectTextAreaRef.current;
+                  let picked = '';
+                  if (ta && typeof ta.selectionStart === 'number' && typeof ta.selectionEnd === 'number' && ta.selectionEnd > ta.selectionStart) {
+                    picked = selectTextModalContent.slice(ta.selectionStart, ta.selectionEnd);
+                  } else {
+                    picked = window.getSelection()?.toString() || '';
+                  }
+                  if (!picked.trim()) {
+                    showAppToast('请先在上方长按拖动选中一段文字，或直接点「复制全文」');
+                    return;
+                  }
+                  void copyTextToClipboard(picked, '已复制选中文字');
+                }}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-2xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-semibold cursor-pointer"
+              >
+                复制选中部分
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void copyTextToClipboard(selectTextModalContent, '已复制全部文字');
+                  setSelectTextModalContent(null);
+                }}
+                className="flex-1 min-h-[42px] px-3 py-2 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                复制全文
               </button>
             </div>
           </div>
