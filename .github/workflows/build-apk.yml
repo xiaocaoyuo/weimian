@@ -98,6 +98,28 @@ jobs:
             fs.writeFileSync(manifestPath, xml);
           '
           npx cap sync android
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const base = "android/app/src/main/java";
+            function walk(dir) {
+              for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                const p = path.join(dir, entry.name);
+                if (entry.isDirectory()) walk(p);
+                else if (entry.name === "MainActivity.java") {
+                  let src = fs.readFileSync(p, "utf8");
+                  if (!src.includes("setMediaPlaybackRequiresUserGesture")) {
+                    src = src.replace(
+                      "public class MainActivity extends BridgeActivity {}",
+                      "public class MainActivity extends BridgeActivity {\n  @Override\n  public void onStart() {\n    super.onStart();\n    try {\n      if (this.getBridge() != null && this.getBridge().getWebView() != null) {\n        this.getBridge().getWebView().getSettings().setMediaPlaybackRequiresUserGesture(false);\n      }\n    } catch (Throwable ignored) {}\n  }\n}"
+                    );
+                    fs.writeFileSync(p, src);
+                  }
+                }
+              }
+            }
+            if (fs.existsSync(base)) walk(base);
+          '
 
       - name: Build Debug APK
         run: |

@@ -1,4 +1,5 @@
 import React from 'react';
+import { sounds } from '../utils/audio';
 
 interface Props {
   onComplete?: () => void;
@@ -19,6 +20,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
   const triggerExit = React.useCallback(() => {
     if (doneRef.current) return;
     doneRef.current = true;
+    sounds.unlockAudio();
     setFadingOut(true);
     window.setTimeout(() => {
       setUnmounted(true);
@@ -26,25 +28,26 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
     }, 520);
   }, [onComplete]);
 
-  React.useEffect(() => {
-    const prefersReduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    const holdMs = prefersReduced ? 650 : 2400;
-    const timer = window.setTimeout(triggerExit, holdMs);
-    return () => window.clearTimeout(timer);
-  }, [triggerExit]);
+  const handleKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        triggerExit();
+      }
+    },
+    [triggerExit]
+  );
 
   if (unmounted) return null;
 
   return (
     <div
       onClick={triggerExit}
-      role="status"
-      aria-label="未眠开机动画"
-      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-all duration-500 ease-out cursor-pointer px-6 sm:px-10 ${
+      onKeyDown={handleKeyDown}
+      role="button"
+      tabIndex={0}
+      aria-label="未眠开机界面，点击进入"
+      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-all duration-500 ease-out cursor-pointer px-6 sm:px-10 outline-none ${
         fadingOut ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
@@ -77,11 +80,9 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
           </linearGradient>
         </defs>
 
-        {/* 贯穿全屏的细地平线与中轴 */}
         <line x1="60" y1="500" x2="940" y2="500" stroke="url(#bootHorizonLine)" strokeWidth="0.8" />
         <line x1="500" y1="80" x2="500" y2="920" stroke="url(#bootVerticalAxis)" strokeWidth="0.7" />
 
-        {/* 宽幅天体轨道圆弧 */}
         <circle
           cx="500"
           cy="500"
@@ -97,7 +98,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
           stroke="rgba(199, 210, 254, 0.06)"
           strokeWidth="0.75"
         />
-        {/* 细斜交星线 */}
         <path
           d="M 140 760 Q 500 320 860 240"
           stroke="rgba(186, 230, 253, 0.09)"
@@ -105,7 +105,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
         />
       </svg>
 
-      {/* 四角极细建筑标尺线（开放式全屏构图，非边框） */}
+      {/* 四角极细建筑标尺线 */}
       <div className="absolute inset-4 sm:inset-8 pointer-events-none animate-boot-corner">
         <div className="absolute top-0 left-0 w-5 h-[1px] bg-sky-200/25" />
         <div className="absolute top-0 left-0 w-[1px] h-5 bg-sky-200/25" />
@@ -117,7 +117,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
         <div className="absolute bottom-0 right-0 w-[1px] h-5 bg-sky-200/25" />
       </div>
 
-      {/* 顶部极简时间与夜序（无胶囊包裹） */}
+      {/* 顶部极简时间与夜序 */}
       <header className="relative z-10 flex flex-col items-center pt-2 animate-weimian-clock">
         <div className="flex items-center gap-2.5 text-[11px] tracking-[0.26em] text-sky-100/60 tabular-nums">
           <span>{clockText}</span>
@@ -135,7 +135,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
         <div className="w-[1px] h-6 bg-gradient-to-b from-sky-200/30 to-transparent mt-3 animate-boot-line-y" />
       </header>
 
-      {/* 中央主视觉焦点：细线条弦月 + 艺术英文花体 + 中文「未眠」 */}
+      {/* 中央主视觉焦点 */}
       <main className="relative z-10 flex flex-col items-center justify-center text-center my-auto px-4 max-w-xl w-full">
         <div className="relative flex items-center justify-center mb-2">
           <div
@@ -165,7 +165,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
               </linearGradient>
             </defs>
 
-            {/* 交叉细线与星轨圆环 */}
             <line
               x1="6"
               y1="60"
@@ -192,7 +191,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
               strokeWidth="0.65"
             />
 
-            {/* 弦月勾勒 */}
             <path
               d="M 98 34 A 26 26 0 1 0 116 72 A 20 20 0 1 1 98 34 Z"
               stroke="url(#weimianMoonStroke)"
@@ -203,7 +201,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
               className="animate-moon-draw"
             />
 
-            {/* 细十字星芒 */}
             <path
               d="M 110 41 L 110 51 M 105 46 L 115 46"
               stroke="#fef3c7"
@@ -214,7 +211,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
           </svg>
         </div>
 
-        {/* 艺术英文美化字体 */}
         <p
           className="animate-weimian-script text-sky-100/90 leading-tight"
           style={{
@@ -227,14 +223,12 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
           Still Awake
         </p>
 
-        {/* 细腻扩展分割线 */}
         <div className="flex items-center justify-center gap-3 w-full max-w-[220px] my-3.5 animate-boot-line-x">
           <div className="flex-1 h-[1px] bg-gradient-to-r from-transparent to-sky-200/45" />
           <div className="w-1.5 h-1.5 rotate-45 border border-sky-200/60" />
           <div className="flex-1 h-[1px] bg-gradient-to-l from-transparent to-sky-200/45" />
         </div>
 
-        {/* 中文「未眠」主标题 */}
         <h1
           className="font-semibold text-white tracking-[0.48em] pl-[0.48em] animate-weimian-title"
           style={{
@@ -246,7 +240,6 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
           未眠
         </h1>
 
-        {/* 双语诗意副标 */}
         <div className="mt-3.5 flex flex-col items-center gap-1.5 animate-weimian-sub">
           <span
             className="text-sky-200/65 text-xs sm:text-sm tracking-[0.22em]"
@@ -263,12 +256,9 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
         </div>
       </main>
 
-      {/* 底部极简线条与进入提示 */}
-      <footer className="relative z-10 flex flex-col items-center gap-2.5 pb-1 animate-weimian-sub">
-        <div className="w-[1px] h-5 bg-gradient-to-t from-sky-200/30 to-transparent" />
-        <span className="text-[11px] tracking-[0.26em] text-slate-300/60">
-          轻触屏幕进入
-        </span>
+      {/* 底部对称细线收尾 */}
+      <footer className="relative z-10 flex flex-col items-center pb-1 animate-weimian-sub" aria-hidden="true">
+        <div className="w-[1px] h-6 bg-gradient-to-t from-sky-200/30 to-transparent" />
       </footer>
     </div>
   );

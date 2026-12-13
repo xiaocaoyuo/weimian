@@ -172,6 +172,9 @@ class SoundEffects {
   private bgmAudio: HTMLAudioElement | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private currentAudioUrl: string | null = null;
+  private currentBufferSource: AudioBufferSourceNode | null = null;
+  private speechSessionId = 0;
+  private autoUnlockInstalled = false;
 
   private getContext(): AudioContext {
     if (!this.ctx) {
@@ -179,13 +182,24 @@ class SoundEffects {
       this.ctx = new AudioCtx();
     }
     if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      this.ctx.resume().catch(() => {});
     }
     return this.ctx;
   }
 
+  public installAutoUnlock() {
+    if (this.autoUnlockInstalled || typeof window === 'undefined') return;
+    this.autoUnlockInstalled = true;
+    const unlockOnGesture = () => {
+      this.unlockAudio();
+    };
+    window.addEventListener('pointerdown', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('touchstart', unlockOnGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', unlockOnGesture, { passive: true, capture: true });
+  }
+
   /**
-   * 在用户点击发起通话/试听铃声的同步事件循环中调用，提前解锁 WebAudio，避免异步挂载时被浏览器静音策略拦截
+   * 在用户点击发起通话/试听铃声/播放语音的同步事件循环中调用，提前解锁 WebAudio，避免异步挂载后被浏览器/APK WebView 静音策略拦截
    */
   public unlockAudio() {
     try {
@@ -529,32 +543,104 @@ class SoundEffects {
     }
   }
 
-  private playAudioBlob(blob: Blob, onEnd?: () => void, onError?: (err: string) => void, playbackRate = 1.0) {
+  private async playAudioBlob(
+    blob: Blob,
+    onEnd?: () => void,
+    onError?: (err: string) => void,
+    playbackRate = 1.0,
+    detuneCents = 0
+  ) {
     this.stopSpeaking();
-    const url = URL.createObjectURL(blob);
-    this.currentAudioUrl = url;
-    const audio = new Audio(url);
-    audio.playbackRate = Math.min(2.0, Math.max(0.5, playbackRate));
+    const session = this.speechSessionId;
+    if (!blob || blob.size < 64) {
+      const errMsg = '语音接口返回空音频数据';
+      addLog('error', 'TTS', errMsg);
+      onError?.(errMsg);
+      onEnd?.();
+      return;
+    }
+
+    const safeRate = Math.min(2.0, Math.max(0.5, playbackRate));
+
+    // 优先尝试 WebAudio 解码播放：在 Android APK WebView 中绕过 async fetch 后的手势过期与 blob: 拦截问题
+    try {
+      const ctx = this.getContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const arrBuf = await blob.arrayBuffer();
+      if (this.speechSessionId !== session) return;
+      const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+      if (this.speechSessionId !== session) return;
+      const source = ctx.createBufferSource();
+      source.buffer = decoded;
+      source.playbackRate.value = safeRate;
+      if (detuneCents !== 0 && 'detune' in source) {
+        source.detune.value = detuneCents;
+      }
+      source.connect(ctx.destination);
+      this.currentBufferSource = source;
+      source.onended = () => {
+        if (this.currentBufferSource === source) {
+          this.currentBufferSource = null;
+        }
+        if (this.speechSessionId === session) {
+          onEnd?.();
+        }
+      };
+      source.start(0);
+      return;
+    } catch (webAudioErr) {
+      if (this.speechSessionId !== session) return;
+      addLog(
+        'warn',
+        'TTS',
+        'WebAudio 解码播放未命中，改用 Audio 标签播放',
+        webAudioErr instanceof Error ? webAudioErr.message : String(webAudioErr)
+      );
+    }
+
+    // 兜底：使用 DataURL（比 blob: URL 更兼容 Android WebView）播放
+    let mediaSrc = '';
+    try {
+      mediaSrc = await blobToDataUrl(blob);
+    } catch {
+      const objUrl = URL.createObjectURL(blob);
+      this.currentAudioUrl = objUrl;
+      mediaSrc = objUrl;
+    }
+    if (this.speechSessionId !== session) return;
+
+    const audio = new Audio(mediaSrc);
+    audio.playbackRate = safeRate;
     this.currentAudio = audio;
     audio.onended = () => {
-      if (this.currentAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        this.currentAudioUrl = null;
+      if (this.currentAudio === audio) {
         this.currentAudio = null;
+      }
+      if (this.currentAudioUrl) {
+        URL.revokeObjectURL(this.currentAudioUrl);
+        this.currentAudioUrl = null;
       }
       onEnd?.();
     };
     audio.onerror = () => {
-      if (this.currentAudioUrl === url) {
-        URL.revokeObjectURL(url);
-        this.currentAudioUrl = null;
+      if (this.currentAudio === audio) {
         this.currentAudio = null;
       }
-      onError?.('音频播放失败');
+      if (this.currentAudioUrl) {
+        URL.revokeObjectURL(this.currentAudioUrl);
+        this.currentAudioUrl = null;
+      }
+      const errMsg = '音频播放失败，请检查音量或音频格式';
+      addLog('error', 'TTS', errMsg);
+      onError?.(errMsg);
       onEnd?.();
     };
     audio.play().catch(err => {
-      onError?.(err instanceof Error ? err.message : '音频播放受阻');
+      const errMsg = err instanceof Error ? err.message : '音频播放受阻';
+      addLog('error', 'TTS', '音频播放被系统拦截', errMsg);
+      onError?.(errMsg);
       onEnd?.();
     });
   }
@@ -592,9 +678,13 @@ class SoundEffects {
     onEnd?: () => void,
     voiceHint?: string,
     explicitLang?: CharacterCard['voiceLanguage'],
-    onEngineInfo?: (info: { engine: string; voice: string }) => void
+    onEngineInfo?: (info: { engine: string; voice: string }) => void,
+    onError?: (err: string) => void
   ) {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
+      const msg = '当前设备或软件内核不支持本地浏览器语音合成，请检查网络后重试云端语音';
+      addLog('error', 'TTS', msg);
+      onError?.(msg);
       onEnd?.();
       return;
     }
@@ -671,10 +761,43 @@ class SoundEffects {
         engine: '浏览器本地兜底',
         voice: `${voiceHint || chosenName}${wantsMale && !chosenName.toLowerCase().includes('male') ? ' (已降调适配男声)' : ''}`,
       });
-      utterance.onend = () => onEnd?.();
-      utterance.onerror = () => onEnd?.();
+      addLog('info', 'TTS', `已调用系统本地朗读 (${chosenName})`, `可用音色数: ${voices.length}`);
+
+      let settled = false;
+      let started = false;
+      const doneOnce = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(startGuard);
+        onEnd?.();
+      };
+
+      const startGuard = window.setTimeout(() => {
+        if (!started && !settled) {
+          const errMsg = voices.length === 0
+            ? '当前手机 App 内置环境无本地离线音色且云端 TTS 未响应'
+            : '系统本地朗读无响应，请改用云端语音或 MiniMax';
+          addLog('warn', 'TTS', errMsg);
+          onError?.(errMsg);
+          doneOnce();
+        }
+      }, 2800);
+
+      utterance.onstart = () => {
+        started = true;
+        window.clearTimeout(startGuard);
+      };
+      utterance.onend = doneOnce;
+      utterance.onerror = () => {
+        addLog('error', 'TTS', '系统本地朗读触发错误');
+        onError?.('本地朗读播放失败');
+        doneOnce();
+      };
       window.speechSynthesis.speak(utterance);
-    } catch {
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      addLog('error', 'TTS', '系统本地朗读异常', msg);
+      onError?.(msg);
       onEnd?.();
     }
   }
@@ -687,6 +810,7 @@ class SoundEffects {
     onError?: (err: string) => void,
     onEngineInfo?: (info: { engine: string; voice: string }) => void
   ) {
+    this.unlockAudio();
     const callback = typeof apiConfigOrCallback === 'function' ? apiConfigOrCallback : onEnd;
     const config = typeof apiConfigOrCallback === 'object' ? apiConfigOrCallback : undefined;
 
@@ -708,13 +832,13 @@ class SoundEffects {
     const explicitLang = config?._voiceLanguage;
 
     if (provider === 'browser') {
-      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
+      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
       return;
     }
 
     if (provider === 'edge') {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 15000);
+      const timeout = window.setTimeout(() => controller.abort(), 18000);
       try {
         const res = await fetch('/api/tts/edge/synthesize', {
           method: 'POST',
@@ -733,21 +857,35 @@ class SoundEffects {
         }
         const contentType = res.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
-          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
+          const fbJson = await res.json().catch(() => ({} as { reason?: string }));
+          addLog(
+            'warn',
+            'TTS',
+            `云端 TTS 全部受限，尝试本地朗读 (${targetEdgeVoice})`,
+            fbJson.reason || '服务器返回本地兜底标记'
+          );
+          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
           return;
         }
         const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
         const usedVoice = res.headers.get('x-tts-voice') || targetEdgeVoice;
-        const rateMult = engine === 'free-fallback' ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
+        const gender = res.headers.get('x-tts-gender') || '';
+        const warningHeader = res.headers.get('x-tts-warning');
+        const isFallbackEngine = engine === 'free-fallback' || engine === 'youdao-fallback';
+        const rateMult = isFallbackEngine ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
+        const detuneCents = isFallbackEngine && gender === 'Male' ? -240 : 0;
         const blob = await res.blob();
         onEngineInfo?.({ engine, voice: usedVoice });
-        addLog('info', 'TTS', `EdgeTTS 合成完成 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
-        this.playAudioBlob(blob, callback, onError, rateMult);
+        if (warningHeader) {
+          addLog('warn', 'TTS', `EdgeTTS 自动切换备用引擎 (${engine})`, decodeURIComponent(warningHeader));
+        }
+        addLog('info', 'TTS', `语音合成成功 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
+        await this.playAudioBlob(blob, callback, onError, rateMult, detuneCents);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        addLog('warn', 'TTS', `EdgeTTS 合成失败，回退浏览器朗读 (${targetEdgeVoice})`, msg);
-        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
+        addLog('warn', 'TTS', `EdgeTTS 请求失败，回退本地朗读 (${targetEdgeVoice})`, msg);
+        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
         return;
       } finally {
         clearTimeout(timeout);
@@ -756,7 +894,7 @@ class SoundEffects {
 
     if (provider === 'minimax') {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 15000);
+      const timeout = window.setTimeout(() => controller.abort(), 18000);
       const targetMmVoice = customVoiceId || config?.minimaxVoiceId || 'male-qn-qingse';
       try {
         const res = await fetch('/api/tts/minimax/synthesize', {
@@ -781,14 +919,14 @@ class SoundEffects {
         }
         const blob = await res.blob();
         onEngineInfo?.({ engine: 'minimax-t2a', voice: targetMmVoice });
-        addLog('info', 'TTS', `MiniMax 语音合成完成 (${targetMmVoice})`, `字节: ${blob.size}`);
-        this.playAudioBlob(blob, callback, onError);
+        addLog('info', 'TTS', `MiniMax 语音合成成功 (${targetMmVoice})`, `字节: ${blob.size}`);
+        await this.playAudioBlob(blob, callback, onError);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', 'MiniMax 语音合成失败', msg);
         onError?.(msg);
-        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo);
+        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo, onError);
         return;
       } finally {
         clearTimeout(timeout);
@@ -813,19 +951,19 @@ class SoundEffects {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
         onEngineInfo?.({ engine: 'custom-tts', voice: targetCustomVoice });
-        addLog('info', 'TTS', '自定义语音接口合成完成', `字节: ${blob.size}`);
-        this.playAudioBlob(blob, callback, onError);
+        addLog('info', 'TTS', '自定义语音接口合成成功', `字节: ${blob.size}`);
+        await this.playAudioBlob(blob, callback, onError);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', '自定义语音接口合成失败', msg);
         onError?.(msg);
-        void this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang, onEngineInfo);
+        void this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang, onEngineInfo, onError);
         return;
       }
     }
 
-    void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
+    void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
   }
 
   public async singWithMiniMax(params: {
@@ -871,7 +1009,7 @@ class SoundEffects {
         addLog('info', 'MiniMax', 'MiniMax 唱歌生成完成', cleanLyrics.slice(0, 48));
       }
       const blob = await res.blob();
-      this.playAudioBlob(blob, onEnd, onError);
+      await this.playAudioBlob(blob, onEnd, onError);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       addLog('error', 'MiniMax', 'MiniMax 唱歌生成失败', msg);
@@ -884,6 +1022,7 @@ class SoundEffects {
   }
 
   public playDataUrl(dataUrl: string, onEnd?: () => void, onError?: (err: string) => void) {
+    this.unlockAudio();
     this.stopSpeaking();
     const audio = new Audio(dataUrl);
     this.currentAudio = audio;
@@ -907,6 +1046,17 @@ class SoundEffects {
   }
 
   public stopSpeaking() {
+    this.speechSessionId++;
+    if (this.currentBufferSource) {
+      try {
+        this.currentBufferSource.onended = null;
+        this.currentBufferSource.stop();
+        this.currentBufferSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.currentBufferSource = null;
+    }
     if (this.currentAudio) {
       try {
         this.currentAudio.pause();

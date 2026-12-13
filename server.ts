@@ -1,6 +1,6 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
-import { listVoices } from 'edge-tts-universal';
+import { EdgeTTS, listVoices } from 'edge-tts-universal';
 import { createHash, randomBytes } from 'crypto';
 import { createRequire } from 'module';
 import path from 'path';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url';
 
 const require = createRequire(import.meta.url);
 interface WsClient {
-  on(event: 'unexpected-response', cb: (req: unknown, res: { statusCode?: number }) => void): void;
+  on(event: 'unexpected-response', cb: (req: unknown, res: { statusCode?: number; headers?: Record<string, string | string[] | undefined> }) => void): void;
   on(event: 'error', cb: (err: unknown) => void): void;
   on(event: 'open' | 'close', cb: () => void): void;
   on(event: 'message', cb: (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => void): void;
@@ -28,8 +28,9 @@ const PORT = Number(process.env.PORT) || 3000;
 const EDGE_TRUSTED_CLIENT_TOKEN = '6A5AA1D4EAFF4E9FB37E23D68491D6F4';
 const EDGE_CHROMIUM_FULL_VERSION = '143.0.3650.75';
 const EDGE_SEC_MS_GEC_VERSION = `1-${EDGE_CHROMIUM_FULL_VERSION}`;
+let edgeClockSkewSeconds = 0;
 
-function generateEdgeSecMsGec(clockSkewSeconds = 0): string {
+function generateEdgeSecMsGec(clockSkewSeconds = edgeClockSkewSeconds): string {
   const WIN_EPOCH = 11644473600;
   let ticks = Math.floor(Date.now() / 1000 + clockSkewSeconds) + WIN_EPOCH;
   ticks -= ticks % 300;
@@ -106,6 +107,14 @@ function synthesizeEdgeTtsBuffer(
     });
 
     ws.on('unexpected-response', (_req, res) => {
+      const serverDateHeader = res.headers?.date || res.headers?.Date;
+      const serverDateStr = Array.isArray(serverDateHeader) ? serverDateHeader[0] : serverDateHeader;
+      if (serverDateStr) {
+        const parsedMs = Date.parse(serverDateStr);
+        if (Number.isFinite(parsedMs)) {
+          edgeClockSkewSeconds = parsedMs / 1000 - Date.now() / 1000;
+        }
+      }
       finish(new Error(`EdgeTTS 上游拒绝连接 (HTTP ${res.statusCode || 403})`));
     });
 
@@ -424,6 +433,43 @@ function splitTtsChunks(text: string, maxLen = 180): string[] {
   return chunks;
 }
 
+function mapVoiceToYoudaoLang(voice: string): string {
+  const v = voice.toLowerCase();
+  if (v.startsWith('ja-')) return 'jap';
+  if (v.startsWith('ko-')) return 'ko';
+  if (v.startsWith('fr-')) return 'fr';
+  if (v.startsWith('de-')) return 'de';
+  if (v.startsWith('es-')) return 'es';
+  if (v.startsWith('en-')) return 'eng';
+  return 'zh';
+}
+
+async function synthesizeYoudaoFallbackMp3(text: string, voice: string): Promise<Buffer> {
+  const le = mapVoiceToYoudaoLang(voice);
+  const chunks = splitTtsChunks(text, 160);
+  if (chunks.length === 0) throw new Error('文本内容为空');
+
+  const buffers: Buffer[] = [];
+  for (const chunk of chunks) {
+    const url = `https://dict.youdao.com/dictvoice?audio=${encodeURIComponent(chunk)}&le=${encodeURIComponent(le)}&type=2`;
+    const r = await fetch(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/143.0.0.0 Safari/537.36',
+      },
+    });
+    const ct = r.headers.get('content-type') || '';
+    if (!r.ok || ct.includes('text/html') || ct.includes('application/json')) {
+      throw new Error(`Youdao TTS HTTP ${r.status}`);
+    }
+    const ab = await r.arrayBuffer();
+    if (ab.byteLength > 100) {
+      buffers.push(Buffer.from(ab));
+    }
+  }
+  if (buffers.length === 0) throw new Error('Youdao 未获取到音频数据');
+  return Buffer.concat(buffers);
+}
+
 async function synthesizeFreeFallbackMp3(text: string, voice: string): Promise<Buffer> {
   const tl = mapVoiceToLangTag(voice);
   const chunks = splitTtsChunks(text, 180);
@@ -440,14 +486,14 @@ async function synthesizeFreeFallbackMp3(text: string, voice: string): Promise<B
       },
     });
     if (!r.ok) {
-      throw new Error(`HTTP ${r.status}`);
+      throw new Error(`Google TTS HTTP ${r.status}`);
     }
     const ab = await r.arrayBuffer();
-    if (ab.byteLength > 0) {
+    if (ab.byteLength > 100) {
       buffers.push(Buffer.from(ab));
     }
   }
-  if (buffers.length === 0) throw new Error('未获取到音频数据');
+  if (buffers.length === 0) throw new Error('Google TTS 未获取到音频数据');
   return Buffer.concat(buffers);
 }
 
@@ -550,7 +596,7 @@ async function startServer() {
     }
   });
 
-  // 2. EdgeTTS 文本转语音（先试 Edge WS；若受限则直连 Microsoft Bing 真实神经音色，保留所有男女分声线，绝不全部变成女声）
+  // 2. EdgeTTS 文本转语音（Edge WS -> edge-tts-universal -> Bing Neural HTTP -> Youdao/Google 云端兜底音频）
   app.post('/api/tts/edge/synthesize', async (req, res) => {
     const { text, voice, rate, pitch, volume } = req.body || {};
     const cleanText = String(text || '').trim();
@@ -560,7 +606,9 @@ async function startServer() {
     const targetVoice = String(voice || 'zh-CN-YunxiNeural').trim();
     const targetRate = String(rate || '+0%');
     const targetPitch = String(pitch || '+0Hz');
+    const targetVolume = String(volume || '+0%');
     const targetGender = resolveVoiceGender(targetVoice);
+    const errors: string[] = [];
 
     if (Date.now() > edgeWsBlockedUntil) {
       try {
@@ -569,18 +617,48 @@ async function startServer() {
           targetVoice,
           targetRate,
           targetPitch,
-          String(volume || '+0%'),
-          1800
+          targetVolume,
+          6500
         );
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('X-TTS-Engine', 'edge-tts');
         res.setHeader('X-TTS-Voice', targetVoice);
+        res.setHeader('X-TTS-Gender', targetGender);
         res.setHeader('Cache-Control', 'no-store');
         return res.send(buf);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (/(403|拒绝连接|超时|未返回音频|ECONN|ENOTFOUND|ETIMEDOUT)/i.test(msg)) {
-          edgeWsBlockedUntil = Date.now() + 1000 * 60 * 10;
+        errors.push(`EdgeWS: ${msg}`);
+        // 若首次因时钟偏差被拒 403，立即再试一次已校准时钟的 EdgeTTS / universal 包
+        try {
+          const pkgBuf = await Promise.race([
+            (async () => {
+              const tts = new EdgeTTS(cleanText, targetVoice, {
+                rate: targetRate,
+                pitch: targetPitch,
+                volume: targetVolume,
+              });
+              const out = await tts.synthesize();
+              const ab = await out.audio.arrayBuffer();
+              if (ab.byteLength < 64) throw new Error('EdgeTTS universal 返回空音频');
+              return Buffer.from(ab);
+            })(),
+            new Promise<Buffer>((_, reject) =>
+              setTimeout(() => reject(new Error('EdgeTTS universal 超时')), 6500)
+            ),
+          ]);
+          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('X-TTS-Engine', 'edge-tts');
+          res.setHeader('X-TTS-Voice', targetVoice);
+          res.setHeader('X-TTS-Gender', targetGender);
+          res.setHeader('Cache-Control', 'no-store');
+          return res.send(pkgBuf);
+        } catch (err2: unknown) {
+          const msg2 = err2 instanceof Error ? err2.message : String(err2);
+          errors.push(`EdgeUniversal: ${msg2}`);
+          if (/403/.test(msg) && /403/.test(msg2)) {
+            edgeWsBlockedUntil = Date.now() + 60 * 1000;
+          }
         }
       }
     }
@@ -590,28 +668,47 @@ async function startServer() {
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('X-TTS-Engine', 'edge-neural-http');
       res.setHeader('X-TTS-Voice', targetVoice);
+      res.setHeader('X-TTS-Gender', targetGender);
       res.setHeader('Cache-Control', 'no-store');
       return res.send(neuralBuf);
-    } catch {
-      // Google Translate free TTS 仅支持默认女声，若请求的是男声或特定非默认女声则绝不误播女声，改走浏览器分性别音色兜底
-      if (targetGender === 'Male') {
-        res.setHeader('X-TTS-Engine', 'browser-fallback');
-        res.setHeader('X-TTS-Voice', targetVoice);
-        return res.status(200).json({ fallback: 'browser', voice: targetVoice, gender: targetGender });
-      }
-      try {
-        const fallbackBuf = await synthesizeFreeFallbackMp3(cleanText, targetVoice);
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('X-TTS-Engine', 'free-fallback');
-        res.setHeader('X-TTS-Voice', targetVoice);
-        res.setHeader('Cache-Control', 'no-store');
-        return res.send(fallbackBuf);
-      } catch {
-        res.setHeader('X-TTS-Engine', 'browser-fallback');
-        res.setHeader('X-TTS-Voice', targetVoice);
-        return res.status(200).json({ fallback: 'browser', voice: targetVoice, gender: targetGender });
-      }
+    } catch (bingErr: unknown) {
+      errors.push(`BingHTTP: ${bingErr instanceof Error ? bingErr.message : String(bingErr)}`);
     }
+
+    try {
+      const googleBuf = await synthesizeFreeFallbackMp3(cleanText, targetVoice);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('X-TTS-Engine', 'free-fallback');
+      res.setHeader('X-TTS-Voice', targetVoice);
+      res.setHeader('X-TTS-Gender', targetGender);
+      res.setHeader('X-TTS-Warning', encodeURIComponent(errors.join(' | ')));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(googleBuf);
+    } catch (gErr: unknown) {
+      errors.push(`GoogleTTS: ${gErr instanceof Error ? gErr.message : String(gErr)}`);
+    }
+
+    try {
+      const youdaoBuf = await synthesizeYoudaoFallbackMp3(cleanText, targetVoice);
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('X-TTS-Engine', 'youdao-fallback');
+      res.setHeader('X-TTS-Voice', targetVoice);
+      res.setHeader('X-TTS-Gender', targetGender);
+      res.setHeader('X-TTS-Warning', encodeURIComponent(errors.join(' | ')));
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(youdaoBuf);
+    } catch (yErr: unknown) {
+      errors.push(`YoudaoTTS: ${yErr instanceof Error ? yErr.message : String(yErr)}`);
+    }
+
+    res.setHeader('X-TTS-Engine', 'browser-fallback');
+    res.setHeader('X-TTS-Voice', targetVoice);
+    return res.status(200).json({
+      fallback: 'browser',
+      voice: targetVoice,
+      gender: targetGender,
+      reason: errors.join(' | '),
+    });
   });
 
   // 3. 拉取 Minimax 语音模型列表

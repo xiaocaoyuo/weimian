@@ -89,6 +89,7 @@ export default function App() {
 
   React.useEffect(() => {
     installGlobalErrorHooks();
+    sounds.installAutoUnlock();
   }, []);
 
   React.useEffect(() => {
