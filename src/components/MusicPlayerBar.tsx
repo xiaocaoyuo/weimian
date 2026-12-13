@@ -1,6 +1,7 @@
 import React from 'react';
 import { MusicTrack, ThemeColors } from '../types';
 import { Play, Pause, SkipBack, SkipForward, ListMusic, X, Disc3, GripVertical } from 'lucide-react';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   track: MusicTrack;
@@ -164,6 +165,8 @@ export const MusicPlayerBar: React.FC<Props> = ({
     fn();
   };
 
+  const bars = resolveThemeBars(theme);
+
   return (
     <div
       ref={barRef}
@@ -177,15 +180,12 @@ export const MusicPlayerBar: React.FC<Props> = ({
       style={{
         left: `${coords.x}px`,
         top: `${coords.y}px`,
-        backgroundColor: 'rgba(255, 255, 255, 0.78)',
-        backdropFilter: `blur(${Math.max(16, theme.glassBlurPx)}px)`,
-        WebkitBackdropFilter: `blur(${Math.max(16, theme.glassBlurPx)}px)`,
-        borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.88)',
+        ...bars.toolbarStyle,
         transition: isDragging ? 'none' : 'transform 160ms ease, box-shadow 160ms ease',
       }}
       title="长按可拖动位置"
     >
-      <div className="text-slate-400/80 shrink-0 -mr-0.5 flex items-center">
+      <div className="opacity-65 shrink-0 -mr-0.5 flex items-center" style={{ color: bars.actionBarTextColor }}>
         <GripVertical className="w-3.5 h-3.5" />
       </div>
 
@@ -215,13 +215,13 @@ export const MusicPlayerBar: React.FC<Props> = ({
         className="flex-1 min-w-0 text-left cursor-pointer"
       >
         <div className="flex items-center gap-1 text-[11px] leading-tight">
-          <span className="font-semibold text-slate-900 truncate">{track.title}</span>
-          <span className="text-slate-400 shrink-0">·</span>
-          <span className="text-[10px] text-emerald-700 font-medium shrink-0">
+          <span className="font-semibold truncate" style={{ color: bars.actionBarTextColor }}>{track.title}</span>
+          <span className="opacity-50 shrink-0">·</span>
+          <span className="text-[10px] text-emerald-600 font-medium shrink-0">
             与{characterName}一起听
           </span>
         </div>
-        <div className="text-[10px] text-slate-500 truncate mt-0.5">
+        <div className="text-[10px] opacity-75 truncate mt-0.5" style={{ color: bars.actionBarTextColor }}>
           {currentLyric || track.artist || '未知歌手'}
         </div>
       </button>

@@ -347,7 +347,13 @@ async function synthesizeBingNeuralMp3(
       `<prosody rate='${escapeXml(safeRate)}' pitch='${escapeXml(safePitch)}'>${escapeXml(chunk)}</prosody>` +
       `</voice></speak>`;
 
-    const sendReq = async (sess: BingTranslatorSession) => {
+    const plainSsml =
+      `<speak version='1.0' xml:lang='${escapeXml(locale)}'>` +
+      `<voice xml:lang='${escapeXml(locale)}' xml:gender='${gender}' name='${escapeXml(voice)}'>` +
+      `${escapeXml(chunk)}` +
+      `</voice></speak>`;
+
+    const sendReq = async (sess: BingTranslatorSession, ssmlBody: string) => {
       return fetch(`https://www.bing.com/tfettts?isVertical=1&&IG=${encodeURIComponent(sess.ig)}&IID=${encodeURIComponent(sess.iid)}.${i + 1}`, {
         method: 'POST',
         headers: {
@@ -359,18 +365,22 @@ async function synthesizeBingNeuralMp3(
           ...(sess.cookies ? { Cookie: sess.cookies } : {}),
         },
         body: new URLSearchParams({
-          ssml,
+          ssml: ssmlBody,
           token: sess.token,
           key: sess.key,
         }).toString(),
       });
     };
 
-    let r = await sendReq(session);
+    let r = await sendReq(session, ssml);
     let ct = r.headers.get('content-type') || '';
     if (!r.ok || !ct.includes('audio')) {
       session = await getBingTranslatorSession(true);
-      r = await sendReq(session);
+      r = await sendReq(session, ssml);
+      ct = r.headers.get('content-type') || '';
+    }
+    if (!r.ok || !ct.includes('audio')) {
+      r = await sendReq(session, plainSsml);
       ct = r.headers.get('content-type') || '';
     }
     if (!r.ok || !ct.includes('audio')) {
@@ -550,6 +560,7 @@ async function startServer() {
     const targetVoice = String(voice || 'zh-CN-YunxiNeural').trim();
     const targetRate = String(rate || '+0%');
     const targetPitch = String(pitch || '+0Hz');
+    const targetGender = resolveVoiceGender(targetVoice);
 
     if (Date.now() > edgeWsBlockedUntil) {
       try {
@@ -559,15 +570,16 @@ async function startServer() {
           targetRate,
           targetPitch,
           String(volume || '+0%'),
-          6000
+          1800
         );
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('X-TTS-Engine', 'edge-tts');
+        res.setHeader('X-TTS-Voice', targetVoice);
         res.setHeader('Cache-Control', 'no-store');
         return res.send(buf);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
-        if (msg.includes('403') || msg.includes('拒绝连接')) {
+        if (/(403|拒绝连接|超时|未返回音频|ECONN|ENOTFOUND|ETIMEDOUT)/i.test(msg)) {
           edgeWsBlockedUntil = Date.now() + 1000 * 60 * 10;
         }
       }
@@ -577,18 +589,27 @@ async function startServer() {
       const neuralBuf = await synthesizeBingNeuralMp3(cleanText, targetVoice, targetRate, targetPitch);
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('X-TTS-Engine', 'edge-neural-http');
+      res.setHeader('X-TTS-Voice', targetVoice);
       res.setHeader('Cache-Control', 'no-store');
       return res.send(neuralBuf);
     } catch {
+      // Google Translate free TTS 仅支持默认女声，若请求的是男声或特定非默认女声则绝不误播女声，改走浏览器分性别音色兜底
+      if (targetGender === 'Male') {
+        res.setHeader('X-TTS-Engine', 'browser-fallback');
+        res.setHeader('X-TTS-Voice', targetVoice);
+        return res.status(200).json({ fallback: 'browser', voice: targetVoice, gender: targetGender });
+      }
       try {
         const fallbackBuf = await synthesizeFreeFallbackMp3(cleanText, targetVoice);
         res.setHeader('Content-Type', 'audio/mpeg');
         res.setHeader('X-TTS-Engine', 'free-fallback');
+        res.setHeader('X-TTS-Voice', targetVoice);
         res.setHeader('Cache-Control', 'no-store');
         return res.send(fallbackBuf);
       } catch {
         res.setHeader('X-TTS-Engine', 'browser-fallback');
-        return res.status(200).json({ fallback: 'browser' });
+        res.setHeader('X-TTS-Voice', targetVoice);
+        return res.status(200).json({ fallback: 'browser', voice: targetVoice, gender: targetGender });
       }
     }
   });

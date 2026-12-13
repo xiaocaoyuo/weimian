@@ -17,6 +17,7 @@ import {
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -1077,10 +1078,8 @@ export const GroupChatScreen: React.FC<Props> = ({
   const userTextColor = theme.bubbleTextColor || theme.titleColor || '#1e293b';
   const charTextColor = theme.charBubbleTextColor || theme.titleColor || '#1e293b';
   const charBubbleHex = theme.charBubbleColor || '#ffffff';
-  const inputBgHex = theme.inputBgColor || '#ffffff';
-  const inputBgOpacity = theme.inputBgOpacity ?? 0;
-  const inputTextColor = theme.inputTextColor || theme.titleColor || '#1e293b';
-  const inputBorderColor = theme.inputBorderColor || theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.52)';
+  const bars = resolveThemeBars(theme);
+  const inputBorderColor = bars.inputBorderColor;
 
   const bubbleFilterStyle: React.CSSProperties = bubbleBlur > 0
     ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` }
@@ -1122,29 +1121,26 @@ export const GroupChatScreen: React.FC<Props> = ({
     ...bubbleFilterStyle,
   };
 
-  const glassBtnStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(inputBgHex, inputBgOpacity),
-    borderColor: inputBorderColor,
-    color: inputTextColor,
-    ...(glassBlur > 0
-      ? { backdropFilter: `blur(${glassBlur}px)`, WebkitBackdropFilter: `blur(${glassBlur}px)` }
-      : {}),
-  };
+  const glassBtnStyle = bars.inputStyle;
+  const navTextColor = bars.navTextColor;
 
   return (
     <div className="flex flex-col h-full relative select-none overflow-hidden">
-      {/* 极简无框顶栏（直接融于背景） */}
-      <div className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 bg-transparent">
+      {/* 极简顶栏 */}
+      <div
+        className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center">
           <button
             type="button"
             onClick={onBackToChatList}
             className="min-h-[36px] flex items-center gap-0.5 hover:opacity-75 transition-opacity px-1.5 -ml-1 active:scale-95 cursor-pointer"
-            style={{ color: theme.titleColor }}
+            style={{ color: navTextColor }}
             title="返回聊天列表"
           >
             <ChevronLeft className="w-5 h-5 stroke-[2]" />
-            <span className="text-[13px] font-medium">微信</span>
+            <span className="text-[13px] font-medium">未眠</span>
           </button>
         </div>
 
@@ -2054,7 +2050,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         {quotedWorkbenchItem && (
           <div
             className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs"
-            style={glassBtnStyle}
+            style={bars.actionBarStyle}
           >
             <div className="flex items-center gap-1.5 truncate">
               <Paperclip className="w-3.5 h-3.5 opacity-70 shrink-0" />
@@ -2074,7 +2070,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         {quoteTarget && (
           <div
             className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs"
-            style={glassBtnStyle}
+            style={bars.actionBarStyle}
           >
             <div className="flex items-center gap-1.5 truncate">
               <Reply className="w-3.5 h-3.5 opacity-70 shrink-0" />
@@ -2088,13 +2084,16 @@ export const GroupChatScreen: React.FC<Props> = ({
         )}
 
         {pendingVoiceDraft && (
-          <div className="mx-3 mb-2 p-3 rounded-2xl bg-white/85 backdrop-blur-xl border border-white/80 shadow-md space-y-2">
-            <div className="flex items-start justify-between gap-2 text-[11px] text-amber-800">
+          <div
+            className="mx-3 mb-2 p-3 rounded-2xl border shadow-md space-y-2"
+            style={bars.actionBarStyle}
+          >
+            <div className="flex items-start justify-between gap-2 text-[11px] text-amber-700">
               <span>{pendingVoiceDraft.notice}</span>
               <button
                 type="button"
                 onClick={() => setPendingVoiceDraft(null)}
-                className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -2116,7 +2115,8 @@ export const GroupChatScreen: React.FC<Props> = ({
                   }
                 }}
                 placeholder="输入语音文字后发送..."
-                className="flex-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-slate-400"
+                className="weimian-input flex-1 px-3 py-1.5 rounded-full border text-xs outline-none"
+                style={bars.inputStyle}
                 autoFocus
               />
               <button
@@ -2129,7 +2129,8 @@ export const GroupChatScreen: React.FC<Props> = ({
                     pendingVoiceDraft.audioUrl
                   )
                 }
-                className="px-3 py-1.5 rounded-full bg-white/35 hover:bg-white/60 backdrop-blur-md border border-slate-300/80 text-slate-800 text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-full border text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+                style={bars.inputStyle}
               >
                 发送语音
               </button>
@@ -2229,7 +2230,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                 if (e.key === 'Enter') handleSendText();
               }}
               placeholder={`在「${group.name}」发消息，可 @成员...`}
-              className="flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all placeholder:opacity-55"
+              className="weimian-input flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all"
               style={glassBtnStyle}
             />
 
@@ -2252,9 +2253,10 @@ export const GroupChatScreen: React.FC<Props> = ({
                 onClick={() => handleSendText()}
                 className="h-8 px-3 rounded-full border font-medium text-xs active:scale-95 transition-all flex items-center gap-1 shrink-0 cursor-pointer"
                 style={{
-                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', Math.max(0.28, bubbleOpacity)),
+                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', bubbleOpacity),
                   borderColor: inputBorderColor,
                   color: userTextColor,
+                  ...(bubbleBlur > 0 ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` } : {}),
                 }}
               >
                 <span>发送</span>
@@ -2278,7 +2280,10 @@ export const GroupChatScreen: React.FC<Props> = ({
         )}
 
         {emojiDrawerOpen && (
-          <div className="mx-3 mb-2.5 p-3 rounded-2xl border border-white/65 bg-white/85 backdrop-blur-xl shadow-lg space-y-2.5 animate-fade-in">
+          <div
+            className="mx-3 mb-2.5 p-3 rounded-2xl border shadow-lg space-y-2.5 animate-fade-in"
+            style={bars.toolbarStyle}
+          >
             <div className="flex items-center gap-1 border-b border-slate-200/70 pb-1.5 text-[11px] font-medium">
               {([
                 { id: 'emoji', label: 'Emoji' },
@@ -2396,7 +2401,10 @@ export const GroupChatScreen: React.FC<Props> = ({
         )}
 
         {toolboxOpen && (
-          <div className="mx-3 mb-2.5 p-4 rounded-2xl border border-white/65 bg-white/65 backdrop-blur-xl shadow-lg grid grid-cols-4 gap-4 select-none">
+          <div
+            className="mx-3 mb-2.5 p-4 rounded-2xl border shadow-lg grid grid-cols-4 gap-4 select-none"
+            style={bars.toolbarStyle}
+          >
             <label className="flex flex-col items-center gap-1.5 cursor-pointer group">
               <input
                 type="file"

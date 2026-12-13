@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState, Message, MessageQuote, CharacterCard, WorkbenchItem } from '../types';
+import { AppState, Message, MessageQuote, CharacterCard, WorkbenchItem, PromptMode } from '../types';
 import {
   Send, Plus, Image as ImageIcon, Phone, Video,
   Smile, Mic, MessageSquarePlus, ChevronLeft, ChevronRight,
@@ -18,6 +18,7 @@ import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { selectBrainMemoriesForPrompt } from '../utils/memory';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -46,8 +47,37 @@ interface SpeechRecognitionInstanceLike {
 
 type SpeechRecognitionConstructorLike = new () => SpeechRecognitionInstanceLike;
 
+interface CharReplyRequestOptions {
+  stateSnapshot?: AppState;
+  appendExtraUserPrompt?: boolean;
+  localFallbackText?: string;
+  imageUrl?: string;
+  referencedWorkbenchIds?: string[];
+  chatMode?: PromptMode;
+  includeThoughtChain?: boolean;
+  prefix?: string;
+  forceVoicePrefix?: boolean;
+  userRequestedMoment?: boolean;
+}
+
+interface CharReplyRequestResult {
+  cleanText: string;
+  rawText: string;
+  imageRequest?: { prompt: string; caption?: string };
+  momentPosted: boolean;
+  deleteMomentDone: boolean;
+}
+
 interface Props {
   state: AppState;
+  isReplyPending?: boolean;
+  externalFallbackNotice?: string | null;
+  onDismissExternalFallbackNotice?: () => void;
+  onRequestCharacterReply?: (
+    targetChar: CharacterCard,
+    promptText: string,
+    options?: CharReplyRequestOptions
+  ) => Promise<CharReplyRequestResult | null>;
   onBackToChatList: () => void;
   onUpdateMessages: (updater: Message[] | ((prev: Message[]) => Message[])) => void;
   onUpdateCharacter?: (char: CharacterCard) => void;
@@ -58,7 +88,7 @@ interface Props {
   onOpenRedPacket: (msg: Message) => void;
   onSendRedPacketDialog: () => void;
   onAddFavorite: (msg: Message) => void;
-  onUpdateCharacterSnippet?: (lastMsg: string) => void;
+  onUpdateCharacterSnippet?: (lastMsg: string, charId?: string) => void;
   onSaveWorkbenchItems?: (items: WorkbenchItem[]) => void;
   onOpenWorkbench?: () => void;
   onOpenMusic?: () => void;
@@ -97,6 +127,10 @@ function formatChatDividerTime(ts: number): string {
 
 export const ChatScreen: React.FC<Props> = ({
   state,
+  isReplyPending,
+  externalFallbackNotice,
+  onDismissExternalFallbackNotice,
+  onRequestCharacterReply,
   onBackToChatList,
   onUpdateMessages,
   onUpdateCharacter,
@@ -152,7 +186,10 @@ export const ChatScreen: React.FC<Props> = ({
   const showThoughtChain = Boolean(character.showThoughtChain);
 
   const [inputText, setInputText] = React.useState('');
-  const [isTyping, setIsTyping] = React.useState(false);
+  const [localTyping, setLocalTyping] = React.useState(false);
+  const isTyping = isReplyPending !== undefined ? isReplyPending : localTyping;
+  const activeCharIdRef = React.useRef(character.id);
+  activeCharIdRef.current = character.id;
   const [toolboxOpen, setToolboxOpen] = React.useState(false);
   const [emojiDrawerOpen, setEmojiDrawerOpen] = React.useState(false);
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
@@ -164,6 +201,7 @@ export const ChatScreen: React.FC<Props> = ({
   const [activeMenuPlacement, setActiveMenuPlacement] = React.useState<'top' | 'bottom'>('top');
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
   const [apiFallbackNotice, setApiFallbackNotice] = React.useState<string | null>(null);
+  const activeFallbackNotice = externalFallbackNotice || apiFallbackNotice;
   const [playingVoiceId, setPlayingVoiceId] = React.useState<string | null>(null);
   const [playingSingId, setPlayingSingId] = React.useState<string | null>(null);
   const [expandedSingLyrics, setExpandedSingLyrics] = React.useState<Record<string, boolean>>({});
@@ -219,7 +257,7 @@ export const ChatScreen: React.FC<Props> = ({
   const cancelRecordRef = React.useRef<boolean>(false);
 
   const characterMessages = React.useMemo(
-    () => messages.filter(m => !m.groupId && (!m.characterId || m.characterId === character.id)),
+    () => messages.filter(m => !m.groupId && m.characterId === character.id),
     [messages, character.id]
   );
 
@@ -231,6 +269,7 @@ export const ChatScreen: React.FC<Props> = ({
 
   React.useEffect(() => {
     setVisibleMsgLimit(50);
+    setApiFallbackNotice(null);
   }, [character.id]);
 
   // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉
@@ -553,6 +592,7 @@ export const ChatScreen: React.FC<Props> = ({
     const rawTyped = (textToSend ?? inputText).trim();
     if (!rawTyped && !quotedWorkbenchItem) return;
     const text = rawTyped || `请看我引用的工作台材料《${quotedWorkbenchItem?.title}》`;
+    const targetChar = character;
 
     sounds.playSend();
     setInputText('');
@@ -567,7 +607,7 @@ export const ChatScreen: React.FC<Props> = ({
 
     if (state.apiConfig.enableEbbinghausMemory !== false && onReinforceMemoryIds) {
       const charMems = state.memories.filter(
-        m => m.characterId === character.id || m.characterId === 'global'
+        m => m.characterId === targetChar.id || m.characterId === 'global'
       );
       const { cueActivatedIds } = selectBrainMemoriesForPrompt(
         charMems,
@@ -582,7 +622,7 @@ export const ChatScreen: React.FC<Props> = ({
 
     const userMessage: Message = {
       id: 'msg_' + Date.now(),
-      characterId: character.id,
+      characterId: targetChar.id,
       sender: 'user',
       type: 'text',
       content: text,
@@ -595,7 +635,7 @@ export const ChatScreen: React.FC<Props> = ({
     if (memoryDetected) {
       appended.push({
         id: 'sys_' + (Date.now() + 1),
-        characterId: character.id,
+        characterId: targetChar.id,
         sender: 'system',
         type: 'text',
         content: `已将「${memoryDetected}」存入长期记忆`,
@@ -605,21 +645,48 @@ export const ChatScreen: React.FC<Props> = ({
 
     const newMessagesSnapshot = [...messages, ...appended];
     onUpdateMessages(prev => [...prev, ...appended]);
-    onUpdateCharacterSnippet?.(text);
+    onUpdateCharacterSnippet?.(text, targetChar.id);
     setQuoteTarget(null);
     onClearQuotedWorkbenchItem?.();
-    setIsTyping(true);
     setApiFallbackNotice(null);
 
     const userRequestedMoment =
       /(发|写|发个|发条|发一条|发布|更新).*?(朋友圈|动态)|朋友圈.*?(发|写|更新|测试)/.test(text) &&
       !/(删除|删掉|移除|撤回|别发|不用发|不要发)/.test(text);
     const userRequestedImage = detectUserImageRequest(text);
+    const stateForAi: AppState = { ...state, messages: newMessagesSnapshot };
 
+    if (onRequestCharacterReply) {
+      const res = await onRequestCharacterReply(targetChar, text, {
+        stateSnapshot: stateForAi,
+        referencedWorkbenchIds: activeRefIds,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+        userRequestedMoment,
+      });
+      if (res && activeCharIdRef.current === targetChar.id) {
+        if (res.imageRequest) {
+          promptEditedByUserRef.current = false;
+          setImagePromptModal({
+            prompt: res.imageRequest.prompt,
+            caption: res.imageRequest.caption,
+            userRequestText: text || res.imageRequest.caption || '',
+            isDrafting: false,
+            isGenerating: false,
+            error: null,
+          });
+        } else if (userRequestedImage) {
+          openFallbackImagePromptModal(stateForAi, text, res.cleanText);
+        }
+      }
+      return;
+    }
+
+    setLocalTyping(true);
     const thinkingDelay = state.apiConfig.mode === 'api' ? 150 : Math.floor(Math.random() * 450) + 650;
 
     try {
-      const stateForAi: AppState = { ...state, messages: newMessagesSnapshot };
       const replyData = await sendChatMessage(stateForAi, text, {
         referencedWorkbenchIds: activeRefIds,
         chatMode: isNovelMode ? 'novel' : 'wechat',
@@ -635,7 +702,7 @@ export const ChatScreen: React.FC<Props> = ({
         onPostCharacterMomentFromChat
       ) {
         try {
-          const gen = await generateMomentPostContent(stateForAi, character, { skipImage: true });
+          const gen = await generateMomentPostContent(stateForAi, targetChar, { skipImage: true });
           if (gen.text?.trim()) {
             autoMomentFallback = { text: gen.text.trim(), imagePrompt: gen.imagePrompt };
           }
@@ -645,7 +712,7 @@ export const ChatScreen: React.FC<Props> = ({
       }
 
       setTimeout(() => {
-        setIsTyping(false);
+        setLocalTyping(false);
         sounds.playReceive();
 
         const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, text);
@@ -657,7 +724,7 @@ export const ChatScreen: React.FC<Props> = ({
           onPostCharacterMomentFromChat
         ) {
           void onPostCharacterMomentFromChat(
-            character,
+            targetChar,
             autoMomentFallback.text,
             autoMomentFallback.imagePrompt
           );
@@ -672,7 +739,7 @@ export const ChatScreen: React.FC<Props> = ({
         }
       }, thinkingDelay);
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
@@ -685,13 +752,14 @@ export const ChatScreen: React.FC<Props> = ({
       return;
     }
 
+    const targetChar = character;
     setImagePromptModal(prev => (prev ? { ...prev, isGenerating: true, error: null } : null));
     const res = await generateImageFromConfig(cleanPrompt, state.apiConfig);
     if (res.imageUrl) {
       sounds.playReceive();
       const generatedMsg: Message = {
         id: 'msg_genimg_' + Date.now(),
-        characterId: character.id,
+        characterId: targetChar.id,
         sender: 'character',
         type: 'image',
         content: '[图片]',
@@ -699,7 +767,7 @@ export const ChatScreen: React.FC<Props> = ({
         timestamp: Date.now(),
       };
       onUpdateMessages(prev => [...prev, generatedMsg]);
-      onUpdateCharacterSnippet?.('[图片]');
+      onUpdateCharacterSnippet?.('[图片]', targetChar.id);
       setImagePromptModal(null);
     } else {
       setImagePromptModal(prev =>
@@ -744,6 +812,7 @@ export const ChatScreen: React.FC<Props> = ({
   const handleSendMeme = async (tag: string, customImageUrl?: string) => {
     const cleanTag = tag.trim();
     if (!cleanTag) return;
+    const targetChar = character;
     sounds.playSend();
     setEmojiDrawerOpen(false);
     setToolboxOpen(false);
@@ -751,7 +820,7 @@ export const ChatScreen: React.FC<Props> = ({
     const matchedCustom = customImageUrl ? undefined : findMemeSticker(cleanTag, state.customMemes).imageUrl;
     const memeMsg: Message = {
       id: 'msg_meme_' + Date.now(),
-      characterId: character.id,
+      characterId: targetChar.id,
       sender: 'user',
       type: 'meme',
       content: `[表情包: ${cleanTag}]`,
@@ -761,14 +830,26 @@ export const ChatScreen: React.FC<Props> = ({
     };
     const nextSnapshot = [...messages, memeMsg];
     onUpdateMessages(prev => [...prev, memeMsg]);
-    onUpdateCharacterSnippet?.(`[表情包] ${cleanTag}`);
-    setIsTyping(true);
+    onUpdateCharacterSnippet?.(`[表情包] ${cleanTag}`, targetChar.id);
     setApiFallbackNotice(null);
 
+    const prompt = `玩家给你发了一个微信表情包「${cleanTag}」。请用符合人设的语气接住这个梗或自然回应，也可以回发一个 [MEME:关键词] 表情包。`;
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: { ...state, messages: nextSnapshot },
+        appendExtraUserPrompt: true,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_rm_',
+      });
+      return;
+    }
+
+    setLocalTyping(true);
     try {
       const replyData = await sendChatMessage(
         { ...state, messages: nextSnapshot },
-        `玩家给你发了一个微信表情包「${cleanTag}」。请用符合人设的语气接住这个梗或自然回应，也可以回发一个 [MEME:关键词] 表情包。`,
+        prompt,
         {
           appendExtraUserPrompt: true,
           chatMode: isNovelMode ? 'novel' : 'wechat',
@@ -777,12 +858,12 @@ export const ChatScreen: React.FC<Props> = ({
       );
       const delay = state.apiConfig.mode === 'api' ? 150 : 750;
       setTimeout(() => {
-        setIsTyping(false);
+        setLocalTyping(false);
         sounds.playReceive();
         applyCharReplyResult(replyData.text, 'msg_rm_', replyData.thoughtContent);
       }, delay);
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
@@ -791,6 +872,7 @@ export const ChatScreen: React.FC<Props> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    const targetChar = character;
 
     try {
       const base64 = await compressImageFile(file, 1080, 0.82);
@@ -798,7 +880,7 @@ export const ChatScreen: React.FC<Props> = ({
 
       const imgMessage: Message = {
         id: 'msg_img_' + Date.now(),
-        characterId: character.id,
+        characterId: targetChar.id,
         sender: 'user',
         type: 'image',
         content: '[图片]',
@@ -808,9 +890,8 @@ export const ChatScreen: React.FC<Props> = ({
 
       const updatedSnapshot = [...messages, imgMessage];
       onUpdateMessages(prev => [...prev, imgMessage]);
-      onUpdateCharacterSnippet?.('[图片]');
+      onUpdateCharacterSnippet?.('[图片]', targetChar.id);
       setToolboxOpen(false);
-      setIsTyping(true);
       setApiFallbackNotice(null);
 
       const localReplies = [
@@ -820,11 +901,26 @@ export const ChatScreen: React.FC<Props> = ({
         `真有生活气息，好想马上飞过去陪在你身边。`,
       ];
       const localPick = localReplies[Math.floor(Math.random() * localReplies.length)];
+      const prompt = '玩家刚刚在微信上给你发来一张照片，请用符合人设的微信语气自然夸奖或回应（15~70字）。';
 
+      if (onRequestCharacterReply) {
+        await onRequestCharacterReply(targetChar, prompt, {
+          stateSnapshot: { ...state, messages: updatedSnapshot },
+          imageUrl: base64,
+          appendExtraUserPrompt: true,
+          localFallbackText: localPick,
+          chatMode: isNovelMode ? 'novel' : 'wechat',
+          includeThoughtChain: showThoughtChain,
+          prefix: 'msg_r_',
+        });
+        return;
+      }
+
+      setLocalTyping(true);
       try {
         const replyData = await sendChatMessage(
           { ...state, messages: updatedSnapshot },
-          '玩家刚刚在微信上给你发来一张照片，请用符合人设的微信语气自然夸奖或回应（15~70字）。',
+          prompt,
           {
             imageUrl: base64,
             appendExtraUserPrompt: true,
@@ -835,7 +931,7 @@ export const ChatScreen: React.FC<Props> = ({
         );
         const delay = state.apiConfig.mode === 'api' ? 150 : 900;
         setTimeout(() => {
-          setIsTyping(false);
+          setLocalTyping(false);
           sounds.playReceive();
           applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent);
           if (replyData.source === 'local_fallback' && replyData.errorMessage) {
@@ -843,44 +939,58 @@ export const ChatScreen: React.FC<Props> = ({
           }
         }, delay);
       } catch {
-        setIsTyping(false);
+        setLocalTyping(false);
       }
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
   // 点击两下头像拍一拍（统一 Pointer 事件，保证点击两下只触发一次拍一拍）
   const handlePoke = async () => {
+    const targetChar = character;
     sounds.playSend();
     setPattedAvatarAnim(true);
     setTimeout(() => setPattedAvatarAnim(false), 350);
 
     const pokeMsg: Message = {
       id: 'poke_' + Date.now(),
-      characterId: character.id,
+      characterId: targetChar.id,
       sender: 'user',
       type: 'poke',
-      content: `你拍了拍 "${character.name || 'TA'}" 的脑袋`,
+      content: `你拍了拍 "${targetChar.name || 'TA'}" 的脑袋`,
       timestamp: Date.now(),
     };
 
     const updatedSnapshot = [...messages, pokeMsg];
     onUpdateMessages(prev => [...prev, pokeMsg]);
-    setIsTyping(true);
     setApiFallbackNotice(null);
 
     const localReplies = [
-      `（被拍了拍脑袋，转过头看你）干嘛突然拍我？${character.catchphrase ? `${character.catchphrase}，` : ''}想我了就直说嘛。`,
+      `（被拍了拍脑袋，转过头看你）干嘛突然拍我？${targetChar.catchphrase ? `${targetChar.catchphrase}，` : ''}想我了就直说嘛。`,
       `（也反手拍了拍你的头像）礼尚往来，抓到你了。`,
       `别闹~ 手痒了是不是？过来让我捏一下脸。`,
     ];
     const localPick = localReplies[Math.floor(Math.random() * localReplies.length)];
+    const prompt = `玩家刚刚在微信里点两下你的头像拍了拍你（系统提示：${pokeMsg.content}）。请符合人设自然傲娇或温柔地回应一句话（15~60字）。`;
 
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: { ...state, messages: updatedSnapshot },
+        appendExtraUserPrompt: true,
+        localFallbackText: localPick,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+      });
+      return;
+    }
+
+    setLocalTyping(true);
     try {
       const replyData = await sendChatMessage(
         { ...state, messages: updatedSnapshot },
-        `玩家刚刚在微信里点两下你的头像拍了拍你（系统提示：${pokeMsg.content}）。请符合人设自然傲娇或温柔地回应一句话（15~60字）。`,
+        prompt,
         {
           appendExtraUserPrompt: true,
           localFallbackText: localPick,
@@ -891,7 +1001,7 @@ export const ChatScreen: React.FC<Props> = ({
 
       const delay = state.apiConfig.mode === 'api' ? 150 : 800;
       setTimeout(() => {
-        setIsTyping(false);
+        setLocalTyping(false);
         sounds.playReceive();
         applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent);
         if (replyData.source === 'local_fallback' && replyData.errorMessage) {
@@ -899,7 +1009,7 @@ export const ChatScreen: React.FC<Props> = ({
         }
       }, delay);
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
@@ -931,6 +1041,7 @@ export const ChatScreen: React.FC<Props> = ({
   ) => {
     const cleanSpoken = spokenText.trim();
     if (!cleanSpoken) return;
+    const targetChar = character;
 
     sounds.playSend();
     setPendingVoiceDraft(null);
@@ -944,7 +1055,7 @@ export const ChatScreen: React.FC<Props> = ({
 
     const voiceMsg: Message = {
       id: 'voice_u_' + Date.now(),
-      characterId: character.id,
+      characterId: targetChar.id,
       sender: 'user',
       type: 'voice',
       content: cleanSpoken,
@@ -959,7 +1070,7 @@ export const ChatScreen: React.FC<Props> = ({
     if (memoryDetected) {
       appended.push({
         id: 'sys_' + (Date.now() + 1),
-        characterId: character.id,
+        characterId: targetChar.id,
         sender: 'system',
         type: 'text',
         content: `📌 TA已将约定「${memoryDetected}」存入长期记忆库`,
@@ -969,17 +1080,46 @@ export const ChatScreen: React.FC<Props> = ({
 
     const updatedSnapshot = [...messages, ...appended];
     onUpdateMessages(prev => [...prev, ...appended]);
-    onUpdateCharacterSnippet?.(`[语音] ${cleanSpoken}`);
+    onUpdateCharacterSnippet?.(`[语音] ${cleanSpoken}`, targetChar.id);
     setQuoteTarget(null);
-    setIsTyping(true);
     setApiFallbackNotice(null);
 
     const voiceRequestedImage = detectUserImageRequest(cleanSpoken);
+    const stateForVoiceAi: AppState = { ...state, messages: updatedSnapshot };
+    const prompt = `玩家发来一条 ${durationSeconds} 秒的微信语音，语音识别转文字内容是：“${cleanSpoken}”。请以「${targetChar.name || 'TA'}」的身份自然回复；如果你想也发一段语音回应，请在最开头加 [VOICE] 标记。`;
+
+    if (onRequestCharacterReply) {
+      const res = await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: stateForVoiceAi,
+        appendExtraUserPrompt: true,
+        localFallbackText: `[VOICE] 听见你的声音啦，刚才说"${cleanSpoken}"的时候语气真好听，我一直在听你说呢。`,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+      });
+      if (res && activeCharIdRef.current === targetChar.id) {
+        if (res.imageRequest) {
+          promptEditedByUserRef.current = false;
+          setImagePromptModal({
+            prompt: res.imageRequest.prompt,
+            caption: res.imageRequest.caption,
+            userRequestText: cleanSpoken || res.imageRequest.caption || '',
+            isDrafting: false,
+            isGenerating: false,
+            error: null,
+          });
+        } else if (voiceRequestedImage) {
+          openFallbackImagePromptModal(stateForVoiceAi, cleanSpoken, res.cleanText);
+        }
+      }
+      return;
+    }
+
+    setLocalTyping(true);
     try {
-      const stateForVoiceAi: AppState = { ...state, messages: updatedSnapshot };
       const replyData = await sendChatMessage(
         stateForVoiceAi,
-        `玩家发来一条 ${durationSeconds} 秒的微信语音，语音识别转文字内容是：“${cleanSpoken}”。请以「${character.name || 'TA'}」的身份自然回复；如果你想也发一段语音回应，请在最开头加 [VOICE] 标记。`,
+        prompt,
         {
           appendExtraUserPrompt: true,
           localFallbackText: `[VOICE] 听见你的声音啦，刚才说"${cleanSpoken}"的时候语气真好听，我一直在听你说呢。`,
@@ -990,7 +1130,7 @@ export const ChatScreen: React.FC<Props> = ({
 
       const delay = state.apiConfig.mode === 'api' ? 150 : 900;
       setTimeout(() => {
-        setIsTyping(false);
+        setLocalTyping(false);
         sounds.playReceive();
         const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, cleanSpoken);
         if (voiceRequestedImage && !applied.hasImageRequest) {
@@ -1001,7 +1141,7 @@ export const ChatScreen: React.FC<Props> = ({
         }
       }, delay);
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
@@ -1263,6 +1403,7 @@ export const ChatScreen: React.FC<Props> = ({
 
   // 接收角色发来的转账
   const handleConfirmReceiveTransfer = async (msg: Message) => {
+    const targetChar = character;
     sounds.playCoin();
     onAcceptCharacterTransfer?.(msg);
     setPendingTransferModalMsg({ ...msg, transferStatus: 'received' });
@@ -1271,9 +1412,23 @@ export const ChatScreen: React.FC<Props> = ({
       m.id === msg.id ? { ...m, transferStatus: 'received' as const } : m
     );
     const localReply = `（笑眯眯收好手机）收下了就拿去买自己喜欢的，不够再和我说。`;
+    const prompt = `玩家刚刚确认收下了你发去的转账（金额 ¥${(msg.transferAmount || 0).toFixed(2)}），请用微信口吻回复一句（15~55字）。`;
+
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: { ...state, messages: updatedSnapshot },
+        appendExtraUserPrompt: true,
+        localFallbackText: localReply,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+      });
+      return;
+    }
+
     const replyData = await sendChatMessage(
       { ...state, messages: updatedSnapshot },
-      `玩家刚刚确认收下了你发去的转账（金额 ¥${(msg.transferAmount || 0).toFixed(2)}），请用微信口吻回复一句（15~55字）。`,
+      prompt,
       {
         appendExtraUserPrompt: true,
         localFallbackText: localReply,
@@ -1290,6 +1445,7 @@ export const ChatScreen: React.FC<Props> = ({
 
   // 退回角色发来的转账
   const handleRejectReceiveTransfer = async (msg: Message) => {
+    const targetChar = character;
     sounds.playSend();
     onRejectCharacterTransfer?.(msg);
     setPendingTransferModalMsg({ ...msg, transferStatus: 'rejected' });
@@ -1298,9 +1454,23 @@ export const ChatScreen: React.FC<Props> = ({
       m.id === msg.id ? { ...m, transferStatus: 'rejected' as const } : m
     );
     const localReply = `怎么还把钱退回来啦？拿给你花就是给你的呀。`;
+    const prompt = `玩家刚刚点击退回了你发去的转账（金额 ¥${(msg.transferAmount || 0).toFixed(2)}），请符合性格地回应一句（15~55字）。`;
+
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: { ...state, messages: updatedSnapshot },
+        appendExtraUserPrompt: true,
+        localFallbackText: localReply,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+      });
+      return;
+    }
+
     const replyData = await sendChatMessage(
       { ...state, messages: updatedSnapshot },
-      `玩家刚刚点击退回了你发去的转账（金额 ¥${(msg.transferAmount || 0).toFixed(2)}），请符合性格地回应一句（15~55字）。`,
+      prompt,
       {
         appendExtraUserPrompt: true,
         localFallbackText: localReply,
@@ -1317,18 +1487,18 @@ export const ChatScreen: React.FC<Props> = ({
 
   // 主动发起话题
   const handlePromptProactive = async (forceVoice = false) => {
+    const targetChar = character;
     setToolboxOpen(false);
-    setIsTyping(true);
     setApiFallbackNotice(null);
 
     const localTextPool = [
       `（看了眼时间）在忙吗？记得活动活动颈椎。`,
       `刚才突然想起你，今天过得开心吗？`,
       `[VOICE] 刚听到一首很温柔的歌，突然很想给你发条语音听听你的动静。`,
-      `喂，${character.userNickname || '小宝'}，今天有乖乖按时吃饭吗？`,
+      `喂，${targetChar.userNickname || '小宝'}，今天有乖乖按时吃饭吗？`,
     ];
     const localVoicePool = [
-      `[VOICE] 喂，${character.userNickname || '你'}在干嘛呢？突然特别想听听你声音，有空记得回我消息。`,
+      `[VOICE] 喂，${targetChar.userNickname || '你'}在干嘛呢？突然特别想听听你声音，有空记得回我消息。`,
       `[VOICE] 刚忙完一点事情，特意给你发条语音喘口气，今天也要记得照顾好自己呀。`,
     ];
     const localPick = forceVoice
@@ -1336,11 +1506,25 @@ export const ChatScreen: React.FC<Props> = ({
       : localTextPool[Math.floor(Math.random() * localTextPool.length)];
 
     const prompt = forceVoice
-      ? `请完全以「${character.name || 'TA'}」的身份，主动给玩家发一条微信语音消息（15~55字）。回复最开头必须加上 [VOICE] 标记，后面只写纯口语语音台词，不要任何括号动作描写。`
+      ? `请完全以「${targetChar.name || 'TA'}」的身份，主动给玩家发一条微信语音消息（15~55字）。回复最开头必须加上 [VOICE] 标记，后面只写纯口语语音台词，不要任何括号动作描写。`
       : isNovelMode
-        ? `请完全以「${character.name || 'TA'}」的身份，接着当前氛围以小说正文笔触自然推进一段互动或环境刻画。`
-        : `请你现在以「${character.name || 'TA'}」的身份，主动给玩家发一条微信消息开启聊天（可以是关心、分享日常、撒娇、发[VOICE]语音、发表情包[MEME:贴贴]，或偶发一个小红包/转账，15~65字）。`;
+        ? `请完全以「${targetChar.name || 'TA'}」的身份，接着当前氛围以小说正文笔触自然推进一段互动或环境刻画。`
+        : `请你现在以「${targetChar.name || 'TA'}」的身份，主动给玩家发一条微信消息开启聊天（可以是关心、分享日常、撒娇、发[VOICE]语音、发表情包[MEME:贴贴]，或偶发一个小红包/转账，15~65字）。`;
 
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, prompt, {
+        stateSnapshot: state,
+        appendExtraUserPrompt: true,
+        localFallbackText: localPick,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_proactive_',
+        forceVoicePrefix: forceVoice,
+      });
+      return;
+    }
+
+    setLocalTyping(true);
     try {
       const replyData = await sendChatMessage(
         state,
@@ -1359,7 +1543,7 @@ export const ChatScreen: React.FC<Props> = ({
 
       const delay = state.apiConfig.mode === 'api' ? 150 : 900;
       setTimeout(() => {
-        setIsTyping(false);
+        setLocalTyping(false);
         sounds.playReceive();
         applyCharReplyResult(finalRaw, 'msg_proactive_', replyData.thoughtContent);
         if (replyData.source === 'local_fallback' && replyData.errorMessage) {
@@ -1367,12 +1551,13 @@ export const ChatScreen: React.FC<Props> = ({
         }
       }, delay);
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
   // 重新生成角色消息
   const handleRegenerateMessage = async (targetMsg: Message) => {
+    const targetChar = character;
     setActiveMenuMsgId(null);
     const prevUserMsg = [...characterMessages]
       .reverse()
@@ -1381,16 +1566,26 @@ export const ChatScreen: React.FC<Props> = ({
 
     const messagesWithoutTarget = messages.filter(m => m.id !== targetMsg.id);
     onUpdateMessages(prev => prev.filter(m => m.id !== targetMsg.id));
-    setIsTyping(true);
     setApiFallbackNotice(null);
 
+    const stateForAi: AppState = { ...state, messages: messagesWithoutTarget };
+    if (onRequestCharacterReply) {
+      await onRequestCharacterReply(targetChar, promptText, {
+        stateSnapshot: stateForAi,
+        chatMode: isNovelMode ? 'novel' : 'wechat',
+        includeThoughtChain: showThoughtChain,
+        prefix: 'msg_r_',
+      });
+      return;
+    }
+
+    setLocalTyping(true);
     try {
-      const stateForAi: AppState = { ...state, messages: messagesWithoutTarget };
       const replyData = await sendChatMessage(stateForAi, promptText, {
         chatMode: isNovelMode ? 'novel' : 'wechat',
         includeThoughtChain: showThoughtChain,
       });
-      setIsTyping(false);
+      setLocalTyping(false);
       sounds.playReceive();
 
       applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent);
@@ -1399,7 +1594,7 @@ export const ChatScreen: React.FC<Props> = ({
         setApiFallbackNotice(`已回退本地对话 (${replyData.errorMessage})`);
       }
     } catch {
-      setIsTyping(false);
+      setLocalTyping(false);
     }
   };
 
@@ -1472,10 +1667,8 @@ export const ChatScreen: React.FC<Props> = ({
   const userTextColor = theme.bubbleTextColor || theme.titleColor || '#1e293b';
   const charTextColor = theme.charBubbleTextColor || theme.titleColor || '#1e293b';
   const charBubbleHex = theme.charBubbleColor || '#ffffff';
-  const inputBgHex = theme.inputBgColor || '#ffffff';
-  const inputBgOpacity = theme.inputBgOpacity ?? 0;
-  const inputTextColor = theme.inputTextColor || theme.titleColor || '#1e293b';
-  const inputBorderColor = theme.inputBorderColor || theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.52)';
+  const bars = resolveThemeBars(theme);
+  const inputBorderColor = bars.inputBorderColor;
 
   const bubbleFilterStyle: React.CSSProperties = bubbleBlur > 0
     ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` }
@@ -1517,29 +1710,26 @@ export const ChatScreen: React.FC<Props> = ({
     ...bubbleFilterStyle,
   };
 
-  const glassBtnStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(inputBgHex, inputBgOpacity),
-    borderColor: inputBorderColor,
-    color: inputTextColor,
-    ...(glassBlur > 0
-      ? { backdropFilter: `blur(${glassBlur}px)`, WebkitBackdropFilter: `blur(${glassBlur}px)` }
-      : {}),
-  };
+  const glassBtnStyle = bars.inputStyle;
+  const navTextColor = bars.navTextColor;
 
   return (
     <div className="flex flex-col h-full relative select-none overflow-hidden">
-      {/* 极简无框顶栏（直接融于背景，遵循纯透明设置） */}
-      <div className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 bg-transparent">
+      {/* 极简顶栏（遵循导航栏不透明度、模糊度、导航底色与文字色设置） */}
+      <div
+        className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center">
           <button
             type="button"
             onClick={onBackToChatList}
             className="min-h-[36px] flex items-center gap-0.5 hover:opacity-75 transition-opacity px-1.5 -ml-1 active:scale-95 cursor-pointer"
-            style={{ color: theme.titleColor }}
+            style={{ color: navTextColor }}
             title="返回所有角色卡列表"
           >
             <ChevronLeft className="w-5 h-5 stroke-[2]" />
-            <span className="text-[13px] font-medium">微信</span>
+            <span className="text-[13px] font-medium">未眠</span>
           </button>
         </div>
 
@@ -1597,13 +1787,19 @@ export const ChatScreen: React.FC<Props> = ({
       </div>
 
       {/* 接口报错回退提示条 */}
-      {apiFallbackNotice && (
+      {activeFallbackNotice && (
         <div className="bg-amber-50/90 text-amber-800 border-b border-amber-200 px-3 py-1.5 text-[11px] flex items-center justify-between z-20">
           <div className="flex items-center gap-1.5 truncate">
             <AlertCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-            <span className="truncate">{apiFallbackNotice}</span>
+            <span className="truncate">{activeFallbackNotice}</span>
           </div>
-          <button onClick={() => setApiFallbackNotice(null)} className="text-slate-400 hover:text-slate-600 ml-2 cursor-pointer">
+          <button
+            onClick={() => {
+              setApiFallbackNotice(null);
+              onDismissExternalFallbackNotice?.();
+            }}
+            className="text-slate-400 hover:text-slate-600 ml-2 cursor-pointer"
+          >
             ×
           </button>
         </div>
@@ -2380,15 +2576,16 @@ export const ChatScreen: React.FC<Props> = ({
 
                     {msg.transcriptVisible && (
                       <div
-                        className="mt-1.5 px-3 py-2 text-xs text-slate-700 leading-relaxed border border-white/80 max-w-full shadow-2xs select-text"
+                        className="mt-1.5 px-3 py-2 text-xs leading-relaxed border max-w-full select-text"
                         style={{
                           borderTopLeftRadius: '12px',
                           borderTopRightRadius: '12px',
                           borderBottomRightRadius: '12px',
                           borderBottomLeftRadius: '12px',
-                          backgroundColor: 'rgba(255, 255, 255, 0.78)',
-                          backdropFilter: `blur(${bubbleBlur}px)`,
-                          WebkitBackdropFilter: `blur(${bubbleBlur}px)`,
+                          backgroundColor: hexToRgba(charBubbleHex, bubbleOpacity),
+                          borderColor: theme.bubbleBorderColor,
+                          color: charTextColor,
+                          ...bubbleFilterStyle,
                         }}
                       >
                         <div className="text-[10px] text-slate-600 font-semibold mb-0.5 flex items-center gap-1">
@@ -2802,16 +2999,16 @@ export const ChatScreen: React.FC<Props> = ({
         })()}
 
         {quotedWorkbenchItem && (
-          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full bg-white/55 backdrop-blur-md border border-white/65 flex items-center justify-between text-xs text-slate-800">
+          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs" style={bars.actionBarStyle}>
             <div className="flex items-center gap-1.5 truncate">
-              <Paperclip className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              <Paperclip className="w-3.5 h-3.5 opacity-70 shrink-0" />
               <span className="font-semibold text-[11px] shrink-0">引用材料:</span>
-              <span className="truncate text-slate-600">{quotedWorkbenchItem.title}</span>
+              <span className="truncate opacity-80">{quotedWorkbenchItem.title}</span>
             </div>
             <button
               type="button"
               onClick={() => onClearQuotedWorkbenchItem?.()}
-              className="text-slate-400 hover:text-slate-600 cursor-pointer pl-2"
+              className="opacity-60 hover:opacity-100 cursor-pointer pl-2"
             >
               ×
             </button>
@@ -2819,13 +3016,13 @@ export const ChatScreen: React.FC<Props> = ({
         )}
 
         {quoteTarget && (
-          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full bg-white/55 backdrop-blur-md border border-white/65 flex items-center justify-between text-xs text-slate-700">
+          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs" style={bars.actionBarStyle}>
             <div className="flex items-center gap-1.5 truncate">
-              <Reply className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+              <Reply className="w-3.5 h-3.5 opacity-70 shrink-0" />
               <span className="font-semibold text-[11px]">{quoteTarget.senderName}:</span>
-              <span className="truncate text-slate-500">{quoteTarget.content}</span>
+              <span className="truncate opacity-80">{quoteTarget.content}</span>
             </div>
-            <button onClick={() => setQuoteTarget(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+            <button onClick={() => setQuoteTarget(null)} className="opacity-60 hover:opacity-100 cursor-pointer">
               ×
             </button>
           </div>
@@ -2833,13 +3030,16 @@ export const ChatScreen: React.FC<Props> = ({
 
         {/* 语音文字兜底卡片 */}
         {pendingVoiceDraft && (
-          <div className="mx-3 mb-2 p-3 rounded-2xl bg-white/85 backdrop-blur-xl border border-white/80 shadow-md space-y-2 animate-fade-in">
-            <div className="flex items-start justify-between gap-2 text-[11px] text-amber-800">
+          <div
+            className="mx-3 mb-2 p-3 rounded-2xl border shadow-md space-y-2 animate-fade-in"
+            style={bars.actionBarStyle}
+          >
+            <div className="flex items-start justify-between gap-2 text-[11px] text-amber-700">
               <span>{pendingVoiceDraft.notice}</span>
               <button
                 type="button"
                 onClick={() => setPendingVoiceDraft(null)}
-                className="p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                className="p-0.5 opacity-60 hover:opacity-100 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -2861,7 +3061,8 @@ export const ChatScreen: React.FC<Props> = ({
                   }
                 }}
                 placeholder="输入语音文字后发送..."
-                className="flex-1 px-3 py-1.5 rounded-full border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-slate-400"
+                className="weimian-input flex-1 px-3 py-1.5 rounded-full border text-xs outline-none"
+                style={bars.inputStyle}
                 autoFocus
               />
               <button
@@ -2874,7 +3075,8 @@ export const ChatScreen: React.FC<Props> = ({
                     pendingVoiceDraft.audioUrl
                   )
                 }
-                className="px-3 py-1.5 rounded-full bg-white/35 hover:bg-white/60 backdrop-blur-md border border-slate-300/80 text-slate-800 text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-full border text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+                style={bars.inputStyle}
               >
                 发送语音
               </button>
@@ -2892,14 +3094,14 @@ export const ChatScreen: React.FC<Props> = ({
                   if (isRecording) handleStopRecording(true);
                   setVoiceModeOpen(false);
                 }}
-                className="h-8 px-3 rounded-full border border-white/60 bg-white/25 backdrop-blur-md hover:bg-white/45 text-xs font-medium cursor-pointer shrink-0"
-                style={{ color: theme.titleColor }}
+                className="h-8 px-3 rounded-full border text-xs font-medium cursor-pointer shrink-0"
+                style={glassBtnStyle}
               >
                 键盘
               </button>
 
               {isTranscribing ? (
-                <div className="flex-1 h-8 px-4 rounded-full bg-white/30 backdrop-blur-md border border-white/60 text-xs font-medium flex items-center justify-center gap-2" style={{ color: theme.titleColor }}>
+                <div className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2" style={glassBtnStyle}>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>正在识别语音...</span>
                 </div>
@@ -2908,15 +3110,16 @@ export const ChatScreen: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => handleStopRecording(true)}
-                    className="h-8 px-3 rounded-full bg-white/45 backdrop-blur-md border border-white/60 hover:bg-white/70 text-xs text-slate-700 cursor-pointer shrink-0"
+                    className="h-8 px-3 rounded-full border text-xs cursor-pointer shrink-0"
+                    style={glassBtnStyle}
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     onClick={() => handleStopRecording(false)}
-                    className="flex-1 h-8 px-4 rounded-full bg-white/30 hover:bg-white/50 backdrop-blur-md border border-white/75 text-xs font-semibold flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-                    style={{ color: theme.titleColor }}
+                    className="flex-1 h-8 px-4 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    style={glassBtnStyle}
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>录音中 {recordSeconds}s · 点击发送</span>
@@ -2926,8 +3129,8 @@ export const ChatScreen: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleStartRecording}
-                  className="flex-1 h-8 px-4 rounded-full bg-white/30 hover:bg-white/45 backdrop-blur-md border border-white/60 text-xs font-medium flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
-                  style={{ color: theme.titleColor }}
+                  className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
+                  style={glassBtnStyle}
                 >
                   <Mic className="w-3.5 h-3.5 opacity-80" />
                   <span>点击开始说话</span>
@@ -2936,7 +3139,7 @@ export const ChatScreen: React.FC<Props> = ({
             </div>
 
             {isRecording && liveTranscript && (
-              <div className="px-3 py-1.5 rounded-2xl bg-white/65 backdrop-blur-md border border-white/70 text-[11px] text-slate-700">
+              <div className="px-3 py-1.5 rounded-2xl border text-[11px]" style={glassBtnStyle}>
                 {liveTranscript}
               </div>
             )}
@@ -2973,7 +3176,7 @@ export const ChatScreen: React.FC<Props> = ({
                 if (e.key === 'Enter') handleSendText();
               }}
               placeholder={isNovelMode ? '续写动作或对话...' : '发消息...'}
-              className="flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all placeholder:opacity-55"
+              className="weimian-input flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all"
               style={glassBtnStyle}
             />
 
@@ -2996,9 +3199,10 @@ export const ChatScreen: React.FC<Props> = ({
                 onClick={() => handleSendText()}
                 className="h-8 px-3 rounded-full border font-medium text-xs active:scale-95 transition-all flex items-center gap-1 shrink-0 cursor-pointer"
                 style={{
-                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', Math.max(0.28, bubbleOpacity)),
+                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', bubbleOpacity),
                   borderColor: inputBorderColor,
                   color: userTextColor,
+                  ...(bubbleBlur > 0 ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` } : {}),
                 }}
               >
                 <span>发送</span>
@@ -3022,7 +3226,10 @@ export const ChatScreen: React.FC<Props> = ({
         )}
 
         {emojiDrawerOpen && (
-          <div className="mx-3 mb-2.5 p-3 rounded-2xl border border-white/65 bg-white/85 backdrop-blur-xl shadow-lg space-y-2.5 animate-fade-in">
+          <div
+            className="mx-3 mb-2.5 p-3 rounded-2xl border shadow-lg space-y-2.5 animate-fade-in"
+            style={bars.toolbarStyle}
+          >
             <div className="flex items-center gap-1 border-b border-slate-200/70 pb-1.5 text-[11px] font-medium">
               {([
                 { id: 'emoji', label: 'Emoji' },
@@ -3141,7 +3348,10 @@ export const ChatScreen: React.FC<Props> = ({
 
         {/* 微信功能工具箱抽屉（新增小说模式 & 当前角色思考链开关） */}
         {toolboxOpen && (
-          <div className="mx-3 mb-2.5 p-4 rounded-2xl border border-white/65 bg-white/80 backdrop-blur-xl shadow-lg grid grid-cols-4 gap-3.5 animate-fade-in select-none">
+          <div
+            className="mx-3 mb-2.5 p-4 rounded-2xl border shadow-lg grid grid-cols-4 gap-3.5 animate-fade-in select-none"
+            style={bars.toolbarStyle}
+          >
             <label className="flex flex-col items-center gap-1.5 cursor-pointer group">
               <input
                 type="file"

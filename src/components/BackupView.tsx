@@ -1,20 +1,23 @@
 import React from 'react';
-import { AppState } from '../types';
+import { AppState, ThemeColors } from '../types';
 import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTriangle, Database, MessageSquareOff } from 'lucide-react';
 import { exportBackup, importBackupFromFile, getStorageMetrics, getDefaultState } from '../utils/storage';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   state: AppState;
+  theme?: ThemeColors;
   onRestoreState: (state: AppState) => void;
   onClose: () => void;
 }
 
-export const BackupView: React.FC<Props> = ({ state, onRestoreState, onClose }) => {
+export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onClose }) => {
   const [metrics, setMetrics] = React.useState(getStorageMetrics(state));
   const [includeApiConfig, setIncludeApiConfig] = React.useState(true);
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const bars = resolveThemeBars(theme || state.theme);
 
   React.useEffect(() => {
     setMetrics(getStorageMetrics(state));
@@ -68,19 +71,23 @@ export const BackupView: React.FC<Props> = ({ state, onRestoreState, onClose }) 
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-purple-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
           <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
           <Database className="w-4 h-4 text-purple-600" />
-          <h2 className="font-bold text-sm text-slate-800">数据与系统备份</h2>
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>数据与系统备份</h2>
         </div>
       </div>
 

@@ -29,20 +29,21 @@ export const testAssistantCharacter: CharacterCard = {
   avatarUrl: '',
   avatarColor: '#38bdf8',
   userNickname: '你',
-  description: '内置全功能测试小助手，可配合测试微信聊天、语音条、MiniMax 唱歌、红包、转账、拍一拍、表情包、发/删朋友圈、工作台代码/美化生成与音视频通话。',
-  personality: '聪明机灵、有求必应、说话自然简洁，能配合完成所有微信互动与功能测试。',
-  scenario: '随时在线的功能测试伙伴。',
+  description: '',
+  personality:
+    '「未眠」APP内置全功能教程官与测试小助手，温柔机灵、条理清晰。熟悉未眠的所有功能（连接API与预设、外观纯透明定制、通讯录与人设、世界书与长期记忆、采样与破限预设、不定时主动发消息、TTS音色/唱歌、工作台、语音视频通话等），也能随时配合测试发语音、唱歌、发红包、转账、拍一拍、表情包与朋友圈。',
+  scenario: '随时在线的「未眠」APP专属使用导师与功能测试伙伴。',
   catchphrase: '',
   taboos: '',
-  greeting: '嗨！我是小助手，语音、唱歌、红包、转账、拍一拍、表情包、发/删朋友圈和通话测试都可以找我~',
-  additionalNotes: '遇到发测试指令时，直接按要求演示对应功能标签即可。',
-  statusText: '测试就绪',
+  greeting: '嗨！我是「未眠」内置小助手，不知道怎么配置 API、调纯透明外观、开主动发消息或用各种功能的话，直接问我教程就行；语音、唱歌、红包、转账、朋友圈测试也随时找我~',
+  additionalNotes: '遇到询问 APP 用法或教程时，直接给出清晰步骤指导；遇到发测试指令时，直接按要求演示对应功能标签。',
+  statusText: '教程&测试就绪',
   roleplayStyle: 'natural',
   gender: 'other',
   appearance: '干净利落的日常休闲装扮，温柔友善的微笑，柔和室内自然光',
   voiceLanguage: 'zh-CN',
-  ttsProvider: 'edge',
-  voiceId: 'zh-CN-XiaoxiaoNeural',
+  ttsProvider: undefined,
+  voiceId: '',
   isPinned: false,
 };
 
@@ -63,8 +64,8 @@ export const defaultCharacterCard: CharacterCard = {
   gender: 'other',
   appearance: '',
   voiceLanguage: 'zh-CN',
-  ttsProvider: 'edge',
-  voiceId: 'zh-CN-YunxiNeural',
+  ttsProvider: undefined,
+  voiceId: '',
   isPinned: false,
 };
 
@@ -81,7 +82,7 @@ export const defaultWechatPreset: ModeSamplingPreset = {
   repetitionPenalty: 1.0,
   frequencyPenalty: 0,
   presencePenalty: 0,
-  maxTokens: 600,
+  maxTokens: 1800,
   maxContextTokens: 8192,
   worldBookScanDepth: 4,
   systemPromptOverride: DEFAULT_WECHAT_CORE_RULES,
@@ -126,7 +127,7 @@ export const defaultApiConfig: ApiConfig = {
   repetitionPenalty: 1.0,
   frequencyPenalty: 0,
   presencePenalty: 0,
-  maxTokens: 600,
+  maxTokens: 1800,
   maxContextTokens: 8192,
   worldBookScanDepth: 4,
   systemPromptOverride: DEFAULT_WECHAT_CORE_RULES,
@@ -162,6 +163,7 @@ export const defaultApiConfig: ApiConfig = {
   quickReplies: DEFAULT_QUICK_REPLIES.map(q => ({ ...q })),
   regexScripts: [],
   connectionProfiles: [],
+  savedSamplingPresets: [],
   ttsProvider: 'edge',
   edgeVoice: 'zh-CN-YunxiNeural',
   edgeRate: '+0%',
@@ -242,10 +244,20 @@ export const defaultTheme: ThemeColors = {
   placeholderColor: 'rgba(100, 116, 139, 0.72)',
   inputBgColor: '#ffffff',
   inputBgOpacity: 0,
+  inputBlurPx: 0,
   inputTextColor: '#1e293b',
   inputBorderColor: 'rgba(255, 255, 255, 0.56)',
+  navBgColor: '#ffffff',
   navBgOpacity: 0,
+  navBlurPx: 0,
   navTextColor: '#334155',
+  actionBarBgColor: '#ffffff',
+  actionBarOpacity: 0,
+  actionBarBlurPx: 0,
+  actionBarTextColor: '#1e293b',
+  actionBarBorderColor: 'rgba(255, 255, 255, 0.56)',
+  toolbarOpacity: 0,
+  toolbarBlurPx: 0,
   glassBgColor: 'rgba(255, 255, 255, 0)',
   glassOpacity: 0,
   avatarDashedColor: 'rgba(255, 255, 255, 0.58)',
@@ -463,6 +475,13 @@ export function loadAppState(): AppState {
       );
     }
 
+    // 严格隔离 1v1 私聊归属，避免历史无 characterId 消息在多个角色间串台
+    if (fallbackOwnerId && fallbackOwnerId !== 'global') {
+      messages = messages.map(m => (!m.groupId && !m.characterId ? { ...m, characterId: fallbackOwnerId } : m));
+    } else {
+      messages = messages.filter(m => m.groupId || Boolean(m.characterId));
+    }
+
     return {
       ...getDefaultState(),
       ...parsed,
@@ -555,6 +574,12 @@ export function loadAppState(): AppState {
         }
         if (!Array.isArray(merged.regexScripts)) {
           merged.regexScripts = [];
+        }
+        if (!Array.isArray(merged.connectionProfiles)) {
+          merged.connectionProfiles = [];
+        }
+        if (!Array.isArray(merged.savedSamplingPresets)) {
+          merged.savedSamplingPresets = [];
         }
         return merged;
       })(),

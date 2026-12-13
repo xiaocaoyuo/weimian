@@ -3,6 +3,7 @@ import { ApiConfig, AppState, UserProfile } from '../types';
 import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
 import { compressImageFile } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   state: AppState;
@@ -56,15 +57,8 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
     setEditUserOpen(false);
   };
 
-  const glassOpacity = theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
-
-  const glassCardStyle: React.CSSProperties = {
-    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-    borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.56)',
-  };
+  const bars = resolveThemeBars(theme);
+  const glassCardStyle = bars.glassCardStyle;
 
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-y-auto relative">
@@ -89,7 +83,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
           {userProfile.name || '我'}
         </div>
         <div className="mt-0.5 text-xs font-mono opacity-75" style={{ color: theme.subtitleColor }}>
-          微信号: {userProfile.wechatId || 'wx_dream_user'}
+          未眠号: {userProfile.wechatId || 'wx_dream_user'}
         </div>
         {userProfile.statusText && (
           <div className="mt-1.5 text-[11px] opacity-70" style={{ color: theme.subtitleColor }}>
@@ -111,7 +105,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 <CreditCard className="w-4 h-4" />
               </div>
               <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
-                服务与微信钱包
+                服务与未眠钱包
               </span>
             </div>
             <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: theme.subtitleColor }}>
@@ -133,7 +127,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 <Star className="w-4 h-4" />
               </div>
               <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
-                我的微信收藏
+                我的未眠收藏
               </span>
             </div>
             <div className="flex items-center gap-1 text-xs" style={{ color: theme.subtitleColor }}>
@@ -460,7 +454,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 />
               </div>
               <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">微信号</label>
+                <label className="text-xs font-semibold text-slate-700 block mb-1">未眠号</label>
                 <input
                   type="text"
                   value={draftUser.wechatId}

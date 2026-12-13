@@ -1,12 +1,28 @@
 import React from 'react';
 import { ThemeColors } from '../types';
-import { ArrowLeft, Palette, Image as ImageIcon, RotateCcw, Sliders, Eye, Maximize2, Type, Droplets } from 'lucide-react';
+import {
+  ArrowLeft, Palette, Image as ImageIcon, RotateCcw, Sliders, Eye,
+  Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart
+} from 'lucide-react';
 import { defaultTheme, hexToRgba, compressImageFile } from '../utils/storage';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   theme: ThemeColors;
   onUpdateTheme: (theme: ThemeColors) => void;
   onClose: () => void;
+}
+
+type PreviewScreenTab = 'chat' | 'list' | 'contacts' | 'moments' | 'me';
+
+function isLightHex(hex: string): boolean {
+  const m = hex.replace('#', '').match(/^([0-9a-fA-F]{6})$/);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.65;
 }
 
 function toHexColor(val: string | undefined, fallback: string): string {
@@ -24,12 +40,33 @@ function toHexColor(val: string | undefined, fallback: string): string {
 }
 
 export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
-  const [current, setCurrent] = React.useState<ThemeColors>({ ...defaultTheme, ...theme });
+  const committed = React.useMemo(() => ({ ...defaultTheme, ...theme }), [theme]);
+  const [current, setCurrent] = React.useState<ThemeColors>(committed);
+  const [previewTab, setPreviewTab] = React.useState<PreviewScreenTab>('chat');
+  const [applyToast, setApplyToast] = React.useState(false);
 
+  React.useEffect(() => {
+    setCurrent({ ...defaultTheme, ...theme });
+  }, [theme]);
+
+  const isDirty = React.useMemo(
+    () => JSON.stringify(current) !== JSON.stringify(committed),
+    [current, committed]
+  );
+
+  // 所有滑块/调色盘仅更新草稿，必须点击「确认应用」后才同步全局生效
   const applyUpdate = (patch: Partial<ThemeColors>) => {
-    const next = { ...current, ...patch };
-    setCurrent(next);
-    onUpdateTheme(next);
+    setCurrent(prev => ({ ...prev, ...patch }));
+  };
+
+  const handleConfirmApply = () => {
+    onUpdateTheme(current);
+    setApplyToast(true);
+    window.setTimeout(() => setApplyToast(false), 2000);
+  };
+
+  const handleDiscardDraft = () => {
+    setCurrent(committed);
   };
 
   const buildGradient = (start: string, mid: string, end: string, angle: number) =>
@@ -73,9 +110,16 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
       bubbleBlurPx: 0,
       wallpaperOverlayOpacity: 0,
       inputBgOpacity: 0,
+      inputBlurPx: 0,
       navBgOpacity: 0,
+      navBlurPx: 0,
+      actionBarOpacity: 0,
+      actionBarBlurPx: 0,
+      toolbarOpacity: 0,
+      toolbarBlurPx: 0,
       bubbleBorderColor: 'rgba(255, 255, 255, 0.56)',
       inputBorderColor: 'rgba(255, 255, 255, 0.56)',
+      actionBarBorderColor: 'rgba(255, 255, 255, 0.56)',
       redPacketMode: 'transparent',
       redPacketGlassOpacity: 0,
       redPacketBlurPx: 0,
@@ -83,17 +127,68 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     });
   };
 
-  const handleReset = () => {
-    setCurrent(defaultTheme);
-    onUpdateTheme(defaultTheme);
+  const handleFrostedPreset = (level: 'light' | 'soft') => {
+    if (level === 'light') {
+      applyUpdate({
+        pureTransparent: false,
+        glassOpacity: 0.16,
+        glassBgColor: 'rgba(255, 255, 255, 0.16)',
+        glassBlurPx: 14,
+        bubbleGlassOpacity: 0.24,
+        bubbleBlurPx: 14,
+        inputBgOpacity: 0.16,
+        inputBlurPx: 14,
+        navBgOpacity: 0.12,
+        navBlurPx: 16,
+        actionBarOpacity: 0.16,
+        actionBarBlurPx: 16,
+        toolbarOpacity: 0.24,
+        toolbarBlurPx: 16,
+      });
+    } else {
+      applyUpdate({
+        pureTransparent: false,
+        glassOpacity: 0.58,
+        glassBgColor: 'rgba(255, 255, 255, 0.58)',
+        glassBlurPx: 20,
+        bubbleGlassOpacity: 0.72,
+        bubbleBlurPx: 16,
+        inputBgOpacity: 0.52,
+        inputBlurPx: 16,
+        navBgOpacity: 0.48,
+        navBlurPx: 20,
+        actionBarOpacity: 0.56,
+        actionBarBlurPx: 20,
+        toolbarOpacity: 0.66,
+        toolbarBlurPx: 20,
+      });
+    }
   };
 
-  const glassOpacity = current.glassOpacity ?? 0;
-  const glassBlur = current.glassBlurPx ?? 0;
+  const handleReset = () => {
+    setCurrent(defaultTheme);
+  };
+
+  const bars = resolveThemeBars(current);
+  const {
+    glassOpacity,
+    glassBlur,
+    navBgOpacity,
+    navBlurPx,
+    navBgColor,
+    navTextColor,
+    inputBgOpacity,
+    inputBlurPx,
+    actionBarOpacity,
+    actionBarBlurPx,
+    actionBarBgColor,
+    actionBarTextColor,
+    actionBarBorderColor,
+    toolbarOpacity,
+    toolbarBlurPx,
+  } = bars;
   const bubbleOpacity = current.bubbleGlassOpacity ?? 0;
   const bubbleBlur = current.bubbleBlurPx ?? 0;
-  const inputBgOpacity = current.inputBgOpacity ?? 0;
-  const navBgOpacity = current.navBgOpacity ?? 0;
   const charBubbleText = current.charBubbleTextColor || '#1e293b';
   const userBubbleText = current.bubbleTextColor || '#1e293b';
   const previewRadius = `${Math.min(30, Math.max(4, current.bubbleBorderRadius))}px`;
@@ -104,38 +199,67 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const bubblePadX = current.bubblePaddingX ?? 14;
   const bubblePadY = current.bubblePaddingY ?? 7;
   const messageGap = current.messageGapPx ?? 14;
+  const confirmAccentHex = toHexColor(current.userBubbleColor, '#0284c7');
+  const confirmBtnTextColor = isLightHex(confirmAccentHex) ? '#0f172a' : '#ffffff';
 
   return (
-    <div className="flex flex-col h-full bg-transparent text-slate-800">
-      {/* 顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/55 backdrop-blur-md sticky top-0 z-10">
+    <div className="flex flex-col h-full bg-transparent text-slate-800 relative overflow-hidden">
+      {/* 草稿壁纸实时背景：确保顶栏和底部「确认应用」框即刻随草稿呈现真实通透效果 */}
+      <div
+        className="absolute inset-0 pointer-events-none"
+        style={{
+          background:
+            current.backgroundMode === 'image' && current.backgroundImage
+              ? `url(${current.backgroundImage}) center/cover no-repeat`
+              : current.backgroundColor,
+          filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
+          transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
+        }}
+      />
+      {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
+        />
+      )}
+
+      {/* 顶栏（实时响应导航栏不透明度、模糊度与色彩调节） */}
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-sky-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer shrink-0"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:opacity-80 active:scale-95 transition-all cursor-pointer shrink-0"
+            style={{ color: navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
+          <div className="w-[1px] h-4 bg-current opacity-20 mx-0.5" style={{ color: navTextColor }} />
           <Palette className="w-4 h-4 text-sky-600 shrink-0" />
-          <h2 className="font-bold text-sm text-slate-800 truncate">外观与纯透明定制</h2>
+          <h2 className="font-bold text-sm truncate" style={{ color: navTextColor }}>
+            外观与纯透明定制
+          </h2>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={handlePureTransparentPreset}
-            className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer border border-sky-200"
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border whitespace-nowrap"
+            style={bars.inputStyle}
             title="一键切换零底色、零模糊纯透明"
           >
-            <Droplets className="w-3 h-3" />
+            <Droplets className="w-3 h-3 text-sky-600" />
             <span>一键纯透明</span>
           </button>
           <button
             type="button"
             onClick={handleReset}
-            className="p-1.5 rounded-lg text-slate-500 hover:text-slate-700 hover:bg-slate-100 text-xs flex items-center gap-1 cursor-pointer"
+            className="p-1.5 rounded-lg hover:opacity-75 text-xs flex items-center gap-1 cursor-pointer"
+            style={{ color: navTextColor }}
             title="恢复默认样式"
           >
             <RotateCcw className="w-3.5 h-3.5" />
@@ -143,17 +267,41 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
-        {/* 实时效果预览框 */}
-        <div className="p-3.5 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-2">
-          <div className="flex items-center justify-between">
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-6 relative z-10">
+        {/* 全界面实时效果预览框（支持 5 个核心页面切换预览） */}
+        <div className="p-3.5 rounded-3xl bg-white/80 border border-white/90 shadow-sm space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
               <Eye className="w-3.5 h-3.5 text-sky-500" />
-              纯透明气泡与输入框实时预览
+              全界面效果实时预览
             </span>
-            <span className="text-[10px] text-slate-500 font-mono">
-              底透 {Math.round(bubbleOpacity * 100)}% · 模糊 {bubbleBlur}px
+            <span className="text-[10px] text-slate-500 font-mono truncate">
+              栏透 {Math.round(navBgOpacity * 100)}%/{navBlurPx}px · 底栏 {Math.round(actionBarOpacity * 100)}%/{actionBarBlurPx}px
             </span>
+          </div>
+
+          {/* 5大界面预览切换条 */}
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+            {([
+              { id: 'chat', label: '私聊对话' },
+              { id: 'list', label: '消息列表' },
+              { id: 'contacts', label: '通讯录' },
+              { id: 'moments', label: '朋友圈' },
+              { id: 'me', label: '我' },
+            ] as const).map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setPreviewTab(tab.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium shrink-0 cursor-pointer transition-all ${
+                  previewTab === tab.id
+                    ? 'bg-slate-900 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
           <div
@@ -167,9 +315,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               style={{
                 background:
                   current.backgroundMode === 'image' && current.backgroundImage
-                    ? `url(${current.backgroundImage}) center/cover`
+                    ? `url(${current.backgroundImage}) center/cover no-repeat`
                     : current.backgroundColor,
                 filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
+                transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
               }}
             />
             {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
@@ -179,106 +328,362 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               />
             )}
 
-            {/* 预览顶栏 */}
-            <div
-              className="relative z-10 px-3 py-2 border-b text-center font-bold flex items-center justify-center gap-1.5"
-              style={{
-                backgroundColor: `rgba(255, 255, 255, ${navBgOpacity})`,
-                backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.45)',
-                color: current.titleColor,
-                fontSize: `${titleFontSize}px`,
-              }}
-            >
-              <span>Qiao</span>
-              <span style={{ color: current.subtitleColor, fontSize: `${subtitleFontSize}px`, fontWeight: 400 }}>
-                · 在线
-              </span>
-            </div>
+            {/* Preview Tab 1: 私聊对话 */}
+            {previewTab === 'chat' && (
+              <div className="relative z-10 flex flex-col">
+                <div
+                  className="px-3 py-2 flex items-center justify-between"
+                  style={bars.topNavStyle}
+                >
+                  <span className="text-[11px]" style={{ color: navTextColor }}>‹ 未眠</span>
+                  <div className="flex items-center gap-1 font-semibold" style={{ color: current.titleColor, fontSize: `${titleFontSize}px` }}>
+                    <span>沈栖</span>
+                    <span style={{ color: current.subtitleColor, fontSize: `${subtitleFontSize}px`, fontWeight: 400 }}>
+                      · 在线
+                    </span>
+                  </div>
+                  <span className="text-[11px]" style={{ color: navTextColor }}>···</span>
+                </div>
 
-            {/* 预览对话气泡 */}
-            <div className="relative z-10 p-3 flex flex-col" style={{ gap: `${Math.min(20, messageGap)}px` }}>
-              <div className="flex items-center gap-2 max-w-[88%]">
-                <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
-                  顾
+                <div className="p-3 flex flex-col" style={{ gap: `${Math.min(20, messageGap)}px` }}>
+                  <div className="flex items-start gap-2 max-w-[88%]">
+                    <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                      沈
+                    </div>
+                    <div
+                      style={{
+                        padding: `${bubblePadY}px ${bubblePadX}px`,
+                        fontSize: `${bubbleFontSize}px`,
+                        lineHeight: bubbleLineHeight,
+                        borderRadius: previewRadius,
+                        backgroundColor: hexToRgba(current.charBubbleColor || '#ffffff', bubbleOpacity),
+                        color: charBubbleText,
+                        backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
+                        WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
+                        border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
+                      }}
+                    >
+                      今晚风很轻，睡前记得喝杯温水。
+                    </div>
+                  </div>
+
+                  <div className="flex items-end gap-2 justify-end">
+                    <div className="flex flex-col items-end max-w-[85%] gap-1">
+                      <div
+                        className="px-2 py-1 text-[10px] flex items-center gap-1.5 border"
+                        style={{
+                          borderRadius: '10px',
+                          backgroundColor: hexToRgba(current.charBubbleColor || '#ffffff', glassOpacity),
+                          borderColor: current.quoteLineColor || '#94a3b8',
+                        }}
+                      >
+                        <div className="w-0.5 self-stretch rounded-full" style={{ backgroundColor: current.quoteLineColor || '#94a3b8' }} />
+                        <div>
+                          <span className="font-semibold" style={{ color: current.quoteSenderColor }}>沈栖：</span>
+                          <span style={{ color: current.quoteTextColor }}>今晚风很轻</span>
+                        </div>
+                      </div>
+                      <div
+                        style={{
+                          padding: `${bubblePadY}px ${bubblePadX}px`,
+                          fontSize: `${bubbleFontSize}px`,
+                          lineHeight: bubbleLineHeight,
+                          borderRadius: previewRadius,
+                          backgroundColor: hexToRgba(current.userBubbleColor, bubbleOpacity),
+                          color: userBubbleText,
+                          backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
+                          WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
+                          border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
+                        }}
+                      >
+                        完全通透的纯透明质感
+                      </div>
+                    </div>
+                    <div className="w-7 h-7 rounded-md bg-sky-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
+                      我
+                    </div>
+                  </div>
+                </div>
+
+                <div className="px-3 pb-2.5 pt-1">
+                  <div
+                    className="h-8 rounded-full border px-3 flex items-center justify-between text-[11px]"
+                    style={bars.inputStyle}
+                  >
+                    <span style={{ color: current.placeholderColor }}>发消息预览占位提示字...</span>
+                    <span className="text-[10px] font-medium" style={{ color: navTextColor }}>发送</span>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Preview Tab 2: 消息列表 */}
+            {previewTab === 'list' && (
+              <div className="relative z-10 flex flex-col">
+                <div
+                  className="px-3 py-2 flex items-center justify-between"
+                  style={bars.topNavStyle}
+                >
+                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>未眠 (3)</span>
+                  <div className="flex items-center gap-1">
+                    <span
+                      className="px-2 py-0.5 rounded-full border text-[10px]"
+                      style={bars.inputStyle}
+                    >
+                      群聊
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[10px] text-white"
+                      style={{ backgroundColor: current.userBubbleColor || '#6384f7' }}
+                    >
+                      + 新建
+                    </span>
+                  </div>
+                </div>
+                <div className="px-3 pt-2 pb-1">
+                  <div
+                    className="h-7 rounded-full border px-3 flex items-center text-[10px]"
+                    style={{
+                      ...bars.inputStyle,
+                      color: current.placeholderColor,
+                    }}
+                  >
+                    搜索角色、群聊或聊天记录
+                  </div>
+                </div>
+                <div className="p-2.5 space-y-1.5">
+                  {[
+                    { name: '沈栖', msg: '今晚月色不错，还没睡吗？', time: '23:42', color: '#5B8DEF' },
+                    { name: '功能测试小助手', msg: '点击查看未眠功能指南', time: '22:10', color: '#38bdf8' },
+                  ].map(row => (
+                    <div
+                      key={row.name}
+                      className="px-3 py-2 rounded-2xl border flex items-center gap-2.5"
+                      style={{
+                        backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                        backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                        WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                        borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.48)',
+                      }}
+                    >
+                      <div className="w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0" style={{ backgroundColor: row.color }}>
+                        {row.name[0]}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold truncate" style={{ color: current.titleColor, fontSize: `${Math.min(15, titleFontSize)}px` }}>{row.name}</span>
+                          <span className="text-[9px] font-mono opacity-75" style={{ color: current.subtitleColor }}>{row.time}</span>
+                        </div>
+                        <div className="text-[11px] truncate opacity-85" style={{ color: current.subtitleColor }}>{row.msg}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {/* 底部导航栏预览 */}
+                <div className="px-4 pb-2 pt-0.5">
+                  <div
+                    className="h-9 rounded-full border grid grid-cols-4 items-center px-2 text-[9px]"
+                    style={bars.bottomNavStyle}
+                  >
+                    <div className="flex flex-col items-center font-semibold" style={{ color: current.userBubbleColor }}><MessageCircle className="w-3.5 h-3.5" />未眠</div>
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Users className="w-3.5 h-3.5" />通讯录</div>
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Compass className="w-3.5 h-3.5" />发现</div>
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><User className="w-3.5 h-3.5" />我</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Preview Tab 3: 通讯录 */}
+            {previewTab === 'contacts' && (
+              <div className="relative z-10 flex flex-col">
+                <div
+                  className="px-3 py-2 flex items-center justify-between"
+                  style={bars.topNavStyle}
+                >
+                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>通讯录</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] text-white" style={{ backgroundColor: current.userBubbleColor || '#6384f7' }}>
+                    好友 (2)
+                  </span>
+                </div>
+                <div className="p-2.5 space-y-2">
+                  <div
+                    className="h-7 rounded-full border px-3 flex items-center text-[10px]"
+                    style={{
+                      ...bars.inputStyle,
+                      color: current.placeholderColor,
+                    }}
+                  >
+                    搜索联系人
+                  </div>
+                  <div
+                    className="rounded-2xl border p-3 flex items-center justify-between"
+                    style={{
+                      backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                      backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                      borderColor: current.bubbleBorderColor,
+                    }}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <div className="w-9 h-9 rounded-xl bg-blue-500 text-white flex items-center justify-center font-bold text-xs">沈</div>
+                      <div>
+                        <div className="font-semibold text-xs" style={{ color: current.titleColor }}>沈栖 · 男</div>
+                        <div className="text-[10px] opacity-75" style={{ color: current.subtitleColor }}>在线 · 中文普通话</div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span
+                        className="px-2 py-1 rounded-full border text-[10px]"
+                        style={{
+                          backgroundColor: `rgba(255, 255, 255, ${inputBgOpacity})`,
+                          borderColor: current.inputBorderColor || current.bubbleBorderColor,
+                          color: current.titleColor,
+                        }}
+                      >
+                        聊天
+                      </span>
+                      <span
+                        className="px-2 py-1 rounded-full border text-[10px]"
+                        style={{
+                          backgroundColor: `rgba(255, 255, 255, ${inputBgOpacity})`,
+                          borderColor: current.inputBorderColor || current.bubbleBorderColor,
+                          color: current.titleColor,
+                        }}
+                      >
+                        通话
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Preview Tab 4: 朋友圈 */}
+            {previewTab === 'moments' && (
+              <div className="relative z-10 flex flex-col">
+                <div
+                  className="px-3 py-2 flex items-center justify-between"
+                  style={bars.topNavStyle}
+                >
+                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>朋友圈</span>
+                  <span
+                    className="px-2 py-0.5 rounded-full border text-[10px]"
+                    style={{
+                      ...bars.inputStyle,
+                      color: navTextColor,
+                    }}
+                  >
+                    TA发动态
+                  </span>
+                </div>
+                <div className="p-2.5 space-y-2">
+                  <div
+                    className="p-3 rounded-2xl border flex items-start gap-2.5"
+                    style={{
+                      backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                      backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                      borderColor: current.bubbleBorderColor,
+                    }}
+                  >
+                    <div className="w-8 h-8 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-xs shrink-0">沈</div>
+                    <div className="flex-1 space-y-1.5 min-w-0">
+                      <div className="text-xs font-bold" style={{ color: current.userBubbleColor || current.titleColor }}>沈栖</div>
+                      <div className="text-[11px]" style={{ color: current.titleColor }}>夜风很软，路灯下刚好适合散步。</div>
+                      <div
+                        className="rounded-lg p-1.5 border text-[10px] flex items-center gap-1"
+                        style={{
+                          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                          borderColor: current.bubbleBorderColor,
+                          color: current.userBubbleColor || current.titleColor,
+                        }}
+                      >
+                        <Heart className="w-3 h-3 fill-rose-500 text-rose-500" />
+                        <span>我</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Preview Tab 5: 我的 */}
+            {previewTab === 'me' && (
+              <div className="relative z-10 flex flex-col p-3 space-y-2.5">
+                <div className="flex flex-col items-center py-1">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-500 text-white flex items-center justify-center font-bold text-base border-2 border-white/80">
+                    我
+                  </div>
+                  <div className="mt-1.5 font-bold text-xs" style={{ color: current.titleColor }}>我</div>
+                  <div className="text-[10px] opacity-75" style={{ color: current.subtitleColor }}>未眠号: wx_dream_user</div>
                 </div>
                 <div
-                  className="relative"
+                  className="rounded-2xl border divide-y divide-black/[0.04] overflow-hidden"
                   style={{
-                    padding: `${bubblePadY}px ${bubblePadX}px`,
-                    fontSize: `${bubbleFontSize}px`,
-                    lineHeight: bubbleLineHeight,
-                    borderTopLeftRadius: previewRadius,
-                    borderTopRightRadius: previewRadius,
-                    borderBottomRightRadius: previewRadius,
-                    borderBottomLeftRadius: previewRadius,
-                    background: hexToRgba(current.charBubbleColor || '#ffffff', bubbleOpacity),
-                    color: charBubbleText,
-                    backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                    WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                    border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
+                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                    borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.56)',
                   }}
                 >
-                  山间清澈的小溪
+                  {['服务与未眠钱包', '外观与纯透明美化', '接口与语音配置'].map(item => (
+                    <div key={item} className="px-3 py-2 flex items-center justify-between text-[11px]">
+                      <span className="font-medium" style={{ color: current.titleColor }}>{item}</span>
+                      <span className="opacity-50" style={{ color: current.subtitleColor }}>›</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="pt-0.5">
+                  <div
+                    className="h-9 rounded-full border grid grid-cols-4 items-center px-2 text-[9px]"
+                    style={bars.bottomNavStyle}
+                  >
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><MessageCircle className="w-3.5 h-3.5" />未眠</div>
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Users className="w-3.5 h-3.5" />通讯录</div>
+                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Compass className="w-3.5 h-3.5" />发现</div>
+                    <div className="flex flex-col items-center font-semibold" style={{ color: current.userBubbleColor }}><User className="w-3.5 h-3.5" />我</div>
+                  </div>
                 </div>
               </div>
-
-              <div className="flex items-center gap-2 justify-end">
-                <div
-                  className="max-w-[85%]"
-                  style={{
-                    padding: `${bubblePadY}px ${bubblePadX}px`,
-                    fontSize: `${bubbleFontSize}px`,
-                    lineHeight: bubbleLineHeight,
-                    borderTopLeftRadius: previewRadius,
-                    borderTopRightRadius: previewRadius,
-                    borderBottomRightRadius: previewRadius,
-                    borderBottomLeftRadius: previewRadius,
-                    background: hexToRgba(current.userBubbleColor, bubbleOpacity),
-                    color: userBubbleText,
-                    backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                    WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                    border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
-                  }}
-                >
-                  完全通透的纯透明质感
-                </div>
-                <div className="w-7 h-7 rounded-md bg-sky-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
-                  我
-                </div>
-              </div>
-            </div>
-
-            {/* 预览底部输入框 */}
-            <div className="relative z-10 px-3 pb-2.5 pt-1">
-              <div
-                className="h-8 rounded-full border px-3 flex items-center justify-between text-[11px]"
-                style={{
-                  backgroundColor: hexToRgba(current.inputBgColor || '#ffffff', inputBgOpacity),
-                  borderColor: current.inputBorderColor || current.bubbleBorderColor || 'rgba(255,255,255,0.56)',
-                  color: current.inputTextColor || current.titleColor,
-                }}
-              >
-                <span style={{ color: current.placeholderColor }}>输入消息预览效果...</span>
-                <span className="text-[10px] opacity-70" style={{ color: current.navTextColor || current.titleColor }}>发送</span>
-              </div>
-            </div>
+            )}
           </div>
         </div>
 
-        {/* 1. 纯透明度与虚化调节 (0% ~ 100%) */}
+        {/* 1. 纯透明与全界面/所有栏不透明度、模糊度独立调节 */}
         <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-800">
               <Droplets className="w-4 h-4 text-sky-600" />
-              <span>纯透明与通透度调节（支持 0% 全透明）</span>
+              <span>纯透明与所有栏的不透明度 / 模糊度</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={handlePureTransparentPreset}
+                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
+              >
+                全透明 0%
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFrostedPreset('light')}
+                className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-semibold cursor-pointer"
+              >
+                清透磨砂
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFrostedPreset('soft')}
+                className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold cursor-pointer"
+              >
+                柔雾玻璃
+              </button>
             </div>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
+            {/* 卡片 */}
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">界面卡片填充不透明度:</span>
+                <span className="text-slate-600">界面卡片不透明度:</span>
                 <span className="font-mono font-bold text-sky-600">{Math.round(glassOpacity * 100)}%</span>
               </div>
               <input
@@ -297,7 +702,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
 
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">界面背景模糊（0=无）:</span>
+                <span className="text-slate-600">界面卡片模糊度:</span>
                 <span className="font-mono font-bold text-sky-600">{glassBlur}px</span>
               </div>
               <input
@@ -311,6 +716,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               />
             </div>
 
+            {/* 聊天气泡 */}
             <div>
               <div className="flex justify-between text-[11px] mb-1">
                 <span className="text-slate-600">聊天气泡不透明度:</span>
@@ -329,7 +735,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
 
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">气泡背景模糊（0=无）:</span>
+                <span className="text-slate-600">气泡背景模糊度:</span>
                 <span className="font-mono font-bold text-sky-600">{bubbleBlur}px</span>
               </div>
               <input
@@ -343,9 +749,43 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               />
             </div>
 
+            {/* 顶栏 & 底部导航栏 */}
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">输入框不透明度:</span>
+                <span className="text-slate-600">顶栏/导航栏不透明度:</span>
+                <span className="font-mono font-bold text-sky-600">{Math.round(navBgOpacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.95}
+                step={0.02}
+                value={navBgOpacity}
+                onChange={e => applyUpdate({ navBgOpacity: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">顶栏/导航栏模糊度:</span>
+                <span className="font-mono font-bold text-sky-600">{navBlurPx}px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={32}
+                step={1}
+                value={navBlurPx}
+                onChange={e => applyUpdate({ navBlurPx: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            {/* 输入框与搜索栏 */}
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">输入/搜索栏不透明度:</span>
                 <span className="font-mono font-bold text-sky-600">{Math.round(inputBgOpacity * 100)}%</span>
               </div>
               <input
@@ -361,16 +801,82 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
 
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">导航栏不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(navBgOpacity * 100)}%</span>
+                <span className="text-slate-600">输入/搜索栏模糊度:</span>
+                <span className="font-mono font-bold text-sky-600">{inputBlurPx}px</span>
               </div>
               <input
                 type="range"
                 min={0}
-                max={0.95}
+                max={32}
+                step={1}
+                value={inputBlurPx}
+                onChange={e => applyUpdate({ inputBlurPx: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            {/* 确认应用栏 & 底栏 */}
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">确认栏/底栏不透明度:</span>
+                <span className="font-mono font-bold text-sky-600">{Math.round(actionBarOpacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.98}
                 step={0.02}
-                value={navBgOpacity}
-                onChange={e => applyUpdate({ navBgOpacity: Number(e.target.value) })}
+                value={actionBarOpacity}
+                onChange={e => applyUpdate({ actionBarOpacity: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">确认栏/底栏模糊度:</span>
+                <span className="font-mono font-bold text-sky-600">{actionBarBlurPx}px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={32}
+                step={1}
+                value={actionBarBlurPx}
+                onChange={e => applyUpdate({ actionBarBlurPx: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            {/* 工具抽屉 & 悬浮音乐栏 */}
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">工具抽屉/浮栏不透明度:</span>
+                <span className="font-mono font-bold text-sky-600">{Math.round(toolbarOpacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.98}
+                step={0.02}
+                value={toolbarOpacity}
+                onChange={e => applyUpdate({ toolbarOpacity: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">工具抽屉/浮栏模糊度:</span>
+                <span className="font-mono font-bold text-sky-600">{toolbarBlurPx}px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={32}
+                step={1}
+                value={toolbarBlurPx}
+                onChange={e => applyUpdate({ toolbarBlurPx: Number(e.target.value) })}
                 className="w-full accent-sky-600 cursor-pointer"
               />
             </div>
@@ -847,6 +1353,15 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               />
             </div>
             <div>
+              <label className="text-[11px] text-slate-500 block mb-1">导航栏底色</label>
+              <input
+                type="color"
+                value={toHexColor(navBgColor, '#ffffff')}
+                onChange={e => applyUpdate({ navBgColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
               <label className="text-[11px] text-slate-500 block mb-1">导航栏文字色</label>
               <input
                 type="color"
@@ -855,6 +1370,39 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                 className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
               />
             </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏底色</label>
+              <input
+                type="color"
+                value={toHexColor(actionBarBgColor, '#ffffff')}
+                onChange={e => applyUpdate({ actionBarBgColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏文字色</label>
+              <input
+                type="color"
+                value={toHexColor(actionBarTextColor, '#1e293b')}
+                onChange={e => applyUpdate({ actionBarTextColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏描边色</label>
+              <input
+                type="color"
+                value={toHexColor(actionBarBorderColor, '#ffffff')}
+                onChange={e => applyUpdate({ actionBarBorderColor: hexToRgba(e.target.value, 0.56) })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
             <div>
               <label className="text-[11px] text-slate-500 block mb-1">引用竖线色</label>
               <input
@@ -864,9 +1412,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                 className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
             <div>
               <label className="text-[11px] text-slate-500 block mb-1">引用人名色</label>
               <input
@@ -1081,7 +1626,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           {current.backgroundImage && (
             <div className="space-y-3 pt-1">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-sky-700 font-medium">已启用图片壁纸</span>
+                <span className="text-xs text-sky-700 font-medium">已上传背景壁纸（下方实时预览）</span>
                 <button
                   type="button"
                   onClick={() => applyUpdate({ backgroundImage: '', backgroundMode: 'color' })}
@@ -1090,6 +1635,29 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   移除壁纸，切回底色
                 </button>
               </div>
+
+              {/* 上传壁纸实时缩略图预览卡片 */}
+              <div className="relative h-36 rounded-2xl overflow-hidden border border-slate-200 shadow-inner">
+                <img
+                  src={current.backgroundImage}
+                  alt="上传壁纸预览"
+                  className="w-full h-full object-cover"
+                  style={{
+                    filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
+                    transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
+                  }}
+                />
+                {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
+                  />
+                )}
+                <div className="absolute right-2.5 bottom-2 px-2 py-0.5 rounded-full bg-black/45 text-white text-[10px] backdrop-blur-xs">
+                  模糊 {current.wallpaperBlurPx ?? 0}px · 遮罩 {Math.round((current.wallpaperOverlayOpacity ?? 0) * 100)}%
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <div className="flex justify-between text-[11px] text-slate-500 mb-1">
@@ -1124,6 +1692,58 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               </div>
             </div>
           )}
+        </div>
+      </div>
+
+      {/* 底部确认应用操作栏：本身也完全跟随「确认栏/底栏」不透明度、模糊度与美化配色实时变化 */}
+      <div
+        className="sticky bottom-0 z-20 px-4 py-3 border-t flex items-center justify-between gap-2.5 shrink-0 transition-all"
+        style={bars.actionBarStyle}
+      >
+        <div className="min-w-0">
+          {applyToast ? (
+            <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
+              <Check className="w-3.5 h-3.5" />
+              <span>已应用到全局界面</span>
+            </span>
+          ) : isDirty ? (
+            <span className="text-xs font-medium" style={{ color: actionBarTextColor }}>
+              有未应用的美化修改
+            </span>
+          ) : (
+            <span className="text-xs opacity-85" style={{ color: actionBarTextColor }}>
+              调节后请点击确认应用
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {isDirty && (
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-all hover:opacity-85"
+              style={{
+                ...bars.inputStyle,
+                color: actionBarTextColor,
+                borderColor: actionBarBorderColor,
+              }}
+            >
+              放弃修改
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={handleConfirmApply}
+            className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+            style={{
+              backgroundColor: confirmAccentHex,
+              color: confirmBtnTextColor,
+            }}
+          >
+            <Check className="w-3.5 h-3.5" />
+            <span>确认应用</span>
+          </button>
         </div>
       </div>
     </div>

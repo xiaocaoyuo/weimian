@@ -12,7 +12,7 @@ import {
 import {
   ArrowLeft, Sliders, CheckCircle2, Eye, X, Plus, Trash2, BookOpen,
   ChevronDown, ChevronUp, Shield, ArrowUp, ArrowDown, RotateCcw,
-  Upload, Download, Zap, Code2, Layers
+  Upload, Download, Zap, Code2, Layers, BookmarkPlus, Save, Pencil, Check
 } from 'lucide-react';
 import { buildPromptContext, resolveModePreset } from '../utils/ai';
 import {
@@ -22,6 +22,7 @@ import {
   DEFAULT_NOVEL_PROMPT_BLOCKS,
   DEFAULT_QUICK_REPLIES,
 } from '../utils/stDefaults';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   config: ApiConfig;
@@ -51,7 +52,17 @@ const DEFAULT_PRESETS: JailbreakPreset[] = [
   },
 ];
 
+function cloneSamplingPresetSnapshot(preset: ModeSamplingPreset): ModeSamplingPreset {
+  return {
+    ...preset,
+    promptBlocks: Array.isArray(preset.promptBlocks)
+      ? preset.promptBlocks.map(b => ({ ...b }))
+      : undefined,
+  };
+}
+
 export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onClose }) => {
+  const bars = resolveThemeBars(state?.theme);
   const initialPresets =
     Array.isArray(config.jailbreakPresets) && config.jailbreakPresets.length > 0
       ? config.jailbreakPresets
@@ -84,6 +95,8 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     stripThoughtTags: initialWechat.stripThoughtTags,
     wechatPreset: initialWechat,
     novelPreset: initialNovel,
+    savedSamplingPresets: Array.isArray(config.savedSamplingPresets) ? config.savedSamplingPresets : [],
+    activeSamplingPresetId: config.activeSamplingPresetId || '',
     quickReplies:
       Array.isArray(config.quickReplies) ? config.quickReplies : DEFAULT_QUICK_REPLIES,
     regexScripts: Array.isArray(config.regexScripts) ? config.regexScripts : [],
@@ -96,6 +109,11 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
   const [showPromptInspector, setShowPromptInspector] = React.useState(false);
   const [presetFeedback, setPresetFeedback] = React.useState<string | null>(null);
   const [savedTip, setSavedTip] = React.useState(false);
+  const [newSamplingPresetName, setNewSamplingPresetName] = React.useState('');
+  const [renamingPresetId, setRenamingPresetId] = React.useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = React.useState('');
+  const [confirmDeleteCustomId, setConfirmDeleteCustomId] = React.useState<string | null>(null);
+  const [customPresetNotice, setCustomPresetNotice] = React.useState<string | null>(null);
   const presetFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const activeModePreset: ModeSamplingPreset =
@@ -380,12 +398,142 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     });
   };
 
-  const handleSave = () => {
-    const wechatJb = presets.find(p => p.id === (formData.wechatPreset?.activeJailbreakPresetId || formData.activeJailbreakPresetId));
-    onSave({
+  const buildSyncPayload = (nextData: ApiConfig): ApiConfig => {
+    const jb = (nextData.jailbreakPresets || []).find(
+      p => p.id === (nextData.wechatPreset?.activeJailbreakPresetId || nextData.activeJailbreakPresetId)
+    );
+    return {
+      ...nextData,
+      jailbreakPrompt: jb?.content ?? nextData.jailbreakPrompt ?? '',
+    };
+  };
+
+  const savedCustomPresets = formData.savedSamplingPresets || [];
+  const activeCustomPreset = savedCustomPresets.find(p => p.id === formData.activeSamplingPresetId);
+
+  const showCustomNotice = (msg: string) => {
+    setCustomPresetNotice(msg);
+    window.setTimeout(() => setCustomPresetNotice(null), 2600);
+  };
+
+  const handleCreateCustomSamplingPreset = () => {
+    const cleanName =
+      newSamplingPresetName.trim() ||
+      `${editingMode === 'novel' ? '小说' : '微信'}自建方案 ${savedCustomPresets.length + 1}`;
+    const id = 'sp_' + Date.now();
+    const newItem = {
+      id,
+      name: cleanName,
+      baseMode: editingMode,
+      preset: cloneSamplingPresetSnapshot(activeModePreset),
+      updatedAt: Date.now(),
+    };
+    const nextData: ApiConfig = {
       ...formData,
-      jailbreakPrompt: wechatJb?.content ?? formData.jailbreakPrompt ?? '',
-    });
+      savedSamplingPresets: [newItem, ...savedCustomPresets],
+      activeSamplingPresetId: id,
+    };
+    setFormData(nextData);
+    onSave(buildSyncPayload(nextData));
+    setNewSamplingPresetName('');
+    showCustomNotice(`已新建并保存自建预设「${cleanName}」`);
+  };
+
+  const handleApplyCustomSamplingPreset = (presetId: string) => {
+    const picked = savedCustomPresets.find(p => p.id === presetId);
+    if (!picked) return;
+    const cloned = cloneSamplingPresetSnapshot(picked.preset);
+    const jbItem = (formData.jailbreakPresets || []).find(j => j.id === cloned.activeJailbreakPresetId);
+    const nextData: ApiConfig = {
+      ...formData,
+      activeSamplingPresetId: picked.id,
+      ...(picked.baseMode === 'novel'
+        ? { novelPreset: cloned }
+        : {
+            wechatPreset: cloned,
+            temperature: cloned.temperature,
+            topP: cloned.topP,
+            topK: cloned.topK,
+            repetitionPenalty: cloned.repetitionPenalty,
+            frequencyPenalty: cloned.frequencyPenalty,
+            presencePenalty: cloned.presencePenalty,
+            maxTokens: cloned.maxTokens,
+            maxContextTokens: cloned.maxContextTokens ?? 8192,
+            worldBookScanDepth: cloned.worldBookScanDepth,
+            systemPromptOverride: cloned.systemPromptOverride,
+            enableAuthorNote: cloned.enableAuthorNote,
+            authorNote: cloned.authorNote,
+            authorNoteDepth: cloned.authorNoteDepth,
+            enableJailbreak: cloned.enableJailbreak,
+            activeJailbreakPresetId: cloned.activeJailbreakPresetId,
+            jailbreakPrompt: jbItem?.content ?? formData.jailbreakPrompt ?? '',
+            stripThoughtTags: cloned.stripThoughtTags,
+          }),
+    };
+    setEditingMode(picked.baseMode);
+    setConfirmDeleteCustomId(null);
+    setRenamingPresetId(null);
+    setFormData(nextData);
+    onSave(buildSyncPayload(nextData));
+    showCustomNotice(`已切换至自建预设「${picked.name}」`);
+  };
+
+  const handleOverwriteCustomSamplingPreset = () => {
+    if (!activeCustomPreset) return;
+    const updatedList = savedCustomPresets.map(p =>
+      p.id === activeCustomPreset.id
+        ? {
+            ...p,
+            baseMode: editingMode,
+            preset: cloneSamplingPresetSnapshot(activeModePreset),
+            updatedAt: Date.now(),
+          }
+        : p
+    );
+    const nextData: ApiConfig = {
+      ...formData,
+      savedSamplingPresets: updatedList,
+    };
+    setFormData(nextData);
+    onSave(buildSyncPayload(nextData));
+    showCustomNotice(`已更新覆盖预设「${activeCustomPreset.name}」`);
+  };
+
+  const handleCommitRenameCustomPreset = (presetId: string) => {
+    const clean = renameDraft.trim();
+    if (!clean) {
+      setRenamingPresetId(null);
+      return;
+    }
+    const nextData: ApiConfig = {
+      ...formData,
+      savedSamplingPresets: savedCustomPresets.map(p =>
+        p.id === presetId ? { ...p, name: clean, updatedAt: Date.now() } : p
+      ),
+    };
+    setFormData(nextData);
+    onSave(buildSyncPayload(nextData));
+    setRenamingPresetId(null);
+    showCustomNotice(`预设已重命名为「${clean}」`);
+  };
+
+  const handleDeleteCustomSamplingPreset = (presetId: string) => {
+    const target = savedCustomPresets.find(p => p.id === presetId);
+    const remaining = savedCustomPresets.filter(p => p.id !== presetId);
+    const nextData: ApiConfig = {
+      ...formData,
+      savedSamplingPresets: remaining,
+      activeSamplingPresetId:
+        formData.activeSamplingPresetId === presetId ? '' : formData.activeSamplingPresetId,
+    };
+    setFormData(nextData);
+    onSave(buildSyncPayload(nextData));
+    setConfirmDeleteCustomId(null);
+    if (target) showCustomNotice(`已删除预设「${target.name}」`);
+  };
+
+  const handleSave = () => {
+    onSave(buildSyncPayload(formData));
     setSavedTip(true);
     setTimeout(() => setSavedTip(false), 2000);
   };
@@ -405,25 +553,32 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/55 backdrop-blur-xl sticky top-0 z-10 shrink-0">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0 transition-all"
+        style={{ ...bars.topNavStyle, color: bars.navTextColor }}
+      >
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-blue-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
+          <div className="w-[1px] h-4 bg-slate-400/30 mx-0.5" />
           <Sliders className="w-4 h-4 text-blue-600" />
-          <h2 className="font-bold text-sm text-slate-800">采样预设与破限</h2>
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>采样预设与破限</h2>
         </div>
       </div>
 
       {/* 模式切换栏：微信模式预设 vs 小说模式预设 */}
-      <div className="px-4 py-2.5 bg-white/40 border-b border-white/45 shrink-0">
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-900/5 border border-white/75">
+      <div
+        className="px-4 py-2.5 shrink-0 transition-all"
+        style={bars.subBarStyle}
+      >
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl border" style={bars.inputStyle}>
           {([
             { id: 'wechat', label: '微信模式预设' },
             { id: 'novel', label: '小说模式预设' },
@@ -435,7 +590,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               className={`py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
                 editingMode === tab.id
                   ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+                  : 'opacity-80 hover:opacity-100'
               }`}
             >
               {tab.label}
@@ -445,6 +600,151 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {/* 我的自建采样预设方案（支持新建命名、随时切换、覆盖更新、重命名、删除） */}
+        <div className={cardClass}>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <BookmarkPlus className="w-4 h-4 text-blue-600" />
+              <span className="text-xs font-bold text-slate-700">
+                我的自建采样预设 ({savedCustomPresets.length})
+              </span>
+            </div>
+            {activeCustomPreset && (
+              <span className="text-[11px] font-semibold text-blue-700 truncate max-w-[140px]">
+                当前：{activeCustomPreset.name}
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={newSamplingPresetName}
+              onChange={e => setNewSamplingPresetName(e.target.value)}
+              placeholder="输入新预设名称（如：深夜细腻微信）..."
+              className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500"
+            />
+            <button
+              type="button"
+              onClick={handleCreateCustomSamplingPreset}
+              className="min-h-[40px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold flex items-center gap-1 shrink-0 active:scale-95 transition-all cursor-pointer shadow-xs"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>新建并保存</span>
+            </button>
+          </div>
+
+          {customPresetNotice && (
+            <div className="px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-700">
+              {customPresetNotice}
+            </div>
+          )}
+
+          {savedCustomPresets.length > 0 ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-1.5">
+                {savedCustomPresets.map(sp => {
+                  const isActive = sp.id === formData.activeSamplingPresetId;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => handleApplyCustomSamplingPreset(sp.id)}
+                      className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-medium border transition-all cursor-pointer flex items-center gap-1.5 ${
+                        isActive
+                          ? 'bg-blue-600 border-blue-600 text-white shadow-xs'
+                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{sp.name}</span>
+                      <span className={`text-[10px] ${isActive ? 'text-blue-100' : 'text-slate-400'}`}>
+                        · {sp.baseMode === 'novel' ? '小说' : '微信'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {activeCustomPreset && (
+                <div className="pt-2 border-t border-slate-200/70 space-y-2">
+                  {renamingPresetId === activeCustomPreset.id ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={renameDraft}
+                        onChange={e => setRenameDraft(e.target.value)}
+                        placeholder="输入新名称..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-blue-300 bg-white text-xs text-slate-800 outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleCommitRenameCustomPreset(activeCustomPreset.id)}
+                        className="min-h-[36px] px-3 rounded-xl bg-blue-600 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        <span>确定</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRenamingPresetId(null)}
+                        className="min-h-[36px] px-2.5 rounded-xl bg-slate-100 text-slate-600 text-[11px] font-medium cursor-pointer"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleOverwriteCustomSamplingPreset}
+                        className="min-h-[38px] px-3 rounded-xl bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>将当前参数覆盖到此预设</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRenamingPresetId(activeCustomPreset.id);
+                          setRenameDraft(activeCustomPreset.name);
+                          setConfirmDeleteCustomId(null);
+                        }}
+                        className="min-h-[38px] px-3 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>重命名</span>
+                      </button>
+                      {confirmDeleteCustomId === activeCustomPreset.id ? (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCustomSamplingPreset(activeCustomPreset.id)}
+                          className="min-h-[38px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>确认删除？</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteCustomId(activeCustomPreset.id)}
+                          className="min-h-[38px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-600 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>删除</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="text-[11px] text-slate-500 leading-relaxed">
+              调好下方参数、提示词块或破限后，填入名称点击「新建并保存」，即可自由保存和切换多个自建预设（不限微信/小说预设）。
+            </div>
+          )}
+        </div>
+
         {/* 采样与生成参数 */}
         <div className={cardClass}>
           <div className="flex items-center justify-between flex-wrap gap-2">
@@ -1409,8 +1709,11 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
       </div>
 
       {/* 底部保存 */}
-      <div className="p-4 bg-white/65 backdrop-blur-xl border-t border-white/50 flex items-center justify-between shrink-0">
-        <div className="text-xs text-slate-600">
+      <div
+        className="p-4 border-t flex items-center justify-between shrink-0 transition-all"
+        style={bars.actionBarStyle}
+      >
+        <div className="text-xs" style={{ color: bars.actionBarTextColor }}>
           {savedTip ? (
             <span className="text-sky-700 font-semibold flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4" /> 双模式预设与破限已保存！

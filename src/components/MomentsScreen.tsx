@@ -4,6 +4,7 @@ import { Heart, MessageSquare, Camera, Feather, X, Plus, Trash2, Loader2 } from 
 import { sounds } from '../utils/audio';
 import { generateMomentReaction, generateMutualMomentInteractions } from '../utils/ai';
 import { compressImageFile, TEST_ASSISTANT_ID } from '../utils/storage';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   state: AppState;
@@ -56,8 +57,11 @@ export const MomentsScreen: React.FC<Props> = ({
   );
   const momentsRef = React.useRef(moments);
   momentsRef.current = moments;
-  const glassOpacity = theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
+  const bars = resolveThemeBars(theme);
+  const glassOpacity = bars.glassOpacity;
+  const glassBlur = bars.glassBlur;
+  const navTextColor = bars.navTextColor;
+  const headerGlassStyle = bars.topNavStyle;
 
   const [activeMenuPostId, setActiveMenuPostId] = React.useState<string | null>(null);
   const [commentingPostId, setCommentingPostId] = React.useState<string | null>(null);
@@ -293,8 +297,11 @@ export const MomentsScreen: React.FC<Props> = ({
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-hidden">
       {/* 极简无框顶栏 */}
-      <div className="h-12 px-4 flex items-center justify-between sticky top-0 z-20 shrink-0 bg-transparent">
-        <span className="font-semibold text-[16px]" style={{ color: theme.titleColor }}>
+      <div
+        className="h-12 px-4 flex items-center justify-between sticky top-0 z-20 shrink-0 transition-colors"
+        style={headerGlassStyle}
+      >
+        <span className="font-semibold text-[16px]" style={{ color: navTextColor }}>
           朋友圈
         </span>
         <div className="flex items-center gap-1.5">
@@ -311,11 +318,8 @@ export const MomentsScreen: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="h-8 px-2.5 rounded-full border border-white/55 text-[11px] cursor-pointer"
-                  style={{
-                    color: theme.titleColor,
-                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                  }}
+                  className="h-8 px-2.5 rounded-full border text-[11px] cursor-pointer"
+                  style={bars.inputStyle}
                 >
                   取消
                 </button>
@@ -324,10 +328,10 @@ export const MomentsScreen: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium text-rose-500 border border-white/55 cursor-pointer transition-colors"
+                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium text-rose-500 border cursor-pointer transition-colors"
                 style={{
-                  backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                  backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                  ...bars.inputStyle,
+                  color: '#f43f5e',
                 }}
                 title="一键清空朋友圈"
               >
@@ -340,11 +344,10 @@ export const MomentsScreen: React.FC<Props> = ({
             type="button"
             onClick={handleCharacterPostClick}
             disabled={isGeneratingPost}
-            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors border border-white/55 cursor-pointer disabled:opacity-60"
+            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors border cursor-pointer disabled:opacity-60"
             style={{
-              color: theme.titleColor,
-              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+              ...bars.inputStyle,
+              color: navTextColor,
             }}
             title="让随机角色发一条动态"
           >
@@ -358,11 +361,10 @@ export const MomentsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setCreateModalOpen(true)}
-            className="w-8 h-8 rounded-full border border-white/55 flex items-center justify-center transition-colors cursor-pointer"
+            className="w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer"
             style={{
-              color: theme.titleColor,
-              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+              ...bars.inputStyle,
+              color: navTextColor,
             }}
             title="发动态"
           >
@@ -373,7 +375,19 @@ export const MomentsScreen: React.FC<Props> = ({
 
       <div className="flex-1 overflow-y-auto">
         {/* 顶部封面 */}
-        <div className="relative h-48 bg-gradient-to-br from-sky-300/45 via-pink-200/45 to-indigo-300/45 backdrop-blur-md overflow-hidden border-b border-white/40 group">
+        <div
+          className="relative h-48 overflow-hidden border-b group"
+          style={{
+            borderColor: theme.bubbleBorderColor || 'rgba(255,255,255,0.4)',
+            background: state.momentsCoverImage
+              ? undefined
+              : glassOpacity > 0
+                ? `linear-gradient(135deg, rgba(125,211,252,${Math.min(0.45, glassOpacity)}), rgba(244,114,182,${Math.min(0.38, glassOpacity)}), rgba(129,140,248,${Math.min(0.45, glassOpacity)}))`
+                : 'transparent',
+            backdropFilter: !state.momentsCoverImage && glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+            WebkitBackdropFilter: !state.momentsCoverImage && glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+          }}
+        >
           {state.momentsCoverImage && (
             <img
               src={state.momentsCoverImage}
@@ -492,7 +506,7 @@ export const MomentsScreen: React.FC<Props> = ({
 
                   <div className="flex-1 space-y-2 min-w-0">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="font-bold text-xs text-[#4b6089] leading-none truncate">
+                      <div className="font-bold text-xs leading-none truncate" style={{ color: theme.userBubbleColor || theme.titleColor }}>
                         {displayName}
                       </div>
                       {confirmDeleteId === post.id ? (
@@ -513,7 +527,8 @@ export const MomentsScreen: React.FC<Props> = ({
                       ) : (
                         <button
                           onClick={() => setConfirmDeleteId(post.id)}
-                          className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50/70 transition-colors cursor-pointer"
+                          className="p-1 rounded-lg opacity-60 hover:opacity-100 hover:text-rose-500 transition-colors cursor-pointer"
+                          style={{ color: theme.subtitleColor }}
                           title="删除此条朋友圈"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -521,7 +536,7 @@ export const MomentsScreen: React.FC<Props> = ({
                       )}
                     </div>
 
-                    <p className="text-xs text-slate-800 leading-relaxed font-normal whitespace-pre-wrap">
+                    <p className="text-xs leading-relaxed font-normal whitespace-pre-wrap" style={{ color: theme.titleColor }}>
                       {post.content}
                     </p>
 
@@ -539,17 +554,18 @@ export const MomentsScreen: React.FC<Props> = ({
                     )}
 
                     <div className="flex items-center justify-between pt-1 relative">
-                      <span className="text-[10px] text-slate-500">
+                      <span className="text-[10px] opacity-80" style={{ color: theme.subtitleColor }}>
                         {new Date(post.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
 
                       <div className="relative">
                         <button
                           onClick={() => setActiveMenuPostId(isMenuOpen ? null : post.id)}
-                          className="px-2 py-1 rounded-lg bg-white/60 hover:bg-white text-slate-600 transition-colors flex items-center gap-0.5 cursor-pointer"
+                          className="px-2 py-1 rounded-lg border transition-colors flex items-center gap-0.5 cursor-pointer"
+                          style={bars.inputStyle}
                         >
-                          <span className="w-1 h-1 rounded-full bg-slate-500" />
-                          <span className="w-1 h-1 rounded-full bg-slate-500" />
+                          <span className="w-1 h-1 rounded-full bg-current" />
+                          <span className="w-1 h-1 rounded-full bg-current" />
                         </button>
 
                         {isMenuOpen && (
@@ -586,9 +602,24 @@ export const MomentsScreen: React.FC<Props> = ({
                     </div>
 
                     {(post.likes.length > 0 || post.comments.length > 0) && (
-                      <div className="bg-white/45 rounded-xl p-2.5 space-y-1.5 text-xs text-slate-700 border border-white/50">
+                      <div
+                        className="rounded-xl p-2.5 space-y-1.5 text-xs border"
+                        style={{
+                          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                          borderColor: theme.bubbleBorderColor,
+                          color: theme.titleColor,
+                          backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                          WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                        }}
+                      >
                         {post.likes.length > 0 && (
-                          <div className="flex items-center gap-1.5 text-[#4b6089] text-[11px] pb-1 border-b border-white/50">
+                          <div
+                            className="flex items-center gap-1.5 text-[11px] pb-1 border-b"
+                            style={{
+                              color: theme.userBubbleColor || theme.titleColor,
+                              borderColor: theme.bubbleBorderColor,
+                            }}
+                          >
                             <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
                             <span>{post.likes.join('，')}</span>
                           </div>
@@ -598,8 +629,8 @@ export const MomentsScreen: React.FC<Props> = ({
                           <div className="space-y-1 pt-0.5">
                             {post.comments.map(c => (
                               <div key={c.id} className="leading-snug">
-                                <span className="font-semibold text-[#4b6089]">{c.author}: </span>
-                                <span className="text-slate-700">{c.content}</span>
+                                <span className="font-semibold" style={{ color: theme.userBubbleColor || theme.titleColor }}>{c.author}: </span>
+                                <span style={{ color: theme.titleColor }}>{c.content}</span>
                               </div>
                             ))}
                           </div>
@@ -618,7 +649,8 @@ export const MomentsScreen: React.FC<Props> = ({
                             if (e.key === 'Enter') handleSendComment(post.id);
                           }}
                           placeholder="说点什么..."
-                          className="flex-1 px-3 py-1.5 rounded-full border border-white/70 text-xs text-slate-800 outline-none focus:border-sky-400 bg-white/80"
+                          className="weimian-input flex-1 px-3 py-1.5 rounded-full border text-xs outline-none"
+                          style={bars.inputStyle}
                         />
                         <button
                           onClick={() => handleSendComment(post.id)}

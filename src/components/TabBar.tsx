@@ -2,6 +2,8 @@ import React from 'react';
 import { MessageCircle, Users, Compass, User } from 'lucide-react';
 import { ThemeColors } from '../types';
 
+import { resolveThemeBars } from '../utils/themeStyle';
+
 interface Props {
   activeTab: 'chat' | 'contacts' | 'discover' | 'me';
   onTabChange: (tab: 'chat' | 'contacts' | 'discover' | 'me') => void;
@@ -18,28 +20,21 @@ export const TabBar: React.FC<Props> = ({
   theme,
 }) => {
   const tabs = [
-    { id: 'chat' as const, label: '微信', icon: MessageCircle, badge: unreadCount },
+    { id: 'chat' as const, label: '未眠', icon: MessageCircle, badge: unreadCount },
     { id: 'contacts' as const, label: '通讯录', icon: Users, badge: 0 },
     { id: 'discover' as const, label: '发现', icon: Compass, redDot: momentsHasNew },
     { id: 'me' as const, label: '我', icon: User, badge: 0 },
   ];
 
   const accentColor = theme.userBubbleColor || '#5B8DEF';
-  const navOpacity = theme.navBgOpacity ?? theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
-  const navTextColor = theme.navTextColor || theme.titleColor || '#334155';
+  const bars = resolveThemeBars(theme);
+  const navTextColor = bars.navTextColor;
 
   return (
     <div className="px-5 pb-2.5 pt-0.5 shrink-0 z-30 select-none pointer-events-none bg-transparent">
       <div
         className="pointer-events-auto h-11 rounded-full grid grid-cols-4 items-center px-2 border transition-all"
-        style={{
-          backgroundColor: `rgba(255, 255, 255, ${navOpacity})`,
-          backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px) saturate(160%)` : undefined,
-          WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px) saturate(160%)` : undefined,
-          borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.54)',
-          boxShadow: navOpacity > 0.05 ? '0 2px 12px rgba(15, 23, 42, 0.04)' : 'none',
-        }}
+        style={bars.bottomNavStyle}
       >
         {tabs.map(tab => {
           const Icon = tab.icon;

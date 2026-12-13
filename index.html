@@ -3,16 +3,38 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>微信 (WeChat) - AI 角色扮演小手机</title>
-    <meta name="description" content="微信样式的AI角色扮演小手机：支持本地与API双模式、拟真微信聊天、朋友圈、通话、长期记忆与记忆总结、人设卡、世界书、相册与备份导出。" />
-    <meta property="og:title" content="微信 (WeChat) - AI 角色扮演小手机" />
-    <meta property="og:description" content="微信样式的AI角色扮演小手机：支持本地与API双模式、拟真微信聊天、朋友圈、通话、长期记忆与记忆总结、人设卡、世界书、相册与备份导出。" />
+    <title>未眠 · 专属情感陪伴小手机</title>
+    <meta name="description" content="未眠：专属情感陪伴AI小手机，支持拟真聊天、朋友圈、语音通话、记忆总结、人设卡、世界书与高度自由的纯透明外观定制。" />
+    <meta property="og:title" content="未眠 · 专属情感陪伴小手机" />
+    <meta property="og:description" content="未眠：专属情感陪伴AI小手机，支持拟真聊天、朋友圈、语音通话、记忆总结、人设卡、世界书与高度自由的纯透明外观定制。" />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap"
+      rel="stylesheet"
+    />
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div
+        id="boot-splash"
+        style="position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px;background:radial-gradient(ellipse 78% 52% at 50% 42%,rgba(148,197,248,0.13) 0%,rgba(30,41,59,0.2) 48%,transparent 78%),linear-gradient(180deg,#050811 0%,#09101e 52%,#05070e 100%);color:#fff;font-family:'PingFang SC','Microsoft YaHei',sans-serif;overflow:hidden;"
+      >
+        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;">
+          <svg viewBox="0 0 180 120" width="144" height="96" fill="none" aria-hidden="true">
+            <line x1="12" y1="60" x2="168" y2="60" stroke="rgba(186,230,253,0.16)" stroke-width="0.75" />
+            <circle cx="90" cy="60" r="46" stroke="rgba(186,230,253,0.18)" stroke-width="0.75" />
+            <path d="M 98 34 A 26 26 0 1 0 116 72 A 20 20 0 1 1 98 34 Z" stroke="#bae6fd" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="rgba(224,242,254,0.07)" />
+            <path d="M 110 42 L 110 50 M 106 46 L 114 46" stroke="#fef3c7" stroke-width="1.25" stroke-linecap="round" />
+          </svg>
+          <div style="margin-top:8px;font-family:'Great Vibes','Cormorant Garamond',Georgia,serif;font-style:italic;font-size:32px;line-height:1.15;color:rgba(224,242,254,0.88);letter-spacing:0.03em;">Still Awake</div>
+          <div style="width:120px;height:1px;background:linear-gradient(90deg,transparent,rgba(186,230,253,0.45),transparent);margin:14px auto;"></div>
+          <div style="font-size:34px;font-weight:600;letter-spacing:0.48em;padding-left:0.48em;font-family:'Songti SC','Noto Serif SC','PingFang SC',serif;text-shadow:0 0 28px rgba(186,230,253,0.3);">未眠</div>
+        </div>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
-

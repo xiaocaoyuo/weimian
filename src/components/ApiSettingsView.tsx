@@ -16,6 +16,7 @@ import {
   MinimaxVoiceItem,
   MinimaxModelItem,
 } from '../utils/audio';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   config: ApiConfig;
@@ -24,7 +25,8 @@ interface Props {
   onClose: () => void;
 }
 
-export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) => {
+export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClose }) => {
+  const bars = resolveThemeBars(state?.theme);
   const [formData, setFormData] = React.useState<ApiConfig>({
     ...config,
     apiType: config.apiType || 'openai',
@@ -33,12 +35,12 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
     repetitionPenalty: config.repetitionPenalty ?? 1.0,
     frequencyPenalty: config.frequencyPenalty ?? 0,
     presencePenalty: config.presencePenalty ?? 0,
-    maxTokens: config.maxTokens ?? 600,
+    maxTokens: config.maxTokens ?? 1800,
     worldBookScanDepth: config.worldBookScanDepth ?? 4,
     authorNote: config.authorNote ?? '',
     authorNoteDepth: config.authorNoteDepth ?? 2,
     stripThoughtTags: config.stripThoughtTags ?? true,
-    connectionProfiles: config.connectionProfiles ?? [],
+    connectionProfiles: Array.isArray(config.connectionProfiles) ? config.connectionProfiles : [],
     ttsProvider: config.ttsProvider || 'edge',
     edgeVoice: config.edgeVoice || 'zh-CN-YunxiNeural',
     edgeRate: config.edgeRate || '+0%',
@@ -74,6 +76,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
   const [availableModels, setAvailableModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
   const [profileNameInput, setProfileNameInput] = React.useState('');
+  const [profileSaveMsg, setProfileSaveMsg] = React.useState<string | null>(null);
   const [testResult, setTestResult] = React.useState<{
     success: boolean;
     message: string;
@@ -197,7 +200,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
     }
     setIsTestingSing(false);
     setIsTestingTts(true);
-    setTtsStatusMsg(null);
+    setTtsStatusMsg('正在合成试听音频...');
     await sounds.speakText(
       ttsSampleText,
       formData,
@@ -205,6 +208,9 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
       err => {
         setTtsStatusMsg(err);
         setIsTestingTts(false);
+      },
+      info => {
+        setTtsStatusMsg(`正在试听音色：${info.voice}（${info.engine}）`);
       }
     );
   };
@@ -232,34 +238,50 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
 
   const handleSaveConnectionProfile = () => {
     const name = profileNameInput.trim() || `${formData.apiType || 'api'} · ${formData.modelName || '未命名'}`;
-    const newProfile: ConnectionProfile = {
-      id: 'prof_' + Date.now(),
+    const existingList = formData.connectionProfiles || [];
+    const existingIndex = existingList.findIndex(p => p.name === name);
+    const nextProfile: ConnectionProfile = {
+      id: existingIndex >= 0 ? existingList[existingIndex].id : 'prof_' + Date.now(),
       name,
       apiType: formData.apiType || 'openai',
       chatEndpoint: formData.chatEndpoint,
       modelName: formData.modelName,
       apiKey: formData.apiKey,
     };
-    handleChange('connectionProfiles', [newProfile, ...(formData.connectionProfiles || [])]);
+    const nextProfiles =
+      existingIndex >= 0
+        ? [nextProfile, ...existingList.filter((_, idx) => idx !== existingIndex)]
+        : [nextProfile, ...existingList];
+    const nextFormData: ApiConfig = { ...formData, connectionProfiles: nextProfiles };
+    setFormData(nextFormData);
+    onSave(nextFormData);
     setProfileNameInput('');
+    setProfileSaveMsg(`已永久保存预设「${name}」（共 ${nextProfiles.length} 个）`);
+    window.setTimeout(() => setProfileSaveMsg(null), 3200);
   };
 
   const handleApplyConnectionProfile = (p: ConnectionProfile) => {
-    setFormData(prev => ({
-      ...prev,
+    const nextFormData: ApiConfig = {
+      ...formData,
       mode: 'api',
       apiType: p.apiType,
       chatEndpoint: p.chatEndpoint,
       modelName: p.modelName,
       apiKey: p.apiKey,
-    }));
+    };
+    setFormData(nextFormData);
+    onSave(nextFormData);
+    setProfileSaveMsg(`已切换并应用预设「${p.name}」`);
+    window.setTimeout(() => setProfileSaveMsg(null), 2600);
   };
 
   const handleDeleteConnectionProfile = (id: string) => {
-    handleChange(
-      'connectionProfiles',
-      (formData.connectionProfiles || []).filter(p => p.id !== id)
-    );
+    const nextProfiles = (formData.connectionProfiles || []).filter(p => p.id !== id);
+    const nextFormData: ApiConfig = { ...formData, connectionProfiles: nextProfiles };
+    setFormData(nextFormData);
+    onSave(nextFormData);
+    setProfileSaveMsg(`已删除预设（剩余 ${nextProfiles.length} 个）`);
+    window.setTimeout(() => setProfileSaveMsg(null), 2400);
   };
 
   const handleBlurEndpoint = () => {
@@ -329,18 +351,22 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-all"
+        style={{ ...bars.topNavStyle, color: bars.navTextColor }}
+      >
         <div className="flex items-center gap-1.5">
           <button
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-blue-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-white/60 mx-0.5" />
+          <div className="w-[1px] h-4 bg-slate-400/30 mx-0.5" />
           <Cpu className="w-4 h-4 text-blue-600" />
-          <h2 className="font-bold text-sm text-slate-800">接口与语音配置</h2>
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>接口与语音配置</h2>
         </div>
       </div>
 
@@ -439,12 +465,16 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
         </div>
 
         {/* 子 Tab 切换 */}
-        <div className="grid grid-cols-3 gap-1 p-1 bg-white/45 backdrop-blur-md border border-white/60 rounded-2xl text-[11px]">
+        <div
+          className="grid grid-cols-3 gap-1 p-1 border rounded-2xl text-[11px] transition-all"
+          style={bars.subBarStyle}
+        >
           <button
             onClick={() => setActiveTab('chat')}
             className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
-              activeTab === 'chat' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              activeTab === 'chat' ? 'bg-white text-blue-700 shadow-sm' : 'opacity-80 hover:opacity-100'
             }`}
+            style={activeTab === 'chat' ? undefined : { color: bars.navTextColor }}
           >
             <Cpu className="w-3.5 h-3.5" />
             <span>连接API</span>
@@ -452,8 +482,9 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
           <button
             onClick={() => setActiveTab('voice')}
             className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
-              activeTab === 'voice' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              activeTab === 'voice' ? 'bg-white text-blue-700 shadow-sm' : 'opacity-80 hover:opacity-100'
             }`}
+            style={activeTab === 'voice' ? undefined : { color: bars.navTextColor }}
           >
             <Volume2 className="w-3.5 h-3.5" />
             <span>语音设置</span>
@@ -461,8 +492,9 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
           <button
             onClick={() => setActiveTab('vision')}
             className={`py-1.5 font-medium rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
-              activeTab === 'vision' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+              activeTab === 'vision' ? 'bg-white text-blue-700 shadow-sm' : 'opacity-80 hover:opacity-100'
             }`}
+            style={activeTab === 'vision' ? undefined : { color: bars.navTextColor }}
           >
             <ImageIcon className="w-3.5 h-3.5" />
             <span>画图识图</span>
@@ -646,51 +678,83 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
 
             <div className="pt-3 border-t border-white/60 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">连接配置预设槽 (Connection Profiles)</span>
-                <span className="text-[10px] text-slate-500">多中转/模型一键切换</span>
+                <span className="text-xs font-semibold text-slate-700">连接配置预设槽 (已存 {(formData.connectionProfiles || []).length} 个)</span>
+                <span className="text-[10px] text-slate-500">点击即永久保存，切换不丢失</span>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={profileNameInput}
-                  onChange={e => setProfileNameInput(e.target.value)}
-                  placeholder="预设名 (如: DeepSeek中转)"
-                  className="flex-1 px-3 py-1.5 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 outline-none focus:border-blue-500"
-                />
-                <button
-                  type="button"
-                  onClick={handleSaveConnectionProfile}
-                  className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
-                >
-                  <BookmarkPlus className="w-3.5 h-3.5" />
-                  <span>存为预设</span>
-                </button>
+              <div className="space-y-1.5">
+                <label className="text-[11px] font-medium text-slate-600 block">
+                  预设名称（必填/可自定义，保存后会在下方显示）
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={profileNameInput}
+                    onChange={e => setProfileNameInput(e.target.value)}
+                    placeholder="请输入预设名称，例如：DeepSeek中转 / Gemini备用"
+                    className="flex-1 px-3 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveConnectionProfile}
+                    className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>存为预设</span>
+                  </button>
+                </div>
               </div>
+              {profileSaveMsg && (
+                <div className="text-[11px] text-emerald-700 bg-emerald-50/90 border border-emerald-200 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>{profileSaveMsg}</span>
+                </div>
+              )}
               {(formData.connectionProfiles || []).length > 0 && (
-                <div className="space-y-1.5 max-h-32 overflow-y-auto">
-                  {(formData.connectionProfiles || []).map(prof => (
-                    <div
-                      key={prof.id}
-                      className="flex items-center justify-between px-3 py-2 rounded-xl bg-white/75 border border-white/80 text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleApplyConnectionProfile(prof)}
-                        className="flex-1 text-left truncate hover:text-blue-600 font-medium cursor-pointer"
-                        title="点击载入此连接预设"
+                <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                  {(formData.connectionProfiles || []).map(prof => {
+                    const isCurrent =
+                      prof.chatEndpoint === formData.chatEndpoint &&
+                      prof.modelName === formData.modelName &&
+                      prof.apiKey === formData.apiKey &&
+                      prof.apiType === (formData.apiType || 'openai');
+                    return (
+                      <div
+                        key={prof.id}
+                        className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs transition-all ${
+                          isCurrent
+                            ? 'bg-blue-50/85 border-blue-300'
+                            : 'bg-white/75 border-white/80'
+                        }`}
                       >
-                        {prof.name} <span className="text-[10px] text-slate-400 font-mono">({prof.modelName || prof.apiType})</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteConnectionProfile(prof.id)}
-                        className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
-                        title="删除预设"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <button
+                          type="button"
+                          onClick={() => handleApplyConnectionProfile(prof)}
+                          className="flex-1 text-left min-w-0 hover:text-blue-600 cursor-pointer"
+                          title="点击载入此连接预设"
+                        >
+                          <div className="font-semibold text-slate-800 truncate flex items-center gap-1.5">
+                            <span>{prof.name}</span>
+                            {isCurrent && (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-600 text-white font-medium shrink-0">
+                                当前使用
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
+                            {prof.apiType} · {prof.modelName || '未填模型'}
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteConnectionProfile(prof.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                          title="删除预设"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -786,7 +850,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
                   </label>
                   <select
                     value={formData.edgeVoice || 'zh-CN-YunxiNeural'}
-                    onChange={e => handleChange('edgeVoice', e.target.value)}
+                    onChange={e =>
+                      setFormData(prev => ({
+                        ...prev,
+                        edgeVoice: e.target.value,
+                        ttsCustomVoiceId: '',
+                      }))
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
                   >
                     {filteredEdgeVoices.length === 0 ? (
@@ -941,7 +1011,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
                   </div>
                   <select
                     value={formData.minimaxVoiceId || 'male-qn-qingse'}
-                    onChange={e => handleChange('minimaxVoiceId', e.target.value)}
+                    onChange={e =>
+                      setFormData(prev => ({
+                        ...prev,
+                        minimaxVoiceId: e.target.value,
+                        ttsCustomVoiceId: '',
+                      }))
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
                   >
                     {minimaxVoices.map(v => (
@@ -1455,8 +1531,11 @@ export const ApiSettingsView: React.FC<Props> = ({ config, onSave, onClose }) =>
       </div>
 
       {/* 底部保存 */}
-      <div className="p-4 bg-white/55 backdrop-blur-xl border-t border-white/50 flex items-center justify-between">
-        <div className="text-xs text-slate-600">
+      <div
+        className="p-4 border-t flex items-center justify-between transition-all"
+        style={bars.actionBarStyle}
+      >
+        <div className="text-xs" style={{ color: bars.actionBarTextColor }}>
           {savedTip && (
             <span className="text-sky-700 font-semibold flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4" /> 已保存

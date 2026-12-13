@@ -568,11 +568,31 @@ class SoundEffects {
     return Math.min(2.0, Math.max(0.5, 1 + pct / 100));
   }
 
-  private speakWithBrowser(
+  private waitForBrowserVoices(timeoutMs = 350): Promise<SpeechSynthesisVoice[]> {
+    const existing = window.speechSynthesis.getVoices();
+    if (existing.length > 0) return Promise.resolve(existing);
+    return new Promise(resolve => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.speechSynthesis.removeEventListener('voiceschanged', onChanged);
+        resolve(window.speechSynthesis.getVoices());
+      };
+      const onChanged = () => {
+        if (window.speechSynthesis.getVoices().length > 0) finish();
+      };
+      window.speechSynthesis.addEventListener('voiceschanged', onChanged);
+      window.setTimeout(finish, timeoutMs);
+    });
+  }
+
+  private async speakWithBrowser(
     cleanText: string,
     onEnd?: () => void,
     voiceHint?: string,
-    explicitLang?: CharacterCard['voiceLanguage']
+    explicitLang?: CharacterCard['voiceLanguage'],
+    onEngineInfo?: (info: { engine: string; voice: string }) => void
   ) {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
       onEnd?.();
@@ -597,27 +617,60 @@ class SoundEffects {
                     ? 'zh-TW'
                     : 'zh-CN';
       utterance.lang = targetLang;
-      utterance.rate = 1.02;
+      utterance.rate = 1.0;
       utterance.pitch = 1.0;
 
-      const voices = window.speechSynthesis.getVoices();
+      const wantsMale =
+        /(yunxi|yunjian|yunyang|yunxia|yunfeng|yunhao|yunze|yunjhe|wanlung|andrew|guy|keita|injoon|henri|alvaro|dmitry|conrad|arnold|santa|clever_boy|cute_boy|junlang_nanyou|chunzhen_xuedi|lengdan_xiongzhang|badao_shaoye|presenter_male|audiobook_male|male-|male|man|boy|nan)/i.test(
+          hint
+        );
+      const wantsFemale =
+        !wantsMale &&
+        /(xiao|hsiao|hiumaan|jenny|aria|nanami|sunhi|denise|elvira|svetlana|katja|female|girl|shaonv|yujie|chengshu|tianmei|tianxin|qiaopi|wumei|diadia|danya|lovely_girl|serene_woman|charming_lady|sweet_girl)/i.test(
+          hint
+        );
+
+      const voices = await this.waitForBrowserVoices(350);
+      let chosenName = voiceHint || '系统默认语音';
       if (voices.length > 0) {
         const exactCandidates = voices.filter(v => v.lang.toLowerCase() === targetLang.toLowerCase());
         const langPrefix = targetLang.split('-')[0];
         const prefixCandidates = voices.filter(v => v.lang.toLowerCase().startsWith(langPrefix));
         const pool = exactCandidates.length > 0 ? exactCandidates : prefixCandidates.length > 0 ? prefixCandidates : voices;
-        const wantsMale = /(yun|wanlung|andrew|guy|keita|injoon|male|boy|nan)/i.test(hint);
-        const wantsFemale = /(xiao|hsiao|hiumaan|jenny|aria|nanami|sunhi|female|girl|shaonv|yujie)/i.test(hint);
         const matched = pool.find(v => {
           const n = v.name.toLowerCase();
-          if (wantsMale) return /(yunxi|yunjian|yunyang|wanlung|kangkang|andrew|male|man|guy|daniel|david|keita|男)/i.test(n);
-          if (wantsFemale) return /(xiaoxiao|xiaoyi|hiumaan|hsiao|huihui|yaoyao|jenny|nanami|female|woman|ting|meijia|女)/i.test(n);
+          if (wantsMale) {
+            return /(yunxi|yunjian|yunyang|yunxia|yunjhe|wanlung|kangkang|andrew|male|man|guy|daniel|david|alex|george|keita|injoon|henri|conrad|alvaro|dmitry|男)/i.test(
+              n
+            );
+          }
+          if (wantsFemale) {
+            return /(xiaoxiao|xiaoyi|xiaobei|xiaoni|hiumaan|hsiao|huihui|yaoyao|jenny|aria|nanami|sunhi|female|woman|ting|meijia|女)/i.test(
+              n
+            );
+          }
           return false;
         });
-        if (matched) utterance.voice = matched;
-        else if (pool[0]) utterance.voice = pool[0];
+        if (matched) {
+          utterance.voice = matched;
+          chosenName = matched.name;
+        } else if (pool[0]) {
+          utterance.voice = pool[0];
+          chosenName = pool[0].name;
+          if (wantsMale) {
+            utterance.pitch = 0.72;
+            utterance.rate = 0.95;
+          }
+        }
+      } else if (wantsMale) {
+        utterance.pitch = 0.72;
+        utterance.rate = 0.95;
       }
 
+      onEngineInfo?.({
+        engine: '浏览器本地兜底',
+        voice: `${voiceHint || chosenName}${wantsMale && !chosenName.toLowerCase().includes('male') ? ' (已降调适配男声)' : ''}`,
+      });
       utterance.onend = () => onEnd?.();
       utterance.onerror = () => onEnd?.();
       window.speechSynthesis.speak(utterance);
@@ -631,7 +684,8 @@ class SoundEffects {
     text: string,
     apiConfigOrCallback?: Partial<ResolvedVoiceConfig> | (() => void),
     onEnd?: () => void,
-    onError?: (err: string) => void
+    onError?: (err: string) => void,
+    onEngineInfo?: (info: { engine: string; voice: string }) => void
   ) {
     const callback = typeof apiConfigOrCallback === 'function' ? apiConfigOrCallback : onEnd;
     const config = typeof apiConfigOrCallback === 'object' ? apiConfigOrCallback : undefined;
@@ -654,13 +708,13 @@ class SoundEffects {
     const explicitLang = config?._voiceLanguage;
 
     if (provider === 'browser') {
-      this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang);
+      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
       return;
     }
 
     if (provider === 'edge') {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 8500);
+      const timeout = window.setTimeout(() => controller.abort(), 15000);
       try {
         const res = await fetch('/api/tts/edge/synthesize', {
           method: 'POST',
@@ -679,19 +733,21 @@ class SoundEffects {
         }
         const contentType = res.headers.get('content-type') || '';
         if (contentType.includes('application/json')) {
-          this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang);
+          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
           return;
         }
-        const engine = res.headers.get('x-tts-engine');
+        const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
+        const usedVoice = res.headers.get('x-tts-voice') || targetEdgeVoice;
         const rateMult = engine === 'free-fallback' ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
         const blob = await res.blob();
-        addLog('info', 'TTS', `EdgeTTS 合成完成 (${targetEdgeVoice})`, `引擎: ${engine || 'edge-ws'} · 字节: ${blob.size}`);
+        onEngineInfo?.({ engine, voice: usedVoice });
+        addLog('info', 'TTS', `EdgeTTS 合成完成 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
         this.playAudioBlob(blob, callback, onError, rateMult);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('warn', 'TTS', `EdgeTTS 合成失败，回退浏览器朗读 (${targetEdgeVoice})`, msg);
-        this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang);
+        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
         return;
       } finally {
         clearTimeout(timeout);
@@ -701,6 +757,7 @@ class SoundEffects {
     if (provider === 'minimax') {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 15000);
+      const targetMmVoice = customVoiceId || config?.minimaxVoiceId || 'male-qn-qingse';
       try {
         const res = await fetch('/api/tts/minimax/synthesize', {
           method: 'POST',
@@ -712,7 +769,7 @@ class SoundEffects {
             groupId: config?.minimaxGroupId || '',
             endpoint: config?.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
             model: config?.minimaxModel || 'speech-02-hd',
-            voiceId: customVoiceId || config?.minimaxVoiceId || 'male-qn-qingse',
+            voiceId: targetMmVoice,
             speed: config?.minimaxSpeed ?? 1.0,
             pitch: config?.minimaxPitch ?? 0,
             emotion: config?.minimaxEmotion || 'auto',
@@ -723,14 +780,15 @@ class SoundEffects {
           throw new Error(errJson.error || `HTTP ${res.status}`);
         }
         const blob = await res.blob();
-        addLog('info', 'TTS', `MiniMax 语音合成完成 (${customVoiceId || config?.minimaxVoiceId || 'default'})`, `字节: ${blob.size}`);
+        onEngineInfo?.({ engine: 'minimax-t2a', voice: targetMmVoice });
+        addLog('info', 'TTS', `MiniMax 语音合成完成 (${targetMmVoice})`, `字节: ${blob.size}`);
         this.playAudioBlob(blob, callback, onError);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', 'MiniMax 语音合成失败', msg);
         onError?.(msg);
-        this.speakWithBrowser(cleanText, callback, customVoiceId || config?.minimaxVoiceId, explicitLang);
+        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo);
         return;
       } finally {
         clearTimeout(timeout);
@@ -738,6 +796,7 @@ class SoundEffects {
     }
 
     if (provider === 'custom' && config?.voiceEndpoint) {
+      const targetCustomVoice = customVoiceId || 'alloy';
       try {
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         const key = config.voiceApiKey || config.apiKey;
@@ -748,11 +807,12 @@ class SoundEffects {
           body: JSON.stringify({
             model: 'tts-1',
             input: cleanText,
-            voice: customVoiceId || 'alloy',
+            voice: targetCustomVoice,
           }),
         });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const blob = await res.blob();
+        onEngineInfo?.({ engine: 'custom-tts', voice: targetCustomVoice });
         addLog('info', 'TTS', '自定义语音接口合成完成', `字节: ${blob.size}`);
         this.playAudioBlob(blob, callback, onError);
         return;
@@ -760,12 +820,12 @@ class SoundEffects {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', '自定义语音接口合成失败', msg);
         onError?.(msg);
-        this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang);
+        void this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang, onEngineInfo);
         return;
       }
     }
 
-    this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang);
+    void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo);
   }
 
   public async singWithMiniMax(params: {

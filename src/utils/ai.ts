@@ -34,7 +34,7 @@ export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wech
     repetitionPenalty: apiConfig.repetitionPenalty ?? 1.0,
     frequencyPenalty: apiConfig.frequencyPenalty ?? 0,
     presencePenalty: apiConfig.presencePenalty ?? 0,
-    maxTokens: apiConfig.maxTokens ?? 600,
+    maxTokens: apiConfig.maxTokens ?? 1800,
     maxContextTokens: apiConfig.maxContextTokens ?? 8192,
     worldBookScanDepth: apiConfig.worldBookScanDepth ?? 4,
     systemPromptOverride: apiConfig.systemPromptOverride?.trim()
@@ -513,22 +513,109 @@ export function getActiveWorldBookEntries(
   return matched.sort((a, b) => (a.order ?? 100) - (b.order ?? 100));
 }
 
+const WEIMIAN_TUTORIAL_TOPICS: { pattern: RegExp; title: string; guide: string }[] = [
+  {
+    pattern: /(api|接口|模型|key|拉取|预设.*连接|连接预设|额度|本地模式)/i,
+    title: '接口连接与模型预设',
+    guide:
+      '1. 点首页右上角「设置」→「接口与语音配置」，选择对话接口类型（OpenAI兼容 / Claude / Gemini / Ollama），填入接口地址（Base URL）和 API Key。\n2. 点「一键拉取模型」自动列出可用模型并选中。\n3. 往下滑填好「预设名称」，点「存为预设」即可永久保存，之后可随时一键切换不同模型线路。',
+  },
+  {
+    pattern: /(美化|外观|透明|通透|毛玻璃|壁纸|皮肤|气泡|字体颜色|预览|确认应用)/i,
+    title: '外观与纯透明美化',
+    guide:
+      '1. 进入「我」→「外观与桌面美化」，顶部可切换 5 个界面的实时预览（私聊对话、消息列表、通讯录、朋友圈、我的）。\n2. 上传壁纸图片后下方会显示缩略图预览；调「纯透明」或「面板通透度」「毛玻璃模糊」「气泡透明」时会在预览窗实时生效。\n3. 全部调满意后，务必点击底部的「确认应用」才会正式保存到全应用；如果不满意可以点「放弃修改」。',
+  },
+  {
+    pattern: /(语音|tts|音色|男声|女声|声音|唱歌|minimax|方言|外语|翻译)/i,
+    title: 'TTS 语音音色与唱歌',
+    guide:
+      '1. 在「接口与语音配置」可选择全球默认 TTS 引擎（微软在线语音 / 语音与唱歌引擎 / 浏览器原生）。\n2. 选男声或女声音色后，如果下面「自定义语音 ID」还留着旧文字，请清空后再试听；也可在「通讯录 → 某角色 → 资料与人设」里为单个角色单独指定专属音色。\n3. 选择语音与唱歌模式并填入 Key/GroupId 后，让角色“唱首歌”即可生成真实演唱音频。',
+  },
+  {
+    pattern: /(世界书|设定书|词条|折叠|关键词|常驻)/i,
+    title: '世界书（World Info）',
+    guide:
+      '1. 在「我」→「世界书」可新建世界观/规则条目，支持设成「常驻注入」或「关键词触发」，还能绑定给指定角色或全局生效。\n2. 每个条目默认折叠成一行摘要，点击条目即可展开编辑，右上角有「全部展开 / 全部折叠」按钮方便管理长列表。',
+  },
+  {
+    pattern: /(采样|温度|破限|预设|小说模式|微信模式|截断|max.?token)/i,
+    title: '采样预设、破限与双模式',
+    guide:
+      '1. 进入「我」→「采样预设与破限」，可以在微信模式、小说模式之外「新建自定义预设」，填写预设名称并随时切换、保存或删除。\n2. 微信模式主打真人短句口语，小说模式适合长段沉浸描写；在单角色右上角「…」里可随时切换该角色的聊天模式。',
+  },
+  {
+    pattern: /(主动|发消息|推送|定时|寂寞|思念)/i,
+    title: '不定时主动发消息',
+    guide:
+      '1. 在「接口与语音配置」或设置里打开「允许角色不定时主动发消息」，并设置大致触发间隔（如 5 分钟或 30 分钟）。\n2. 开启后只要你在 24 小时内有过互动，角色就会在后台按当前真实时段给你主动发一条问候或分享近况。',
+  },
+  {
+    pattern: /(角色|人设|记忆|群聊|朋友圈|通话|红包|转账|工作台|生图|画图|备份|导出|导入)/i,
+    title: '角色卡、记忆与互动功能',
+    guide:
+      '1. 「通讯录」或消息页点右上角「+」可新建角色或拉群聊，每个角色与另一位角色的聊天记录、长期记忆完全隔离。\n2. 点聊天输入框右侧「+」可发红包、转账、照片、位置、拍一拍或发起语音/视频通话；让角色“画一张…”或“发张自拍”会自动弹出确认提示词生图。\n3. 「备份中心」支持把全部聊天记录、人设、世界书与外观主题一键导出/恢复 JSON，也支持导入 SillyTavern 角色卡。',
+  },
+];
+
+const WEIMIAN_CORE_TUTORIAL_SUMMARY = [
+  '【「未眠」APP 内置使用教程要点（仅在用户询问怎么用/设置/教程/排障时简明回答）】',
+  '- 接口与预设：「设置 → 接口与语音配置」填 Base URL 与 Key → 拉取模型；底部可填名称点「存为预设」长期保存。',
+  '- 外观与纯透明：「我 → 外观与桌面美化」支持 5 个界面（私聊/消息/通讯录/朋友圈/我的）实时预览及壁纸缩略图预览，调完必须点「确认应用」才生效。',
+  '- 角色与隔离：「通讯录」可编辑「人设」、专属语音与语种；各角色记忆与对话严格隔离。',
+  '- 世界书与采样：「我 → 世界书」支持条目折叠/展开；「采样预设与破限」支持新建、命名、切换、覆盖与删除自定义预设。',
+  '- 语音TTS：选好男/女声音色后确保「自定义语音 ID」为空；「语音与唱歌引擎」支持唱歌。',
+  '- 主动发消息/工作台/备份：打开主动消息开关后会按时间间隔定时触发；聊到做组件/换肤才会写入工作台；「备份中心」支持导入导出 JSON 与酒馆角色卡。',
+].join('\n');
+
+export function detectWorkbenchOrCodeIntent(userText: string): boolean {
+  const t = (userText || '').trim();
+  if (!t) return false;
+  return /(写个?代码|写段代码|代码文件|做个?网页|美化|主题|换肤|配色|样式|css|html|json|小工具|小组件|互动网页|网页组件|工作台|widget|倒计时|番茄钟|抽签|转盘|小游戏|计算器)/i.test(
+    t
+  );
+}
+
+export function stripAccidentalCodeLeakage(raw: string, allowCode: boolean): string {
+  if (!raw || allowCode) return raw;
+  let cleaned = raw
+    .replace(/```(?:theme|css|html|json|js|javascript|ts|typescript|xml|yaml)?[\s\S]*?```/gi, '')
+    .replace(/```[\s\S]*$/g, '')
+    .replace(/<!DOCTYPE\s+html[\s\S]*$/gi, '')
+    .replace(/<(?:style|script|div|html|body|section|main|header|footer|button|input)\b[^>]*>[\s\S]*?(?:<\/(?:style|script|div|html|body|section|main|header|footer|button|input)>|$)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return cleaned;
+}
+
 function buildUnifiedCharacterDescription(char: CharacterCard, macro: (raw?: string) => string): string {
+  const seenLines = new Set<string>();
+  const personaLines: string[] = [];
+  const pushUniqueLines = (raw?: string) => {
+    if (!raw?.trim()) return;
+    const expanded = macro(raw.trim());
+    for (const line of expanded.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed || seenLines.has(trimmed)) continue;
+      seenLines.add(trimmed);
+      personaLines.push(trimmed);
+    }
+  };
+  pushUniqueLines(char.personality);
+  pushUniqueLines(char.description);
+
   const parts: string[] = [];
-  if (char.description?.trim()) {
-    parts.push(macro(char.description.trim()));
-  }
-  if (char.personality?.trim() && (!char.description || !char.description.includes(char.personality.trim()))) {
-    parts.push(`性格与说话风格：${macro(char.personality.trim())}`);
+  if (personaLines.length > 0) {
+    parts.push(`人设：${personaLines.join('\n')}`);
   }
   if (char.catchphrase?.trim()) {
-    parts.push(`常用口头禅/语言习惯：${macro(char.catchphrase.trim())}`);
+    parts.push(`口头禅：${macro(char.catchphrase.trim())}`);
   }
   if (char.taboos?.trim()) {
-    parts.push(`【绝对禁忌与雷区】(绝不可触犯)：${macro(char.taboos.trim())}`);
+    parts.push(`绝对禁忌：${macro(char.taboos.trim())}`);
   }
   if (char.additionalNotes?.trim()) {
-    parts.push(`附加关系与补充背景：${macro(char.additionalNotes.trim())}`);
+    parts.push(`关系与补充背景：${macro(char.additionalNotes.trim())}`);
   }
   return parts.join('\n');
 }
@@ -597,7 +684,7 @@ export function buildPromptContext(
   const charMessages = messages.filter(
     m =>
       !m.groupId &&
-      (!m.characterId || m.characterId === activeChar.id) &&
+      m.characterId === activeChar.id &&
       (m.type === 'text' ||
         m.type === 'transfer' ||
         m.type === 'red_packet' ||
@@ -682,29 +769,48 @@ export function buildPromptContext(
   const latestMsgRefs = purpose === 'chat' ? (charMessages[charMessages.length - 1]?.attachedWorkbenchIds || []) : [];
   for (const rid of latestMsgRefs) refIds.add(rid);
   const referencedItems: WorkbenchItem[] = purpose === 'chat' ? allWorkbench.filter(w => refIds.has(w.id)) : [];
-  const workbenchInjection = purpose === 'chat' ? buildWorkbenchPromptInjection(pinnedWidget, referencedItems) : '';
+  const wantsWorkbenchOrCode =
+    purpose === 'chat' &&
+    activeMode !== 'novel' &&
+    (detectWorkbenchOrCodeIntent(latestUserText) || referencedItems.length > 0 || Boolean(pinnedWidget));
+  const workbenchInjection = wantsWorkbenchOrCode ? buildWorkbenchPromptInjection(pinnedWidget, referencedItems) : '';
 
   const presetCoreRule = macro(resolvedPreset.systemPromptOverride?.trim() || (activeMode === 'novel' ? DEFAULT_NOVEL_CORE_RULES : DEFAULT_WECHAT_CORE_RULES));
   const charCustomSys = activeChar.systemPromptOverride?.trim() ? macro(activeChar.systemPromptOverride.trim()) : '';
 
   const imageTagGuide =
     !presetCoreRule.includes('[IMAGE:')
-      ? '图片确认规范：当玩家要求你发张图片、发照片、发自拍、生成图片或看看某画面时，请在回复末尾附上 [IMAGE:详细英文生图提示词|简短中文主题说明]（系统会自动弹出提示词确认窗口供玩家编辑确认后再调用生图接口）。'
+      ? '图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:详细英文提示词|简短中文说明]。'
       : '';
+
+  const isAssistantTutorialContext =
+    activeChar.id === 'char_test_assistant' &&
+    purpose === 'chat' &&
+    /(教程|怎么用|怎么设置|在哪|如何|功能|说明书|帮助|未眠|为什么|不行|报错)/.test(latestUserText);
 
   const mainRuleText =
     purpose === 'moment'
-      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：微信朋友圈动态】\n你正在自己的微信朋友圈发动态或评论，请完全以「${charName}」的身份自然抒发生活与心情。\n当前真实时间完全与玩家同步：${realTimeStr}。\n严格格式要求：\n1. 只输出自然纯中文/口语文本，绝对禁止输出任何 Markdown 代码块(\`\`\`)、HTML标签(<div/>/<style>等)、CSS/JSON代码、思维过程(<think>)、或聊天指令标签([VOICE]/[RED_PACKET]/[TRANSFER]/[MEME]/[SING])。\n2. 务必完整写完一句话再结束，不要半途截断。`
+      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：朋友圈动态】\n请完全以「${charName}」的身份抒发心情。\n当前真实时间：${realTimeStr}。\n要求：只输出纯中文口语，禁止代码块(\`\`\`)、HTML/CSS/JSON、思考标签(<think>)或聊天标签，务必把整句话写完整。`
       : purpose === 'call'
-      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：实时微信通话（语音/视频已接通）】\n你正在和玩家面对面/贴耳打微信电话，请完全以「${charName}」的口吻直接自然说话。\n当前真实时间完全与玩家同步：${realTimeStr}。\n绝对禁止事项：\n1. 只输出纯口语对话台词（10~65字），绝不输出任何 Markdown 代码块(\`\`\`)、HTML/CSS/JSON、思维标签(<think>)、括号动作描写（如(笑)/（叹气）/*点头*）。\n2. 绝不输出聊天富文本标签（[VOICE]、[MEME]、[MOMENT]、[RED_PACKET]、[TRANSFER]、[SING]、[POKE]）。`
+      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：实时通话】\n请完全以「${charName}」的口吻直接自然说话。\n当前真实时间：${realTimeStr}。\n要求：只输出纯口语对话（10~65字），禁止代码块、HTML/JSON、动作括号或富文本标签。`
       : activeMode === 'novel'
-      ? [presetCoreRule, imageTagGuide, charCustomSys].filter(Boolean).join('\n\n')
+      ? [
+          presetCoreRule,
+          imageTagGuide,
+          charCustomSys,
+          '输出红线：严禁输出任何 Markdown 代码块(```)、HTML标签或JSON代码，务必把最后一句完整写完。',
+        ]
+          .filter(Boolean)
+          .join('\n\n')
       : [
           presetCoreRule,
           imageTagGuide,
           charCustomSys,
-          `当前真实时间完全与玩家同步：${realTimeStr}，请根据当前真实时段、作息与对话间隔自然表达。`,
-          '工作台协作：当玩家让你设计界面美化、换肤配色或写互动小工具/组件时，请在回复末尾附上完整可运行的 Markdown 代码块（主题配色用 ```theme 输出包含 solidBgColor/gradientStart/gradientMid/gradientEnd/userBubbleColor/charBubbleColor/charBubbleTextColor/bubbleTextColor/glassOpacity/bubbleGlassOpacity/pureTransparent/inputBgColor/inputBgOpacity 等字段的 JSON；样式补丁用 ```css 针对 .wechat-app-shell/.wechat-msg-user/.wechat-msg-char/.wechat-input-bar；互动组件用 ```html 输出样式精致、带完整按钮状态和交互逻辑的独立单文件网页）。',
+          isAssistantTutorialContext ? WEIMIAN_CORE_TUTORIAL_SUMMARY : '',
+          `当前真实时间：${realTimeStr}。严守当前角色「${charName}」独立记忆与语气，绝不冒充其他角色，务必把话完整说完不留半截。`,
+          wantsWorkbenchOrCode
+            ? '工作台协作：仅当玩家需要换肤/写组件时，在末尾附完整可运行的 ```theme (JSON配色) / ```css / ```html 代码块。'
+            : '输出红线：日常对话严格禁止输出任何代码块(```)、HTML标签、CSS样式或JSON代码。',
         ]
           .filter(Boolean)
           .join('\n\n');
@@ -780,13 +886,15 @@ export function buildPromptContext(
 
   const momentsText =
     recentMoments.length > 0
-      ? '【近期朋友圈记忆（与聊天记忆互通）】\n' +
+      ? '【近期朋友圈记忆】\n' +
         recentMoments
           .map(p => {
-            const who = p.author === 'user' ? userName : p.authorName;
-            const cmt = p.comments.length > 0
-              ? `（评论：${p.comments.slice(-2).map(c => `${c.author}:${c.content}`).join(' / ')}）`
-              : '';
+            const who = p.author === 'user' ? userName : charName;
+            const visibleComments = (p.comments || []).filter(c => !c.isCharacter || c.author === charName);
+            const cmt =
+              visibleComments.length > 0
+                ? `（评论：${visibleComments.slice(-2).map(c => `${c.author}:${c.content}`).join(' / ')}）`
+                : '';
             return `- ${who}发过朋友圈："${p.content.slice(0, 80)}"${p.images?.length ? '[带配图]' : ''}${cmt}`;
           })
           .join('\n')
@@ -1137,9 +1245,26 @@ export function generateLocalReplyDetailed(
   let reply = '';
   let thoughtHint = '用轻松自然的微信口吻回复并拉近距离';
 
-  if (activeChar.id === 'char_test_assistant' && /(测试|功能清单|你能干嘛|怎么测|菜单|test)/i.test(text) && !/(朋友圈|语音|唱歌|红包|转账|代码|美化|表情)/.test(text)) {
-    thoughtHint = '作为测试小助手，一次性展示可触发的各类测试指令';
-    reply = `你好！你可以直接发这些关键词让我帮你测试所有功能：\n1. 发语音 / 唱首歌\n2. 发红包 / 转点钱\n3. 发个朋友圈 / 删掉朋友圈\n4. 拍一拍 / 发表情包\n5. 写段代码 / 换套主题美化\n6. 点右上角打语音或视频通话~ [POKE] [MEME:收到收到]`;
+  const matchedTutorial =
+    activeChar.id === 'char_test_assistant'
+      ? WEIMIAN_TUTORIAL_TOPICS.find(t => t.pattern.test(text))
+      : undefined;
+
+  if (
+    activeChar.id === 'char_test_assistant' &&
+    /(测试|功能清单|你能干嘛|怎么测|菜单|教程|说明书|新手|怎么用|帮助|未眠|guide|help|test)/i.test(text) &&
+    !/(发个?语音|唱首歌|唱段歌|发个?红包|转点钱|发个?朋友圈|删掉朋友圈|写段?代码|做个?小工具|换套?主题)/i.test(text)
+  ) {
+    if (matchedTutorial && !/(测试|功能清单|菜单|总览|全部教程|怎么测)/i.test(text)) {
+      thoughtHint = `为玩家解答「未眠」APP 关于${matchedTutorial.title}的操作教程`;
+      reply = `【未眠教程 · ${matchedTutorial.title}】\n${matchedTutorial.guide}\n\n还想了解其他设置，直接问我（比如“怎么调纯透明”、“怎么建采样预设”、“怎么选男声音色”）就行~`;
+    } else {
+      thoughtHint = '作为「未眠」APP 内置小助手，展示完整教程目录与功能测试指令';
+      reply = `欢迎来到「未眠」！我是内置教程与功能测试小助手~你可以随时这样问我或测试：\n\n📖【内置教程直达】（直接回复关键词即可看详细步骤）\n· 怎么连 API / 存预设？\n· 怎么调纯透明与桌面美化？\n· 怎么改角色人设与 TTS 男声女声音色？\n· 怎么用世界书、采样预设与破限？\n· 怎么开不定时主动发消息 / 备份导入？\n\n🧪【一键功能测试】\n发“发语音 / 唱首歌 / 发红包 / 转点钱 / 发朋友圈 / 拍一拍 / 写个倒计时 / 换套粉色主题”我都能当场演示给你看！ [POKE] [MEME:收到收到]`;
+    }
+  } else if (matchedTutorial && /(怎么|如何|教程|在哪|设置|步骤|为什么|不行|失效)/.test(text)) {
+    thoughtHint = `为玩家详细讲解「未眠」APP 的${matchedTutorial.title}`;
+    reply = `【未眠教程 · ${matchedTutorial.title}】\n${matchedTutorial.guide}`;
   } else if (/(删除|删掉|移除|撤回).{0,8}(朋友圈|动态)/.test(text)) {
     thoughtHint = '应对方请求删掉自己发过的朋友圈动态';
     const rawQuery = userText
@@ -1372,7 +1497,7 @@ async function performLlmRequestDetailed(
     stripThoughtTags?: boolean;
   },
   timeoutMs: number
-): Promise<{ text: string; thoughtContent?: string }> {
+): Promise<{ text: string; thoughtContent?: string; truncated?: boolean }> {
   const normalizedUrl = normalizeApiUrl(endpoint, apiType);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -1409,7 +1534,7 @@ async function performLlmRequestDetailed(
         });
       bodyObj = {
         model: model || 'claude-3-5-sonnet-20241022',
-        max_tokens: params.maxTokens || 600,
+        max_tokens: params.maxTokens || 1800,
         temperature: params.temperature ?? 0.75,
         top_p: params.topP ?? 0.9,
         system: systemContent || undefined,
@@ -1455,7 +1580,7 @@ async function performLlmRequestDetailed(
         generationConfig: {
           temperature: params.temperature ?? 0.75,
           topP: params.topP ?? 0.9,
-          maxOutputTokens: params.maxTokens || 600,
+          maxOutputTokens: params.maxTokens || 1800,
           ...(typeof params.topK === 'number' && params.topK > 0 ? { topK: params.topK } : {}),
         },
       };
@@ -1468,7 +1593,7 @@ async function performLlmRequestDetailed(
         messages,
         temperature: params.temperature ?? 0.75,
         top_p: params.topP ?? 0.9,
-        max_tokens: params.maxTokens || 600,
+        max_tokens: params.maxTokens || 1800,
       };
       if (typeof params.frequencyPenalty === 'number' && params.frequencyPenalty !== 0) {
         bodyObj.frequency_penalty = params.frequencyPenalty;
@@ -1510,8 +1635,10 @@ async function performLlmRequestDetailed(
     const data = await res.json();
     let replyText = '';
     const collectedThoughts: string[] = [];
+    let truncated = false;
 
     if (apiType === 'claude') {
+      truncated = data.stop_reason === 'max_tokens';
       const blocks = Array.isArray(data.content) ? data.content : [];
       blocks.forEach((b: { type?: string; text?: string; thinking?: string }) => {
         if (b?.type === 'thinking' && b.thinking) collectedThoughts.push(b.thinking.trim());
@@ -1519,6 +1646,7 @@ async function performLlmRequestDetailed(
       });
       if (!replyText) replyText = data.content?.[0]?.text?.trim() || '';
     } else if (apiType === 'gemini' && data.candidates) {
+      truncated = data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
       const parts = data.candidates?.[0]?.content?.parts || [];
       parts.forEach((p: { thought?: boolean; text?: string }) => {
         if (p?.thought && p.text) collectedThoughts.push(p.text.trim());
@@ -1526,6 +1654,8 @@ async function performLlmRequestDetailed(
       });
       if (!replyText) replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
     } else {
+      const finishReason = String(data.choices?.[0]?.finish_reason || '').toLowerCase();
+      truncated = finishReason === 'length' || finishReason === 'max_tokens';
       const msg = data.choices?.[0]?.message;
       const reasoning = msg?.reasoning_content || msg?.reasoning || data.message?.thinking || '';
       if (typeof reasoning === 'string' && reasoning.trim()) {
@@ -1558,8 +1688,8 @@ async function performLlmRequestDetailed(
     }
 
     const thoughtContent = collectedThoughts.filter(Boolean).join('\n\n') || undefined;
-    addLog('info', 'LLM', `模型返回 (${model || apiType})`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
-    return { text: replyText, thoughtContent };
+    addLog('info', 'LLM', `模型返回 (${model || apiType})${truncated ? ' [检测到截断]' : ''}`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
+    return { text: replyText, thoughtContent, truncated };
   } catch (err) {
     clearTimeout(timeoutId);
     addLog('error', 'LLM', `接口调用异常 (${model || apiType})`, err);
@@ -1647,9 +1777,12 @@ export async function sendChatMessage(
     includeThoughtChain,
   });
 
+  const purpose = options?.purpose || 'chat';
   const resolvedMaxTokens = options?.maxTokensOverride
-    ? Math.max(resolvedPreset.maxTokens || 600, options.maxTokensOverride)
-    : resolvedPreset.maxTokens;
+    ? Math.max(resolvedPreset.maxTokens || 1800, options.maxTokensOverride)
+    : purpose === 'chat'
+    ? Math.max(1200, resolvedPreset.maxTokens || 1800)
+    : resolvedPreset.maxTokens || 1200;
 
   const baseParams = {
     temperature: resolvedPreset.temperature ?? 0.75,
@@ -1660,6 +1793,66 @@ export async function sendChatMessage(
     presencePenalty: resolvedPreset.presencePenalty,
     maxTokens: resolvedMaxTokens,
     stripThoughtTags: resolvedPreset.stripThoughtTags,
+  };
+
+  const allowCodeBlocks =
+    purpose === 'chat' &&
+    activeMode !== 'novel' &&
+    (detectWorkbenchOrCodeIntent(latestUserText) || Boolean(options?.referencedWorkbenchIds?.length) || Boolean(state.pinnedWidgetId));
+
+  const stitchContinuationIfTruncated = async (
+    initialReply: { text: string; thoughtContent?: string; truncated?: boolean },
+    baseMsgs: LlmMessage[]
+  ) => {
+    const looksMidClause =
+      Boolean(initialReply.truncated) ||
+      (/\[SING:[^\]]+\][\s\S]+$/i.test(initialReply.text) && !/\[\/SING\]/i.test(initialReply.text)) ||
+      (/[，、：；,;（(\[「“]$/.test(initialReply.text.trim()) && initialReply.text.trim().length > 16);
+    if (!looksMidClause) return initialReply;
+    try {
+      const cont = await performLlmRequestDetailed(
+        apiConfig.chatEndpoint,
+        apiConfig.apiType || 'openai',
+        apiConfig.modelName,
+        apiConfig.apiKey,
+        [
+          ...baseMsgs,
+          { role: 'assistant', content: initialReply.text },
+          {
+            role: 'user',
+            content: '你刚才的话说到一半被截断了，请紧接着最后一个字把没说完的句子自然接完，不要重复前文已说过的内容。',
+          },
+        ],
+        { ...baseParams, maxTokens: Math.max(800, Math.min(1800, resolvedMaxTokens)) },
+        20000
+      );
+      let tail = cont.text.trim();
+      const headEnd = initialReply.text.trim();
+      for (let len = Math.min(18, headEnd.length, tail.length); len >= 2; len--) {
+        const suffix = headEnd.slice(-len);
+        if (tail.startsWith(suffix)) {
+          tail = tail.slice(len).trimStart();
+          break;
+        }
+      }
+      if (!tail) return initialReply;
+      return {
+        text: `${headEnd}${tail}`,
+        thoughtContent: initialReply.thoughtContent,
+        truncated: cont.truncated,
+      };
+    } catch {
+      return initialReply;
+    }
+  };
+
+  const finalizeReplyText = (raw: string) => {
+    const afterRegex = applyRegexScripts(raw, apiConfig.regexScripts, 'ai_output');
+    const withoutAccidentalCode =
+      purpose === 'chat' ? stripAccidentalCodeLeakage(afterRegex, allowCodeBlocks) || afterRegex : afterRegex;
+    return activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
+      ? stripBracketedDescriptions(withoutAccidentalCode) || withoutAccidentalCode
+      : withoutAccidentalCode;
   };
 
   // 若携带图片，优先尝试多模态；若模型不支持视觉则自动退回纯文本描述重试
@@ -1678,7 +1871,7 @@ export async function sendChatMessage(
     });
 
     try {
-      const replyData = await performLlmRequestDetailed(
+      const rawReplyData = await performLlmRequestDetailed(
         apiConfig.chatEndpoint,
         apiConfig.apiType || 'openai',
         apiConfig.modelName,
@@ -1687,19 +1880,15 @@ export async function sendChatMessage(
         baseParams,
         28000
       );
-      const rawProcessed = applyRegexScripts(replyData.text, apiConfig.regexScripts, 'ai_output');
-      const processedText =
-        activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
-          ? stripBracketedDescriptions(rawProcessed)
-          : rawProcessed;
-      return { text: processedText, thoughtContent: replyData.thoughtContent, source: 'api' };
+      const replyData = await stitchContinuationIfTruncated(rawReplyData, multimodalMessages);
+      return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
     } catch {
       // 模型可能不支持图片 payload，退回到纯文本通知再次请求同一 API
     }
   }
 
   try {
-    const replyData = await performLlmRequestDetailed(
+    const rawReplyData = await performLlmRequestDetailed(
       apiConfig.chatEndpoint,
       apiConfig.apiType || 'openai',
       apiConfig.modelName,
@@ -1708,13 +1897,8 @@ export async function sendChatMessage(
       baseParams,
       28000
     );
-
-    const rawProcessed = applyRegexScripts(replyData.text, apiConfig.regexScripts, 'ai_output');
-    const processedText =
-      activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
-        ? stripBracketedDescriptions(rawProcessed)
-        : rawProcessed;
-    return { text: processedText, thoughtContent: replyData.thoughtContent, source: 'api' };
+    const replyData = await stitchContinuationIfTruncated(rawReplyData, messagesToSend);
+    return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     console.warn('API 调用失败，已自动降级回退至本地角色扮演引擎:', errorMsg);
@@ -1728,14 +1912,8 @@ export async function sendChatMessage(
           includeThoughtChain,
         });
 
-    const rawLocal = applyRegexScripts(local.text, apiConfig.regexScripts, 'ai_output');
-    const processedLocal =
-      activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
-        ? stripBracketedDescriptions(rawLocal)
-        : rawLocal;
-
     return {
-      text: processedLocal,
+      text: finalizeReplyText(local.text),
       thoughtContent: local.thoughtContent,
       source: 'local_fallback',
       errorMessage: errorMsg,
@@ -1810,7 +1988,7 @@ export async function generateMomentPostContent(
   const realTimeStr = getRealTimeContextString();
 
   const recentChatMsgs = (state.messages || [])
-    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .filter(m => !m.groupId && m.characterId === char.id && m.type !== 'poke')
     .slice(-8);
   const chatDigest = recentChatMsgs
     .map(m => {
@@ -2387,7 +2565,7 @@ export async function draftImagePromptFromChat(
   try {
     const genderCn = char.gender === 'female' ? '女性' : char.gender === 'male' ? '男性' : '中性/自定义';
     const recentMsgs = (state.messages || [])
-      .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type === 'text')
+      .filter(m => !m.groupId && m.characterId === char.id && m.type === 'text')
       .slice(-4)
       .map(m => `${m.sender === 'user' ? state.userProfile?.name || '玩家' : char.name}: ${m.content.slice(0, 80)}`)
       .join('\n');
@@ -2506,7 +2684,7 @@ export function buildLocalVideoCoverPrompt(
   const nowHour = new Date().getHours();
   const isRealNight = nowHour >= 19 || nowHour < 6;
   const recentMsgs = state.messages
-    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .filter(m => !m.groupId && m.characterId === char.id && m.type !== 'poke')
     .slice(-8)
     .map(m => `${m.sender === 'user' ? '玩家' : char.name}: ${m.content}`)
     .join('\n');
@@ -2558,7 +2736,7 @@ export async function draftVideoCoverPrompt(
   }
 
   const recentMsgs = state.messages
-    .filter(m => !m.groupId && (!m.characterId || m.characterId === char.id) && m.type !== 'poke')
+    .filter(m => !m.groupId && m.characterId === char.id && m.type !== 'poke')
     .slice(-8)
     .map(m => `${m.sender === 'user' ? '玩家' : char.name}: ${m.content}`)
     .join('\n');

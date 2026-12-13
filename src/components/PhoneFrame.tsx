@@ -4,6 +4,7 @@ import { Volume2, VolumeX, Smartphone, Maximize2, Minimize2, ChevronDown, Chevro
 import { sounds } from '../utils/audio';
 import { EdgeSwipeBack } from './EdgeSwipeBack';
 import { sanitizeWorkbenchCss, wrapWorkbenchWidgetHtml } from '../utils/workbench';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   children: React.ReactNode;
@@ -54,8 +55,7 @@ export const PhoneFrame: React.FC<Props> = ({
     setIsMuted(nextMuted);
   };
 
-  const glassOpacity = theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
+  const bars = resolveThemeBars(theme);
   const wallpaperBlur = theme.wallpaperBlurPx ?? 0;
   const wallpaperOverlay = theme.wallpaperOverlayOpacity ?? 0;
   const appWidthPx = theme.appWidthPx ?? 420;
@@ -77,15 +77,16 @@ export const PhoneFrame: React.FC<Props> = ({
       {/* 桌面端外围快捷浮动工具条 */}
       <aside
         aria-label="快捷工具栏"
-        className="hidden md:flex items-center gap-3 mb-3 z-40 bg-white/10 px-4 py-1.5 rounded-full text-white text-xs border border-white/25 shadow-lg"
+        className="hidden md:flex items-center gap-3 mb-3 z-40 px-4 py-1.5 rounded-full text-xs border shadow-lg transition-all"
         style={{
-          backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-          WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+          ...bars.toolbarStyle,
+          color: bars.toolbarOpacity > 0.45 ? bars.actionBarTextColor : '#f1f5f9',
+          borderColor: bars.actionBarBorderColor || 'rgba(255,255,255,0.25)',
         }}
       >
-        <div className="flex items-center gap-1.5 font-medium text-slate-100">
-          <Smartphone className="w-4 h-4 text-sky-300" />
-          <span>微信小手机</span>
+        <div className="flex items-center gap-1.5 font-medium">
+          <Smartphone className="w-4 h-4 text-sky-400" />
+          <span>未眠</span>
         </div>
         <div className="w-[1px] h-3 bg-white/20" />
         <button
@@ -165,6 +166,8 @@ export const PhoneFrame: React.FC<Props> = ({
             ['--app-subtitle-color' as string]: theme.subtitleColor,
             ['--app-user-bubble' as string]: theme.userBubbleColor,
             ['--app-char-bubble' as string]: theme.charBubbleColor,
+            ['--app-placeholder-color' as string]: theme.placeholderColor || 'rgba(100, 116, 139, 0.72)',
+            ['--app-nav-text-color' as string]: theme.navTextColor || theme.titleColor || '#334155',
           }}
         >
           {topOverlayNode}
@@ -172,15 +175,10 @@ export const PhoneFrame: React.FC<Props> = ({
           {pinnedWidget && (
             <div
               className="mx-2.5 mt-1.5 rounded-2xl border overflow-hidden shrink-0 z-20 shadow-xs"
-              style={{
-                backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.55)',
-              }}
+              style={bars.glassCardStyle}
             >
-              <div className="px-3 py-1 flex items-center justify-between border-b border-white/40 text-[11px]">
-                <span className="font-medium text-slate-700 truncate">{pinnedWidget.title}</span>
+              <div className="px-3 py-1 flex items-center justify-between text-[11px]" style={bars.subBarStyle}>
+                <span className="font-medium truncate" style={{ color: bars.navTextColor }}>{pinnedWidget.title}</span>
                 <div className="flex items-center gap-1 shrink-0">
                   {!widgetCollapsed && (
                     <button

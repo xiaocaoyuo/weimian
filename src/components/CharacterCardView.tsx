@@ -1,5 +1,5 @@
 import React from 'react';
-import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, TtsProviderType, WorldBookEntry, WorldBookPosition } from '../types';
+import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, ThemeColors, TtsProviderType, WorldBookEntry, WorldBookPosition } from '../types';
 import {
   ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
   Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
@@ -16,10 +16,12 @@ import {
 } from '../utils/audio';
 import { compressImageFile } from '../utils/storage';
 import { saveRingtoneBlob } from '../utils/ringtoneStore';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   character: CharacterCard;
   apiConfig?: ApiConfig;
+  theme?: ThemeColors;
   musicPlaylist?: MusicTrack[];
   kugouAuth?: KugouAuthState;
   isExisting?: boolean;
@@ -103,9 +105,25 @@ const VOICE_LANG_OPTIONS: {
   },
 ];
 
+function mergeLegacyPersona(char: CharacterCard): CharacterCard {
+  const desc = (char.description || '').trim();
+  const pers = (char.personality || '').trim();
+  let combined = pers;
+  if (desc && !pers.includes(desc)) {
+    combined = pers ? `${desc}\n\n${pers}` : desc;
+  }
+  return {
+    ...char,
+    id: char.id || 'char_' + Date.now(),
+    personality: combined,
+    description: '',
+  };
+}
+
 export const CharacterCardView: React.FC<Props> = ({
   character,
   apiConfig,
+  theme,
   musicPlaylist = [],
   kugouAuth,
   isExisting = true,
@@ -114,10 +132,8 @@ export const CharacterCardView: React.FC<Props> = ({
   onImportWorldBookEntries,
   onClose,
 }) => {
-  const [formData, setFormData] = React.useState<CharacterCard>({
-    ...character,
-    id: character.id || 'char_' + Date.now(),
-  });
+  const bars = resolveThemeBars(theme);
+  const [formData, setFormData] = React.useState<CharacterCard>(() => mergeLegacyPersona(character));
   const [activeTab, setActiveTab] = React.useState<'basic' | 'voice'>('basic');
   const [savedTip, setSavedTip] = React.useState(false);
   const [wbSyncTip, setWbSyncTip] = React.useState<string | null>(null);
@@ -139,10 +155,7 @@ export const CharacterCardView: React.FC<Props> = ({
   const ringAudioInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
-    setFormData({
-      ...character,
-      id: character.id || 'char_' + Date.now(),
-    });
+    setFormData(mergeLegacyPersona(character));
   }, [character]);
 
   React.useEffect(() => {
@@ -220,7 +233,7 @@ export const CharacterCardView: React.FC<Props> = ({
       formData
     );
     setIsTestingVoice(true);
-    setVoiceTestMsg(null);
+    setVoiceTestMsg('正在合成试听音频...');
     await sounds.speakText(
       langObj.sample,
       resolvedConfig,
@@ -228,6 +241,9 @@ export const CharacterCardView: React.FC<Props> = ({
       err => {
         setVoiceTestMsg(err);
         setIsTestingVoice(false);
+      },
+      info => {
+        setVoiceTestMsg(`当前试听：${info.voice}（${info.engine}）`);
       }
     );
   };
@@ -239,6 +255,7 @@ export const CharacterCardView: React.FC<Props> = ({
   const handleSave = () => {
     const toSave: CharacterCard = {
       ...formData,
+      description: '',
       id: formData.id || 'char_' + Date.now(),
       avatarText: formData.avatarText || formData.name?.[0] || 'TA',
     };
@@ -271,7 +288,7 @@ export const CharacterCardView: React.FC<Props> = ({
       spec_version: '2.0',
       data: {
         name: formData.name,
-        description: formData.description || formData.personality,
+        description: formData.personality,
         personality: formData.personality,
         scenario: formData.scenario || formData.additionalNotes,
         first_mes: formData.greeting,
@@ -395,8 +412,13 @@ export const CharacterCardView: React.FC<Props> = ({
           avatarUrl: pngPreviewBase64 || data.avatar || json.avatar || formData.avatarUrl || '',
           avatarColor: formData.avatarColor || '#5B8DEF',
           userNickname: data.user_nickname || json.userNickname || formData.userNickname || '你',
-          description: data.description || json.description || '',
-          personality: data.personality || json.personality || data.description || '',
+          description: '',
+          personality: (() => {
+            const d = String(data.description || json.description || '').trim();
+            const p = String(data.personality || json.personality || '').trim();
+            if (d && p && !p.includes(d)) return `${d}\n\n${p}`;
+            return p || d;
+          })(),
           scenario: data.scenario || json.scenario || '',
           catchphrase: data.catchphrase || json.catchphrase || '',
           taboos: data.taboos || json.taboos || '',
@@ -498,31 +520,37 @@ export const CharacterCardView: React.FC<Props> = ({
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏（带显式微信风格返回按钮） */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-all"
+        style={{ ...bars.topNavStyle, color: bars.navTextColor }}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-sky-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer shrink-0"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer shrink-0"
+            style={{ color: bars.navTextColor }}
             title="返回"
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
-          <h2 className="font-bold text-sm text-slate-800 truncate">角色人设卡</h2>
+          <div className="w-[1px] h-4 bg-slate-400/30 mx-0.5" />
+          <h2 className="font-bold text-sm truncate" style={{ color: bars.navTextColor }}>角色人设卡</h2>
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           <button
             onClick={() => setImportModalOpen(true)}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 transition-all cursor-pointer"
+            style={bars.inputStyle}
           >
             <Upload className="w-3.5 h-3.5" />
             <span>导入</span>
           </button>
           <button
             onClick={handleExportJson}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 transition-all cursor-pointer"
+            style={bars.inputStyle}
           >
             <Download className="w-3.5 h-3.5" />
             <span>导出</span>
@@ -530,7 +558,7 @@ export const CharacterCardView: React.FC<Props> = ({
           {isExisting && onDelete && (
             <button
               onClick={() => setConfirmDeleteOpen(true)}
-              className="p-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 transition-colors cursor-pointer"
+              className="p-1.5 rounded-lg border border-rose-200 bg-rose-50/85 text-rose-600 hover:bg-rose-100 transition-colors cursor-pointer"
               title="从角色库删除该人物"
             >
               <Trash2 className="w-4 h-4" />
@@ -540,7 +568,10 @@ export const CharacterCardView: React.FC<Props> = ({
       </div>
 
       {/* 分组导航栏 */}
-      <div className="px-3 py-2 bg-white/40 backdrop-blur-md border-b border-white/40 flex items-center gap-1.5">
+      <div
+        className="px-3 py-2 flex items-center gap-1.5 transition-all"
+        style={bars.subBarStyle}
+      >
         {[
           { id: 'basic' as const, label: '基础与人设', icon: User },
           { id: 'voice' as const, label: '语音与铃声', icon: Volume2 },
@@ -555,8 +586,9 @@ export const CharacterCardView: React.FC<Props> = ({
               className={`flex-1 py-1.5 px-2 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 transition-all cursor-pointer ${
                 active
                   ? 'bg-sky-600 text-white shadow-sm'
-                  : 'bg-white/65 text-slate-600 hover:bg-white'
+                  : 'border hover:opacity-90'
               }`}
+              style={active ? undefined : bars.inputStyle}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
               <span>{tab.label}</span>
@@ -690,27 +722,16 @@ export const CharacterCardView: React.FC<Props> = ({
 
               <div>
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  <span>完整人设描写</span>
-                </label>
-                <textarea
-                  value={formData.description || ''}
-                  onChange={e => handleChange('description', e.target.value)}
-                  placeholder="可填写完整的人物身世、习惯、心理特征等..."
-                  rows={4}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-slate-700 block mb-1">
-                  性格与说话风格 (Personality) <span className="text-rose-500">*</span>
+                  人设 <span className="text-rose-500">*</span>
                 </label>
                 <textarea
                   value={formData.personality}
-                  onChange={e => handleChange('personality', e.target.value)}
-                  placeholder="详细描述他的性格：外冷内热、傲娇口嫌体正直、嘴硬心软..."
-                  rows={3}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                  onChange={e =>
+                    setFormData(prev => ({ ...prev, personality: e.target.value, description: '' }))
+                  }
+                  placeholder="填写人物完整人设：身份背景、性格特点、说话风格、微习惯与心理特征等..."
+                  rows={6}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y leading-relaxed"
                 />
               </div>
 
@@ -966,7 +987,13 @@ export const CharacterCardView: React.FC<Props> = ({
                   {effectiveProvider === 'minimax' ? (
                     <select
                       value={formData.voiceId || ''}
-                      onChange={e => handleChange('voiceId', e.target.value)}
+                      onChange={e =>
+                        setFormData(prev => ({
+                          ...prev,
+                          voiceId: e.target.value,
+                          customVoiceId: '',
+                        }))
+                      }
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
                     >
                       <option value="">跟随全局 MiniMax 语音默认音色</option>
@@ -979,7 +1006,13 @@ export const CharacterCardView: React.FC<Props> = ({
                   ) : (
                     <select
                       value={formData.voiceId || ''}
-                      onChange={e => handleChange('voiceId', e.target.value)}
+                      onChange={e =>
+                        setFormData(prev => ({
+                          ...prev,
+                          voiceId: e.target.value,
+                          customVoiceId: '',
+                        }))
+                      }
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
                     >
                       <option value="">跟随全局 / 按语种自动匹配</option>
@@ -1360,8 +1393,11 @@ export const CharacterCardView: React.FC<Props> = ({
       </div>
 
       {/* 底部保存按钮 */}
-      <div className="p-4 bg-white/55 backdrop-blur-xl border-t border-white/50 flex items-center justify-between">
-        <div className="text-xs text-slate-500">
+      <div
+        className="p-4 border-t flex items-center justify-between transition-all"
+        style={bars.actionBarStyle}
+      >
+        <div className="text-xs" style={{ color: bars.actionBarTextColor }}>
           {savedTip && (
             <span className="text-emerald-600 font-medium flex items-center gap-1">
               <CheckCircle2 className="w-4 h-4" /> 人设已保存

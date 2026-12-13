@@ -1,18 +1,21 @@
 import React from 'react';
-import { WalletTransaction } from '../types';
+import { ThemeColors, WalletTransaction } from '../types';
 import { ArrowLeft, CreditCard, ArrowDownLeft, ArrowUpRight, PlusCircle, RotateCcw } from 'lucide-react';
 import { sounds } from '../utils/audio';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   balance: number;
   transactions: WalletTransaction[];
+  theme?: ThemeColors;
   onUpdateBalance: (newBalance: number, newTx: WalletTransaction) => void;
   onClose: () => void;
 }
 
-export const WalletView: React.FC<Props> = ({ balance, transactions, onUpdateBalance, onClose }) => {
+export const WalletView: React.FC<Props> = ({ balance, transactions, theme, onUpdateBalance, onClose }) => {
   const [rechargeModal, setRechargeModal] = React.useState(false);
   const [customAmount, setCustomAmount] = React.useState('');
+  const bars = resolveThemeBars(theme);
 
   const handleRecharge = (amount: number) => {
     if (amount <= 0) return;
@@ -32,20 +35,24 @@ export const WalletView: React.FC<Props> = ({ balance, transactions, onUpdateBal
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 梦幻毛玻璃顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-1.5">
           <button
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-slate-900 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
           <div className="w-[1px] h-4 bg-white/60 mx-0.5" />
-          <CreditCard className="w-4 h-4 text-slate-700" />
-          <h2 className="font-bold text-sm text-slate-800">微信服务与钱包</h2>
+          <CreditCard className="w-4 h-4" style={{ color: bars.navTextColor }} />
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>微信服务与钱包</h2>
         </div>
-        <span className="text-[10px] font-medium text-slate-600 bg-white/55 px-2 py-0.5 rounded-full border border-white/70">
+        <span className="text-[10px] font-medium px-2 py-0.5 rounded-full border" style={bars.inputStyle}>
           零钱通
         </span>
       </div>

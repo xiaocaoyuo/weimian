@@ -314,6 +314,15 @@ export interface ApiConfig {
   // 分模式独立预设（微信模式 vs 小说模式）
   wechatPreset?: ModeSamplingPreset;
   novelPreset?: ModeSamplingPreset;
+  // 自定义命名采样与破限预设列表
+  savedSamplingPresets?: {
+    id: string;
+    name: string;
+    baseMode: PromptMode;
+    preset: ModeSamplingPreset;
+    updatedAt: number;
+  }[];
+  activeSamplingPresetId?: string;
   // SillyTavern 扩展工具：快捷回复 & 正则脚本
   quickReplies?: QuickReplyItem[];
   regexScripts?: RegexScriptItem[];
@@ -402,13 +411,23 @@ export interface ThemeColors {
   quoteTextColor: string;
   quoteSenderColor: string;
   placeholderColor: string;
-  // 输入框与导航栏定制
+  // 输入框、导航栏、确认栏与工具栏定制（均支持独立不透明度与模糊度）
   inputBgColor?: string;
   inputBgOpacity?: number;
+  inputBlurPx?: number;
   inputTextColor?: string;
   inputBorderColor?: string;
+  navBgColor?: string;
   navBgOpacity?: number;
+  navBlurPx?: number;
   navTextColor?: string;
+  actionBarBgColor?: string;
+  actionBarOpacity?: number;
+  actionBarBlurPx?: number;
+  actionBarTextColor?: string;
+  actionBarBorderColor?: string;
+  toolbarOpacity?: number;
+  toolbarBlurPx?: number;
   // 透明玻璃层与边框定制
   glassBgColor: string;
   glassOpacity?: number; // 透明基底不透明度 (0 ~ 0.95)

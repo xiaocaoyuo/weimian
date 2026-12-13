@@ -1,13 +1,15 @@
 import React from 'react';
-import { CharacterCard, PromptMode, WorldBookEntry, WorldBookPosition, WorldBookSelectiveLogic } from '../types';
-import { ArrowLeft, Plus, Trash2, Edit2, BookOpen, Download, Upload, Check, Power, FlaskConical } from 'lucide-react';
+import { CharacterCard, PromptMode, ThemeColors, WorldBookEntry, WorldBookPosition, WorldBookSelectiveLogic } from '../types';
+import { ArrowLeft, Plus, Trash2, Edit2, BookOpen, Download, Upload, Check, Power, FlaskConical, ChevronDown, ChevronUp } from 'lucide-react';
 import { exportWorldBookJson } from '../utils/storage';
 import { getActiveWorldBookEntries } from '../utils/ai';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   worldBook: WorldBookEntry[];
   characters?: CharacterCard[];
   activeCharacterId?: string;
+  theme?: ThemeColors;
   onUpdate: (entries: WorldBookEntry[]) => void;
   onClose: () => void;
 }
@@ -16,9 +18,11 @@ export const WorldBookView: React.FC<Props> = ({
   worldBook,
   characters = [],
   activeCharacterId,
+  theme,
   onUpdate,
   onClose,
 }) => {
+  const bars = resolveThemeBars(theme);
   const defaultCharScope = activeCharacterId || characters[0]?.id || 'global';
   const [selectedScopeCharId, setSelectedScopeCharId] = React.useState<string>(defaultCharScope);
   const [selectedModeFilter, setSelectedModeFilter] = React.useState<'all' | PromptMode>('all');
@@ -46,7 +50,10 @@ export const WorldBookView: React.FC<Props> = ({
   const [search, setSearch] = React.useState('');
   const [testScanInput, setTestScanInput] = React.useState('');
   const [importFeedback, setImportFeedback] = React.useState<string | null>(null);
+  const [expandedIds, setExpandedIds] = React.useState<Record<string, boolean>>({});
+  const [editorExpanded, setEditorExpanded] = React.useState<boolean>(true);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const selectedCharName =
     selectedScopeCharId === 'global'
@@ -122,6 +129,7 @@ export const WorldBookView: React.FC<Props> = ({
           : w
       );
       onUpdate(updated);
+      setExpandedIds(prev => ({ ...prev, [editingId]: true }));
     } else {
       const newEntry: WorldBookEntry = {
         id: 'wb_' + Date.now(),
@@ -149,12 +157,14 @@ export const WorldBookView: React.FC<Props> = ({
         updatedAt: Date.now(),
       };
       onUpdate([newEntry, ...worldBook]);
+      setExpandedIds(prev => ({ ...prev, [newEntry.id]: true }));
     }
     resetForm();
   };
 
   const handleEditClick = (item: WorldBookEntry) => {
     setEditingId(item.id);
+    setEditorExpanded(true);
     setTitle(item.title);
     setKeywordsStr(item.keywords.join(', '));
     setSecondaryKeysStr((item.secondaryKeys || []).join(', '));
@@ -175,6 +185,7 @@ export const WorldBookView: React.FC<Props> = ({
     setCharacterId(item.characterId || '');
     setCaseSensitive(Boolean(item.caseSensitive));
     setMatchWholeWords(Boolean(item.matchWholeWords));
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleToggleEnabled = (id: string) => {
@@ -274,6 +285,15 @@ export const WorldBookView: React.FC<Props> = ({
         });
 
         onUpdate([...valid, ...worldBook]);
+        if (valid.length <= 3) {
+          setExpandedIds(prev => {
+            const next = { ...prev };
+            valid.forEach(v => {
+              next[v.id] = true;
+            });
+            return next;
+          });
+        }
         setImportFeedback(`成功为「${selectedCharName}」导入 ${valid.length} 条世界书设定（兼容 SillyTavern 格式）`);
         setTimeout(() => setImportFeedback(null), 3500);
       } catch {
@@ -325,18 +345,22 @@ export const WorldBookView: React.FC<Props> = ({
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-all"
+        style={{ ...bars.topNavStyle, color: bars.navTextColor }}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-amber-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer shrink-0"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer shrink-0"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-slate-200 mx-0.5" />
+          <div className="w-[1px] h-4 bg-slate-400/30 mx-0.5" />
           <BookOpen className="w-4 h-4 text-amber-600 shrink-0" />
-          <h2 className="font-bold text-sm text-slate-800 truncate">
+          <h2 className="font-bold text-sm truncate" style={{ color: bars.navTextColor }}>
             {selectedCharName} · 世界书 ({scopedEntries.length})
           </h2>
         </div>
@@ -350,7 +374,8 @@ export const WorldBookView: React.FC<Props> = ({
           />
           <button
             onClick={() => fileInputRef.current?.click()}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/80 bg-white/75 text-xs font-medium text-slate-600 hover:bg-white transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 transition-all cursor-pointer"
+            style={bars.inputStyle}
             title="支持导入 SillyTavern Lorebook JSON"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -358,7 +383,8 @@ export const WorldBookView: React.FC<Props> = ({
           </button>
           <button
             onClick={() => exportWorldBookJson(scopedEntries, 'sillytavern')}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/80 bg-white/75 text-xs font-medium text-slate-600 hover:bg-white transition-colors cursor-pointer"
+            className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 transition-all cursor-pointer"
+            style={bars.inputStyle}
             title="导出兼容 SillyTavern 的 JSON 文件"
           >
             <Download className="w-3.5 h-3.5" />
@@ -368,7 +394,10 @@ export const WorldBookView: React.FC<Props> = ({
       </div>
 
       {/* 按人物分栏选择器 */}
-      <div className="px-4 py-2.5 bg-white/35 backdrop-blur-md border-b border-white/40 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0">
+      <div
+        className="px-4 py-2.5 flex items-center gap-2 overflow-x-auto hide-scrollbar shrink-0 transition-all"
+        style={bars.subBarStyle}
+      >
         {characters.map(c => {
           const count = worldBook.filter(w => w.characterId === c.id).length;
           const active = selectedScopeCharId === c.id;
@@ -383,8 +412,9 @@ export const WorldBookView: React.FC<Props> = ({
               className={`px-3 py-1.5 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-all cursor-pointer border ${
                 active
                   ? 'bg-amber-600 text-white border-amber-500 shadow-sm'
-                  : 'bg-white/65 text-slate-700 border-white/80 hover:bg-white/90'
+                  : 'hover:opacity-90'
               }`}
+              style={active ? undefined : bars.inputStyle}
             >
               <span
                 className="w-4 h-4 rounded-full text-[10px] flex items-center justify-center text-white font-bold overflow-hidden"
@@ -397,7 +427,7 @@ export const WorldBookView: React.FC<Props> = ({
                 )}
               </span>
               <span>{c.name || '未命名'}</span>
-              <span className={`text-[10px] ${active ? 'text-amber-100' : 'text-slate-400'}`}>
+              <span className={`text-[10px] ${active ? 'text-amber-100' : 'opacity-65'}`}>
                 ({count})
               </span>
             </button>
@@ -412,17 +442,21 @@ export const WorldBookView: React.FC<Props> = ({
           className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all cursor-pointer border ${
             selectedScopeCharId === 'global'
               ? 'bg-slate-800 text-white border-slate-700 shadow-sm'
-              : 'bg-white/65 text-slate-600 border-white/80 hover:bg-white/90'
+              : 'hover:opacity-90'
           }`}
+          style={selectedScopeCharId === 'global' ? undefined : bars.inputStyle}
         >
           全局通用 ({worldBook.filter(w => !w.characterId || w.characterId === 'global').length})
         </button>
       </div>
 
       {/* 适用模式分栏：全部 / 微信模式 / 小说模式 */}
-      <div className="px-4 py-1.5 bg-white/25 border-b border-white/35 flex items-center justify-between gap-2 shrink-0">
-        <span className="text-[11px] font-medium text-slate-600">适用模式筛选</span>
-        <div className="flex items-center gap-1 p-0.5 rounded-xl bg-white/55 border border-white/75 text-[11px]">
+      <div
+        className="px-4 py-1.5 flex items-center justify-between gap-2 shrink-0 transition-all"
+        style={bars.subBarStyle}
+      >
+        <span className="text-[11px] font-medium" style={{ color: bars.navTextColor }}>适用模式筛选</span>
+        <div className="flex items-center gap-1 p-0.5 rounded-xl border text-[11px]" style={bars.inputStyle}>
           {([
             { id: 'all', label: '全部模式' },
             { id: 'wechat', label: '微信模式' },
@@ -438,7 +472,7 @@ export const WorldBookView: React.FC<Props> = ({
               className={`px-2.5 py-1 rounded-lg font-medium transition-all cursor-pointer ${
                 selectedModeFilter === m.id
                   ? 'bg-amber-600 text-white shadow-2xs'
-                  : 'text-slate-600 hover:text-slate-900'
+                  : 'opacity-80 hover:opacity-100'
               }`}
             >
               {m.label}
@@ -447,25 +481,48 @@ export const WorldBookView: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4">
         {importFeedback && (
           <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
             {importFeedback}
           </div>
         )}
 
-        {/* 新增/编辑卡片 */}
+        {/* 新增/编辑卡片（支持折叠） */}
         <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-semibold text-xs text-slate-700">
-              {editingId ? `编辑「${selectedCharName}」世界书条目` : `新建「${selectedCharName}」世界书条目`}
-            </h3>
-            {editingId && (
-              <button onClick={() => resetForm()} className="text-xs text-slate-400 hover:text-slate-600 cursor-pointer">
-                取消编辑
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setEditorExpanded(v => !v)}
+              className="flex-1 min-h-[36px] flex items-center gap-1.5 text-left cursor-pointer"
+            >
+              <span className="font-semibold text-xs text-slate-700">
+                {editingId ? `编辑「${selectedCharName}」世界书条目` : `新建「${selectedCharName}」世界书条目`}
+              </span>
+              {editorExpanded ? (
+                <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {editingId && (
+                <button onClick={() => resetForm()} className="min-h-[32px] px-2 text-xs text-slate-500 hover:text-slate-700 cursor-pointer">
+                  取消编辑
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setEditorExpanded(v => !v)}
+                className="min-h-[32px] px-2 rounded-lg text-[11px] font-medium text-amber-700 bg-amber-50 hover:bg-amber-100 cursor-pointer"
+              >
+                {editorExpanded ? '收起' : '展开新建'}
               </button>
-            )}
+            </div>
           </div>
+
+          {editorExpanded && (
+            <>
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -732,6 +789,8 @@ export const WorldBookView: React.FC<Props> = ({
               <span>{editingId ? '保存条目' : '添加到世界书'}</span>
             </button>
           </div>
+            </>
+          )}
         </div>
 
         {/* 触发模拟测试条 */}
@@ -758,8 +817,34 @@ export const WorldBookView: React.FC<Props> = ({
 
         {/* 列表区 */}
         <div className="space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-600">已收录的世界设定</span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-600">
+                已收录的世界设定 ({filteredEntries.length})
+              </span>
+              {filteredEntries.length > 0 && (() => {
+                const allExpanded = filteredEntries.every(e => Boolean(expandedIds[e.id]));
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allExpanded) {
+                        setExpandedIds({});
+                      } else {
+                        const next: Record<string, boolean> = {};
+                        filteredEntries.forEach(e => {
+                          next[e.id] = true;
+                        });
+                        setExpandedIds(next);
+                      }
+                    }}
+                    className="min-h-[28px] px-2.5 py-0.5 rounded-lg bg-white/75 border border-slate-200 text-[11px] font-medium text-slate-600 hover:bg-white cursor-pointer"
+                  >
+                    {allExpanded ? '全部折叠' : '全部展开'}
+                  </button>
+                );
+              })()}
+            </div>
             <input
               type="text"
               placeholder="搜索标题/关键词..."
@@ -774,10 +859,11 @@ export const WorldBookView: React.FC<Props> = ({
               暂无世界书条目，在上方添加新设定或点击“导入”。
             </div>
           ) : (
-            <div className="space-y-2.5">
+            <div className="space-y-2">
               {filteredEntries.map(entry => {
                 const isEnabled = entry.enabled !== false;
                 const isHit = simulatedMatchedIds.has(entry.id);
+                const isExpanded = Boolean(expandedIds[entry.id]);
                 const boundChar = entry.characterId
                   ? characters.find(c => c.id === entry.characterId)?.name || '指定角色'
                   : '全局';
@@ -785,7 +871,7 @@ export const WorldBookView: React.FC<Props> = ({
                 return (
                   <div
                     key={entry.id}
-                    className={`p-3.5 rounded-2xl bg-white/68 backdrop-blur-xl border shadow-sm flex items-start justify-between gap-3 transition-all ${
+                    className={`rounded-2xl bg-white/68 backdrop-blur-xl border shadow-sm transition-all overflow-hidden ${
                       isHit
                         ? 'border-emerald-400 ring-2 ring-emerald-400/25'
                         : isEnabled
@@ -793,59 +879,124 @@ export const WorldBookView: React.FC<Props> = ({
                         : 'border-white/50 opacity-60'
                     }`}
                   >
-                    <div className="flex-1 space-y-1.5 min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
+                    {/* 折叠摘要行 */}
+                    <div
+                      onClick={() =>
+                        setExpandedIds(prev => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                      }
+                      className="min-h-[46px] px-3.5 py-2 flex items-center justify-between gap-2 cursor-pointer select-none"
+                    >
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
                         <span
                           className={`w-2.5 h-2.5 rounded-full shrink-0 ${
                             entry.isConstant ? 'bg-blue-500' : 'bg-emerald-500'
                           }`}
                           title={entry.isConstant ? '蓝灯：常驻生效' : '绿灯：关键词触发'}
                         />
-                        <span className="font-bold text-xs text-slate-800">{entry.title}</span>
-                        <span className="text-[10px] text-slate-500">
-                          {entry.isConstant ? '常驻' : '关键词'} · {posLabelMap[entry.position || 'after_char']}
-                          {entry.position === 'at_depth' ? `(${entry.depth ?? 4})` : ''}
-                          {(entry.probability ?? 100) < 100 ? ` · ${entry.probability}%概率` : ''} · {boundChar}
-                          {entry.modeScope === 'novel' ? ' · 仅小说' : entry.modeScope === 'wechat' ? ' · 仅微信' : ' · 全模式'}
-                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-bold text-xs text-slate-800 truncate">
+                              {entry.title}
+                            </span>
+                            {isHit && (
+                              <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded shrink-0">
+                                命中
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-500 truncate mt-0.5">
+                            {entry.isConstant ? '常驻' : '关键词'} · {posLabelMap[entry.position || 'after_char']} · {boundChar}
+                            {entry.keywords.length > 0 ? ` · ${entry.keywords.slice(0, 3).join('/')}` : ''}
+                          </div>
+                        </div>
                       </div>
 
-                      {entry.keywords.length > 0 && (
-                        <div className="text-[11px] text-slate-500 truncate">
-                          关键词: {entry.keywords.join(' / ')}
+                      <div className="flex items-center gap-1 shrink-0" onClick={e => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleEnabled(entry.id)}
+                          className={`min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg transition-colors cursor-pointer border ${
+                            isEnabled
+                              ? 'text-slate-800 bg-white/65 hover:bg-white border-slate-300/70'
+                              : 'text-slate-400 bg-slate-100/80 border-transparent'
+                          }`}
+                          title={isEnabled ? '点击禁用该条目' : '点击启用该条目'}
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleEditClick(entry)}
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
+                          title="编辑"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedIds(prev => ({ ...prev, [entry.id]: !prev[entry.id] }))
+                          }
+                          className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100/70 transition-colors cursor-pointer"
+                          title={isExpanded ? '折叠详情' : '展开详情'}
+                        >
+                          {isExpanded ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 展开详细正文 */}
+                    {isExpanded && (
+                      <div className="px-3.5 pb-3.5 pt-2 border-t border-slate-200/60 space-y-2 bg-white/35">
+                        <div className="text-[11px] text-slate-500 flex flex-wrap gap-x-2.5 gap-y-1">
+                          <span>
+                            模式：{entry.modeScope === 'novel' ? '仅小说' : entry.modeScope === 'wechat' ? '仅微信' : '全模式'}
+                          </span>
+                          <span>优先级：{entry.order ?? 100}</span>
+                          <span>概率：{entry.probability ?? 100}%</span>
+                          {entry.position === 'at_depth' && <span>深度：@D{entry.depth ?? 4}</span>}
+                          {(entry.sticky ?? 0) > 0 && <span>黏着：{entry.sticky}轮</span>}
+                          {(entry.cooldown ?? 0) > 0 && <span>冷却：{entry.cooldown}轮</span>}
                         </div>
-                      )}
 
-                      <p className="text-xs text-slate-600 leading-relaxed">{entry.content}</p>
-                    </div>
+                        {entry.keywords.length > 0 && (
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-semibold text-slate-700">主关键词：</span>
+                            {entry.keywords.join(' / ')}
+                          </div>
+                        )}
 
-                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
-                      <button
-                        onClick={() => handleToggleEnabled(entry.id)}
-                        className={`p-1.5 rounded-lg transition-colors cursor-pointer backdrop-blur-md border ${
-                          isEnabled
-                            ? 'text-slate-800 bg-white/55 hover:bg-white/80 border-slate-300/70'
-                            : 'text-slate-400 bg-slate-100/80 border-transparent'
-                        }`}
-                        title={isEnabled ? '点击禁用该条目' : '点击启用该条目'}
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleEditClick(entry)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-50 transition-colors cursor-pointer"
-                        title="编辑"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        onClick={() => handleDelete(entry.id)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
-                        title="删除"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                        {entry.secondaryKeys && entry.secondaryKeys.length > 0 && (
+                          <div className="text-[11px] text-slate-600">
+                            <span className="font-semibold text-slate-700">次要关键词 ({entry.selectiveLogic || 'AND_ANY'})：</span>
+                            {entry.secondaryKeys.join(' / ')}
+                          </div>
+                        )}
+
+                        <p className="text-xs text-slate-700 leading-relaxed whitespace-pre-wrap break-words bg-white/65 rounded-xl p-2.5 border border-slate-200/60">
+                          {entry.content}
+                        </p>
+
+                        <div className="flex items-center justify-end gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => handleEditClick(entry)}
+                            className="min-h-[36px] px-3 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                            <span>编辑条目</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(entry.id)}
+                            className="min-h-[36px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-600 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>删除条目</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}

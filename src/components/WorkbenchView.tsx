@@ -11,6 +11,7 @@ import {
   tryParseThemePatch,
   wrapWorkbenchWidgetHtml,
 } from '../utils/workbench';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   state: AppState;
@@ -161,19 +162,25 @@ export const WorkbenchView: React.FC<Props> = ({
     showToast('已保存至工作台');
   };
 
+  const bars = resolveThemeBars(state.theme);
+
   return (
-    <div className="flex flex-col h-full bg-white/65 backdrop-blur-xl relative">
+    <div className="flex flex-col h-full bg-transparent relative">
       {/* 头部 */}
-      <header className="px-3 py-3 border-b border-white/55 flex items-center justify-between shrink-0 bg-white/45">
+      <header
+        className="px-3 py-3 flex items-center justify-between shrink-0 transition-colors"
+        style={bars.topNavStyle}
+      >
         <button
           type="button"
           onClick={onClose}
-          className="min-w-[44px] min-h-[44px] -ml-1 px-2 flex items-center gap-1 text-slate-700 hover:text-slate-950 cursor-pointer"
+          className="min-w-[44px] min-h-[44px] -ml-1 px-2 flex items-center gap-1 hover:opacity-80 cursor-pointer"
+          style={{ color: bars.navTextColor }}
         >
           <ChevronLeft className="w-5 h-5" />
           <span className="text-sm font-medium">返回</span>
         </button>
-        <div className="text-[15px] font-semibold text-slate-900">工作台</div>
+        <div className="text-[15px] font-semibold" style={{ color: bars.navTextColor }}>工作台</div>
         <button
           type="button"
           onClick={() => setShowCreate(!showCreate)}
@@ -190,7 +197,10 @@ export const WorkbenchView: React.FC<Props> = ({
       )}
 
       {/* 筛选与全局重置栏 */}
-      <div className="px-3.5 py-2.5 border-b border-white/45 flex items-center justify-between gap-2 shrink-0">
+      <div
+        className="px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0 transition-colors"
+        style={bars.subBarStyle}
+      >
         <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900/[0.05]">
           {([
             { id: 'all', label: `全部 (${items.length})` },
@@ -220,7 +230,8 @@ export const WorkbenchView: React.FC<Props> = ({
               if (pinnedWidgetId) onTogglePinWidget(pinnedWidgetId);
               showToast('已还原工作台界面注入与固定组件');
             }}
-            className="px-2.5 py-1.5 rounded-xl bg-white/85 border border-slate-200 text-slate-600 hover:text-rose-600 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+            className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:text-rose-600"
+            style={bars.inputStyle}
           >
             <RotateCcw className="w-3 h-3" /> 还原默认
           </button>

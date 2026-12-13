@@ -5,6 +5,7 @@ import {
   Clock, Trash2, Edit3, Plus, AlertTriangle, ChevronLeft,
   Search, ChevronRight, Volume2, User, Users
 } from 'lucide-react';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   character: CharacterCard;
@@ -57,14 +58,12 @@ export const ContactsScreen: React.FC<Props> = ({
   const [confirmDeleteChar, setConfirmDeleteChar] = React.useState<CharacterCard | null>(null);
   const [confirmClearCalls, setConfirmClearCalls] = React.useState(false);
 
-  const glassOpacity = theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
-  const glassCardStyle: React.CSSProperties = {
-    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : 'none',
-    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : 'none',
-    borderColor: theme.bubbleBorderColor,
-  };
+  const bars = resolveThemeBars(theme);
+  const glassOpacity = bars.glassOpacity;
+  const navTextColor = bars.navTextColor;
+  const glassCardStyle = bars.glassCardStyle;
+  const glassBtnStyle = bars.inputStyle;
+  const headerNavStyle = bars.topNavStyle;
   const charList = characters !== undefined ? characters : [character];
 
   const profileChar = selectedProfileId
@@ -104,18 +103,18 @@ export const ContactsScreen: React.FC<Props> = ({
     return (
       <div className="flex flex-col h-full bg-transparent select-none overflow-hidden relative animate-page-enter">
         {/* 极简无框顶栏 */}
-        <div className="h-12 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0 bg-transparent">
+        <div className="h-12 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0" style={headerNavStyle}>
           <button
             type="button"
             onClick={() => setSelectedProfileId(null)}
             className="min-h-[36px] px-1.5 -ml-1 flex items-center gap-0.5 hover:opacity-75 active:scale-95 transition-all cursor-pointer"
-            style={{ color: theme.titleColor }}
+            style={{ color: navTextColor }}
           >
             <ChevronLeft className="w-5 h-5 stroke-[2]" />
             <span className="text-[13px] font-medium">通讯录</span>
           </button>
 
-          <span className="font-semibold text-[15px] truncate" style={{ color: theme.titleColor }}>
+          <span className="font-semibold text-[15px] truncate" style={{ color: navTextColor }}>
             角色主页
           </span>
 
@@ -123,8 +122,8 @@ export const ContactsScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onEditCharacter(profileChar)}
-              className="w-8 h-8 rounded-full border border-white/55 bg-white/20 hover:bg-white/40 backdrop-blur-md flex items-center justify-center cursor-pointer transition-all"
-              style={{ color: theme.titleColor }}
+              className="w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer transition-all"
+              style={glassBtnStyle}
               title="编辑人设与音色"
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -132,7 +131,8 @@ export const ContactsScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setConfirmDeleteChar(profileChar)}
-              className="w-8 h-8 rounded-full border border-white/55 bg-white/20 hover:bg-rose-500/20 text-rose-600 backdrop-blur-md flex items-center justify-center cursor-pointer transition-all"
+              className="w-8 h-8 rounded-full border text-rose-500 flex items-center justify-center cursor-pointer transition-all"
+              style={{ ...glassBtnStyle, color: '#e11d48' }}
               title="删除角色"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -171,14 +171,14 @@ export const ContactsScreen: React.FC<Props> = ({
                 <div className="text-xs mt-1 opacity-80 truncate" style={{ color: theme.subtitleColor }}>
                   {genderText} · {profileChar.statusText || '在线'} · {langText}
                 </div>
-                <div className="text-xs mt-1.5 text-slate-600 truncate">
+                <div className="text-xs mt-1.5 truncate opacity-85" style={{ color: theme.subtitleColor }}>
                   称呼我「{profileChar.userNickname || '你'}」 · {charMemoryCount} 条专属记忆
                 </div>
               </div>
             </div>
 
             {/* 核心沟通按钮：聊天 / 语音 / 视频 */}
-            <div className="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-white/50 relative z-10">
+            <div className="grid grid-cols-3 gap-2 mt-4 pt-3.5 border-t border-white/35 relative z-10">
               <button
                 type="button"
                 onClick={() => onStartChat(profileChar.id)}
@@ -191,17 +191,19 @@ export const ContactsScreen: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onStartCall('voice', profileChar)}
-                className="min-h-[44px] rounded-2xl bg-white/75 hover:bg-white border border-white text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                className="min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                style={glassBtnStyle}
               >
-                <Phone className="w-4 h-4 text-emerald-600" />
+                <Phone className="w-4 h-4 text-emerald-500" />
                 <span>语音通话</span>
               </button>
               <button
                 type="button"
                 onClick={() => onStartCall('video', profileChar)}
-                className="min-h-[44px] rounded-2xl bg-white/75 hover:bg-white border border-white text-slate-800 text-xs font-semibold flex items-center justify-center gap-1.5 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                className="min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                style={glassBtnStyle}
               >
-                <Video className="w-4 h-4 text-sky-600" />
+                <Video className="w-4 h-4 text-sky-500" />
                 <span>视频通话</span>
               </button>
             </div>
@@ -213,52 +215,52 @@ export const ContactsScreen: React.FC<Props> = ({
             style={glassCardStyle}
           >
             <div>
-              <div className="text-[11px] font-semibold text-slate-500 mb-1 flex items-center gap-1">
-                <User className="w-3.5 h-3.5 text-sky-600" />
+              <div className="text-[11px] font-semibold mb-1 flex items-center gap-1 opacity-80" style={{ color: theme.subtitleColor }}>
+                <User className="w-3.5 h-3.5 text-sky-500" />
                 <span>外貌与穿搭特征</span>
               </div>
-              <p className="text-xs text-slate-700 leading-relaxed">
+              <p className="text-xs leading-relaxed" style={{ color: theme.titleColor }}>
                 {profileChar.appearance?.trim() || '暂未填写外貌描述'}
               </p>
             </div>
 
-            <div className="pt-2.5 border-t border-white/45">
-              <div className="text-[11px] font-semibold text-slate-500 mb-1">性格与相处方式</div>
-              <p className="text-xs text-slate-700 leading-relaxed">
-                {profileChar.personality || '暂无性格描述'}
+            <div className="pt-2.5 border-t border-white/30">
+              <div className="text-[11px] font-semibold mb-1 opacity-80" style={{ color: theme.subtitleColor }}>人物人设</div>
+              <p className="text-xs leading-relaxed" style={{ color: theme.titleColor }}>
+                {profileChar.personality || profileChar.description || '暂未填写完整人设'}
               </p>
               {profileChar.catchphrase && (
-                <p className="text-[11px] text-slate-500 mt-1.5">
+                <p className="text-[11px] mt-1.5 opacity-85" style={{ color: theme.subtitleColor }}>
                   口头禅：{profileChar.catchphrase}
                 </p>
               )}
             </div>
 
-            <div className="pt-2.5 border-t border-white/45">
-              <div className="text-[11px] font-semibold text-slate-500 mb-1 flex items-center gap-1">
-                <Volume2 className="w-3.5 h-3.5 text-emerald-600" />
+            <div className="pt-2.5 border-t border-white/30">
+              <div className="text-[11px] font-semibold mb-1 flex items-center gap-1 opacity-80" style={{ color: theme.subtitleColor }}>
+                <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
                 <span>专属语音与音色设定</span>
               </div>
-              <div className="text-xs text-slate-700">
+              <div className="text-xs" style={{ color: theme.titleColor }}>
                 {ttsText} · {langText}
               </div>
-              <div className="text-[11px] text-slate-500 font-mono mt-0.5 truncate">
+              <div className="text-[11px] font-mono mt-0.5 truncate opacity-80" style={{ color: theme.subtitleColor }}>
                 音色 ID：{voiceIdDisplay}
               </div>
             </div>
 
             {(profileChar.additionalNotes || profileChar.taboos) && (
-              <div className="pt-2.5 border-t border-white/45 space-y-1.5">
+              <div className="pt-2.5 border-t border-white/30 space-y-1.5">
                 {profileChar.additionalNotes && (
                   <div>
-                    <div className="text-[11px] font-semibold text-slate-500 mb-0.5">关系与背景</div>
-                    <p className="text-xs text-slate-700 leading-relaxed">{profileChar.additionalNotes}</p>
+                    <div className="text-[11px] font-semibold mb-0.5 opacity-80" style={{ color: theme.subtitleColor }}>关系与背景</div>
+                    <p className="text-xs leading-relaxed" style={{ color: theme.titleColor }}>{profileChar.additionalNotes}</p>
                   </div>
                 )}
                 {profileChar.taboos && (
                   <div>
                     <div className="text-[11px] font-semibold text-rose-500 mb-0.5">禁忌事项</div>
-                    <p className="text-xs text-slate-600 leading-relaxed">{profileChar.taboos}</p>
+                    <p className="text-xs leading-relaxed" style={{ color: theme.subtitleColor }}>{profileChar.taboos}</p>
                   </div>
                 )}
               </div>
@@ -269,10 +271,11 @@ export const ContactsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onEditCharacter(profileChar)}
-            className="w-full min-h-[44px] rounded-2xl border border-white/75 bg-white/60 hover:bg-white/85 text-xs font-semibold text-slate-700 flex items-center justify-center gap-1.5 shadow-2xs cursor-pointer transition-all"
+            className="w-full min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+            style={glassBtnStyle}
           >
             <Edit3 className="w-3.5 h-3.5" />
-            <span>编辑 TA 的资料、外貌与专属音色</span>
+            <span>编辑 TA 的资料、人设与专属音色</span>
           </button>
         </div>
 
@@ -324,30 +327,36 @@ export const ContactsScreen: React.FC<Props> = ({
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-hidden relative">
       {/* 极简无框顶栏 */}
-      <div className="h-12 px-4 flex items-center justify-between sticky top-0 z-10 shrink-0 bg-transparent">
+      <div className="h-12 px-4 flex items-center justify-between sticky top-0 z-10 shrink-0" style={headerNavStyle}>
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-[16px]" style={{ color: theme.titleColor }}>
+          <span className="font-semibold text-[16px]" style={{ color: navTextColor }}>
             通讯录
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-full bg-white/25 border border-white/55 text-[11px] backdrop-blur-md">
+          <div className="flex items-center gap-0.5 p-0.5 rounded-full border text-[11px]" style={glassBtnStyle}>
             <button
               type="button"
               onClick={() => setActiveTab('contacts')}
-              className={`px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                activeTab === 'contacts' ? 'bg-white/85 text-slate-900 shadow-2xs' : 'text-slate-600'
-              }`}
+              className="px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer"
+              style={
+                activeTab === 'contacts'
+                  ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
+                  : { color: navTextColor }
+              }
             >
               好友 ({charList.length})
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('calls')}
-              className={`px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer ${
-                activeTab === 'calls' ? 'bg-white/85 text-slate-900 shadow-2xs' : 'text-slate-600'
-              }`}
+              className="px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer"
+              style={
+                activeTab === 'calls'
+                  ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
+                  : { color: navTextColor }
+              }
             >
               通话 ({callRecords.length})
             </button>
@@ -356,8 +365,8 @@ export const ContactsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={onAddNewCharacter}
-            className="w-8 h-8 rounded-full bg-white/25 hover:bg-white/45 border border-white/55 backdrop-blur-md flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-            style={{ color: theme.titleColor }}
+            className="w-8 h-8 rounded-full border flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+            style={glassBtnStyle}
             title="新建人物角色卡"
           >
             <Plus className="w-4 h-4" />
@@ -370,20 +379,14 @@ export const ContactsScreen: React.FC<Props> = ({
           <>
             {/* 极简细长搜索胶囊 */}
             <div className="relative">
-              <Search className="w-3.5 h-3.5 opacity-55 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: theme.titleColor }} />
+              <Search className="w-3.5 h-3.5 opacity-55 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: theme.inputTextColor || theme.titleColor }} />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder="搜索联系人"
-                className="w-full h-8 pl-9 pr-3 rounded-full border text-xs outline-none placeholder:opacity-60"
-                style={{
-                  backgroundColor: `rgba(255, 255, 255, ${theme.inputBgOpacity ?? glassOpacity})`,
-                  backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : 'none',
-                  WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : 'none',
-                  borderColor: theme.inputBorderColor || theme.bubbleBorderColor,
-                  color: theme.titleColor,
-                }}
+                className="weimian-input w-full h-8 pl-9 pr-3 rounded-full border text-xs outline-none"
+                style={bars.inputStyle}
               />
             </div>
 
@@ -402,7 +405,8 @@ export const ContactsScreen: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={onCreateGroup}
-                      className="min-h-[34px] px-2.5 py-1 rounded-full bg-white/80 hover:bg-white text-sky-700 text-[11px] font-medium border border-white flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+                      className="min-h-[34px] px-2.5 py-1 rounded-full text-[11px] font-medium border flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+                      style={glassBtnStyle}
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>发起群聊</span>
@@ -421,9 +425,15 @@ export const ContactsScreen: React.FC<Props> = ({
                           key={g.id}
                           type="button"
                           onClick={() => onSelectGroup?.(g.id)}
-                          className="w-full min-h-[54px] px-4 py-2.5 flex items-center gap-3 hover:bg-white/45 transition-colors text-left cursor-pointer"
+                          className="w-full min-h-[54px] px-4 py-2.5 flex items-center gap-3 hover:bg-white/20 transition-colors text-left cursor-pointer"
                         >
-                          <div className="w-10 h-10 rounded-xl bg-white/75 border border-white p-0.5 grid grid-cols-2 gap-0.5 shrink-0 overflow-hidden">
+                          <div
+                            className="w-10 h-10 rounded-xl border p-0.5 grid grid-cols-2 gap-0.5 shrink-0 overflow-hidden"
+                            style={{
+                              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                              borderColor: theme.bubbleBorderColor,
+                            }}
+                          >
                             {members.slice(0, 4).map(m => (
                               <div
                                 key={m.id}
@@ -526,7 +536,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartChat(c.id)}
-                          className="w-9 h-9 rounded-full bg-white/75 hover:bg-white border border-white/80 flex items-center justify-center text-sky-600 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                          className="w-9 h-9 rounded-full border flex items-center justify-center text-sky-500 active:scale-95 transition-all cursor-pointer"
+                          style={glassBtnStyle}
                           title="发消息"
                         >
                           <MessageCircle className="w-4 h-4" />
@@ -534,7 +545,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartCall('voice', c)}
-                          className="w-9 h-9 rounded-full bg-white/75 hover:bg-white border border-white/80 flex items-center justify-center text-emerald-600 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                          className="w-9 h-9 rounded-full border flex items-center justify-center text-emerald-500 active:scale-95 transition-all cursor-pointer"
+                          style={glassBtnStyle}
                           title="语音通话"
                         >
                           <Phone className="w-4 h-4" />
@@ -542,7 +554,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartCall('video', c)}
-                          className="w-9 h-9 rounded-full bg-white/75 hover:bg-white border border-white/80 flex items-center justify-center text-indigo-600 shadow-2xs active:scale-95 transition-all cursor-pointer"
+                          className="w-9 h-9 rounded-full border flex items-center justify-center text-indigo-500 active:scale-95 transition-all cursor-pointer"
+                          style={glassBtnStyle}
                           title="视频通话"
                         >
                           <Video className="w-4 h-4" />

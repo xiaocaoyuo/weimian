@@ -4,6 +4,7 @@ import {
   Plus, Search, Pin, MoreVertical, Trash2,
   MessageSquareOff, UserPlus, X, AlertTriangle, Users
 } from 'lucide-react';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   characters: CharacterCard[];
@@ -12,6 +13,7 @@ interface Props {
   activeGroupId?: string;
   activeView?: 'list' | 'chat' | 'group';
   theme: ThemeColors;
+  pendingRepliesByCharId?: Record<string, boolean>;
   onSelectCharacter: (id: string) => void;
   onSelectGroup?: (id: string) => void;
   onAddNewCharacter: () => void;
@@ -30,6 +32,12 @@ type UnifiedChatItem =
   | { kind: 'char'; data: CharacterCard }
   | { kind: 'group'; data: GroupChat };
 
+interface PopoverAnchorPos {
+  top?: number;
+  bottom?: number;
+  right: number;
+}
+
 export const CharacterListView: React.FC<Props> = ({
   characters,
   groups = [],
@@ -37,6 +45,7 @@ export const CharacterListView: React.FC<Props> = ({
   activeGroupId,
   activeView,
   theme,
+  pendingRepliesByCharId = {},
   onSelectCharacter,
   onSelectGroup,
   onAddNewCharacter,
@@ -52,11 +61,17 @@ export const CharacterListView: React.FC<Props> = ({
   const [searchQuery, setSearchQuery] = React.useState('');
   const [actionSheetItem, setActionSheetItem] = React.useState<UnifiedChatItem | null>(null);
   const [confirmMode, setConfirmMode] = React.useState<'clear_history' | 'delete_target' | null>(null);
+  const [popoverPos, setPopoverPos] = React.useState<PopoverAnchorPos>({ top: 72, right: 12 });
 
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   const pressTimerRef = React.useRef<number | null>(null);
   const longPressTriggeredRef = React.useRef(false);
 
-  const glassOpacity = theme.glassOpacity ?? 0.34;
+  const bars = resolveThemeBars(theme);
+  const glassOpacity = bars.glassOpacity;
+  const glassBlur = bars.glassBlur;
+  const navTextColor = bars.navTextColor;
+  const inputTextColor = bars.inputTextColor;
 
   const sortedItems = React.useMemo<UnifiedChatItem[]>(() => {
     const combined: UnifiedChatItem[] = [
@@ -114,13 +129,45 @@ export const CharacterListView: React.FC<Props> = ({
     }
   };
 
-  const handlePressStart = (item: UnifiedChatItem) => {
+  const openAnchoredPopover = (item: UnifiedChatItem, anchorEl: HTMLElement | null) => {
+    const containerEl = containerRef.current;
+    if (containerEl && anchorEl) {
+      const cRect = containerEl.getBoundingClientRect();
+      const rRect = anchorEl.getBoundingClientRect();
+      const relTop = rRect.top - cRect.top;
+      const relBottom = rRect.bottom - cRect.top;
+      const containerH = cRect.height;
+      const estimatedMenuH = 246;
+
+      if (relBottom + estimatedMenuH <= containerH - 10) {
+        setPopoverPos({
+          top: Math.max(8, relBottom + 4),
+          right: 12,
+        });
+      } else if (relTop >= estimatedMenuH + 8) {
+        setPopoverPos({
+          bottom: Math.max(8, containerH - relTop + 4),
+          right: 12,
+        });
+      } else {
+        setPopoverPos({
+          bottom: 10,
+          right: 12,
+        });
+      }
+    } else {
+      setPopoverPos({ top: 76, right: 12 });
+    }
+    setActionSheetItem(item);
+    setConfirmMode(null);
+  };
+
+  const handlePressStart = (item: UnifiedChatItem, anchorEl: HTMLElement) => {
     clearPressTimer();
     longPressTriggeredRef.current = false;
     pressTimerRef.current = window.setTimeout(() => {
       longPressTriggeredRef.current = true;
-      setActionSheetItem(item);
-      setConfirmMode(null);
+      openAnchoredPopover(item, anchorEl);
       if (navigator.vibrate) {
         navigator.vibrate(25);
       }
@@ -156,7 +203,11 @@ export const CharacterListView: React.FC<Props> = ({
 
     return (
       <div
-        className={`${sizeClass} bg-white/60 border border-white/75 p-0.5 grid grid-cols-2 gap-0.5 overflow-hidden shrink-0 shadow-sm`}
+        className={`${sizeClass} border p-0.5 grid grid-cols-2 gap-0.5 overflow-hidden shrink-0`}
+        style={{
+          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+          borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.75)',
+        }}
       >
         {members.length === 0 ? (
           <div className="col-span-2 row-span-2 flex items-center justify-center text-sky-600">
@@ -182,14 +233,17 @@ export const CharacterListView: React.FC<Props> = ({
   };
 
   return (
-    <div className="flex flex-col h-full select-none overflow-hidden relative bg-transparent">
-      {/* 极简无框顶栏 */}
-      <div className="h-12 px-4 flex items-center justify-between z-20 shrink-0 bg-transparent">
+    <div ref={containerRef} className="flex flex-col h-full select-none overflow-hidden relative bg-transparent">
+      {/* 极简顶栏（严格同步导航栏透明度、模糊度与导航文字色） */}
+      <div
+        className="h-12 px-4 flex items-center justify-between z-20 shrink-0 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-semibold text-[16px] tracking-tight whitespace-nowrap" style={{ color: theme.titleColor }}>
-            微信
+          <span className="font-semibold text-[16px] tracking-tight whitespace-nowrap" style={{ color: navTextColor }}>
+            未眠
           </span>
-          <span className="text-[11px] font-medium tabular-nums opacity-70" style={{ color: theme.subtitleColor }}>
+          <span className="text-[11px] font-medium tabular-nums opacity-70" style={{ color: navTextColor }}>
             ({characters.length + groups.length})
           </span>
         </div>
@@ -203,8 +257,8 @@ export const CharacterListView: React.FC<Props> = ({
                 e.stopPropagation();
                 onCreateGroup();
               }}
-              className="h-8 flex items-center gap-1 px-2.5 rounded-full bg-white/25 hover:bg-white/45 backdrop-blur-md text-xs font-medium active:scale-95 transition-all cursor-pointer border border-white/55 whitespace-nowrap"
-              style={{ color: theme.titleColor }}
+              className="h-8 flex items-center gap-1 px-2.5 rounded-full text-xs font-medium active:scale-95 transition-all cursor-pointer border whitespace-nowrap hover:opacity-85"
+              style={bars.inputStyle}
               title="发起多角色群聊"
             >
               <Users className="w-3.5 h-3.5 text-sky-600" />
@@ -229,17 +283,11 @@ export const CharacterListView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 细长悬浮搜索条（无外层框） */}
-      <div className="px-3.5 pb-2 shrink-0 bg-transparent">
+      {/* 细长悬浮搜索条（遵循输入框通透度、模糊度与纯透明设置） */}
+      <div className="px-3.5 pb-2 pt-1 shrink-0 bg-transparent">
         <div
           className="h-8 flex items-center gap-2 px-3 rounded-full border text-xs"
-          style={{
-            backgroundColor: 'rgba(255, 255, 255, 0.28)',
-            backdropFilter: 'blur(12px)',
-            WebkitBackdropFilter: 'blur(12px)',
-            borderColor: 'rgba(255, 255, 255, 0.55)',
-            color: theme.titleColor,
-          }}
+          style={bars.inputStyle}
         >
           <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
           <input
@@ -247,21 +295,21 @@ export const CharacterListView: React.FC<Props> = ({
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder="搜索角色、群聊或聊天记录"
-            className="w-full bg-transparent outline-none text-xs placeholder:opacity-60"
-            style={{ color: theme.titleColor }}
+            className="weimian-input w-full bg-transparent outline-none text-xs"
+            style={{ color: inputTextColor }}
           />
         </div>
       </div>
 
-      {/* 会话列表区域（透明毛玻璃透出底层梦幻背景） */}
-      <div className="flex-1 overflow-y-auto divide-y divide-white/25 px-2.5 py-2 space-y-1.5">
+      {/* 会话列表区域（透明毛玻璃透出底层背景） */}
+      <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-1.5">
         {filteredItems.length === 0 ? (
           <div
             className="flex flex-col items-center justify-center py-16 px-6 text-center space-y-4 rounded-3xl border mt-4 mx-1"
             style={{
-              backgroundColor: `rgba(255, 255, 255, ${Math.min(0.6, glassOpacity + 0.1)})`,
-              backdropFilter: `blur(${theme.glassBlurPx}px)`,
-              WebkitBackdropFilter: `blur(${theme.glassBlurPx}px)`,
+              backgroundColor: `rgba(255, 255, 255, ${Math.min(0.6, glassOpacity)})`,
+              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+              WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
               borderColor: theme.bubbleBorderColor,
             }}
           >
@@ -292,27 +340,26 @@ export const CharacterListView: React.FC<Props> = ({
               return (
                 <div
                   key={group.id}
-                  onMouseDown={() => handlePressStart(item)}
+                  onMouseDown={e => handlePressStart(item, e.currentTarget)}
                   onMouseUp={handlePressEnd}
                   onMouseLeave={handlePressEnd}
-                  onTouchStart={() => handlePressStart(item)}
+                  onTouchStart={e => handlePressStart(item, e.currentTarget)}
                   onTouchEnd={handlePressEnd}
                   onTouchMove={handlePressEnd}
                   onContextMenu={e => {
                     e.preventDefault();
                     clearPressTimer();
-                    setActionSheetItem(item);
-                    setConfirmMode(null);
+                    openAnchoredPopover(item, e.currentTarget);
                   }}
                   onClick={() => handleRowClick(item)}
                   className="flex items-center gap-3 px-3.5 py-3 rounded-2xl transition-all cursor-pointer relative group border active:scale-[0.985]"
                   style={{
-                    backgroundColor: group.isPinned
-                      ? `rgba(255, 255, 255, ${Math.min(0.72, glassOpacity + (glassOpacity > 0 ? 0.08 : 0.04))})`
-                      : `rgba(255, 255, 255, ${glassOpacity})`,
-                    backdropFilter: (theme.glassBlurPx ?? 0) > 0 ? `blur(${theme.glassBlurPx}px)` : undefined,
-                    WebkitBackdropFilter: (theme.glassBlurPx ?? 0) > 0 ? `blur(${theme.glassBlurPx}px)` : undefined,
-                    borderColor: isSelected ? theme.bubbleBorderColor : 'rgba(255, 255, 255, 0.48)',
+                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                    borderColor: isSelected
+                      ? theme.userBubbleColor || theme.bubbleBorderColor
+                      : theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.48)',
                     boxShadow: glassOpacity > 0.05
                       ? '0 2px 10px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.55)'
                       : 'none',
@@ -349,8 +396,8 @@ export const CharacterListView: React.FC<Props> = ({
                     onTouchStart={e => e.stopPropagation()}
                     onClick={e => {
                       e.stopPropagation();
-                      setActionSheetItem(item);
-                      setConfirmMode(null);
+                      const rowEl = (e.currentTarget.parentElement as HTMLElement) || e.currentTarget;
+                      openAnchoredPopover(item, rowEl);
                     }}
                     className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl opacity-55 hover:opacity-100 hover:bg-white/40 transition-all cursor-pointer"
                     style={{ color: theme.titleColor }}
@@ -363,31 +410,31 @@ export const CharacterListView: React.FC<Props> = ({
 
             const char = item.data;
             const isSelected = activeView !== 'group' && char.id === activeCharacterId;
+            const isReplying = Boolean(pendingRepliesByCharId[char.id]);
 
             return (
               <div
                 key={char.id}
-                onMouseDown={() => handlePressStart(item)}
+                onMouseDown={e => handlePressStart(item, e.currentTarget)}
                 onMouseUp={handlePressEnd}
                 onMouseLeave={handlePressEnd}
-                onTouchStart={() => handlePressStart(item)}
+                onTouchStart={e => handlePressStart(item, e.currentTarget)}
                 onTouchEnd={handlePressEnd}
                 onTouchMove={handlePressEnd}
                 onContextMenu={e => {
                   e.preventDefault();
                   clearPressTimer();
-                  setActionSheetItem(item);
-                  setConfirmMode(null);
+                  openAnchoredPopover(item, e.currentTarget);
                 }}
                 onClick={() => handleRowClick(item)}
                 className="flex items-center gap-3 px-3.5 py-3 rounded-2xl transition-all cursor-pointer relative group border active:scale-[0.985]"
                 style={{
-                  backgroundColor: char.isPinned
-                    ? `rgba(255, 255, 255, ${Math.min(0.72, glassOpacity + (glassOpacity > 0 ? 0.08 : 0.04))})`
-                    : `rgba(255, 255, 255, ${glassOpacity})`,
-                  backdropFilter: (theme.glassBlurPx ?? 0) > 0 ? `blur(${theme.glassBlurPx}px)` : undefined,
-                  WebkitBackdropFilter: (theme.glassBlurPx ?? 0) > 0 ? `blur(${theme.glassBlurPx}px)` : undefined,
-                  borderColor: isSelected ? theme.bubbleBorderColor : 'rgba(255, 255, 255, 0.48)',
+                  backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
+                  backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                  WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                  borderColor: isSelected
+                    ? theme.userBubbleColor || theme.bubbleBorderColor
+                    : theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.48)',
                   boxShadow: glassOpacity > 0.05
                     ? '0 2px 10px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.55)'
                     : 'none',
@@ -428,9 +475,18 @@ export const CharacterListView: React.FC<Props> = ({
                     </span>
                   </div>
 
-                  <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
-                    {char.lastMessage || char.greeting || '点击进入聊天...'}
-                  </p>
+                  {isReplying ? (
+                    <p
+                      className="text-xs truncate leading-relaxed font-medium animate-pulse"
+                      style={{ color: theme.userBubbleColor || '#6384f7' }}
+                    >
+                      {char.chatDisplayMode === 'novel' ? '正在续写中...' : '对方正在输入...'}
+                    </p>
+                  ) : (
+                    <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
+                      {char.lastMessage || char.greeting || '点击进入聊天...'}
+                    </p>
+                  )}
                 </div>
 
                 {/* 更多快捷按钮 */}
@@ -440,8 +496,8 @@ export const CharacterListView: React.FC<Props> = ({
                   onTouchStart={e => e.stopPropagation()}
                   onClick={e => {
                     e.stopPropagation();
-                    setActionSheetItem(item);
-                    setConfirmMode(null);
+                    const rowEl = (e.currentTarget.parentElement as HTMLElement) || e.currentTarget;
+                    openAnchoredPopover(item, rowEl);
                   }}
                   className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl opacity-55 hover:opacity-100 hover:bg-white/40 transition-all cursor-pointer"
                   style={{ color: theme.titleColor }}
@@ -454,30 +510,34 @@ export const CharacterListView: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 长按 / 右键 聊天框操作弹窗 */}
+      {/* 微信风格：就近弹出紧凑浮层小框（自动上下翻转，绝不被底部导航栏挡住） */}
       {actionSheetItem && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-900/35 backdrop-blur-sm flex items-end md:items-center justify-center p-3 animate-fade-in"
-          onClick={closeSheet}
-        >
+        <>
           <div
-            className="w-full max-w-sm rounded-3xl p-4 shadow-2xl border space-y-3"
+            className="absolute inset-0 z-40 bg-slate-900/20 backdrop-blur-[1px]"
+            onClick={closeSheet}
+          />
+          <div
+            className="absolute z-50 w-[238px] rounded-2xl p-2 shadow-2xl border space-y-1.5 animate-fade-in"
             style={{
-              backgroundColor: 'rgba(255, 255, 255, 0.84)',
-              backdropFilter: 'blur(26px)',
-              WebkitBackdropFilter: 'blur(26px)',
-              borderColor: 'rgba(255, 255, 255, 0.88)',
+              top: popoverPos.top,
+              bottom: popoverPos.bottom,
+              right: popoverPos.right,
+              backgroundColor: 'rgba(255, 255, 255, 0.94)',
+              backdropFilter: 'blur(24px)',
+              WebkitBackdropFilter: 'blur(24px)',
+              borderColor: 'rgba(255, 255, 255, 0.92)',
             }}
             onClick={e => e.stopPropagation()}
           >
-            {/* 头部 */}
-            <div className="flex items-center justify-between pb-2 border-b border-slate-200/60">
-              <div className="flex items-center gap-2.5 min-w-0">
+            {/* 小框顶部名称 */}
+            <div className="flex items-center justify-between px-2 py-1 border-b border-slate-200/70">
+              <div className="flex items-center gap-2 min-w-0">
                 {actionSheetItem.kind === 'group' ? (
-                  renderGroupMosaic(actionSheetItem.data, 'w-10 h-10 rounded-xl')
+                  renderGroupMosaic(actionSheetItem.data, 'w-6 h-6 rounded-lg')
                 ) : (
                   <div
-                    className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-white text-sm shrink-0 overflow-hidden shadow-xs"
+                    className="w-6 h-6 rounded-full flex items-center justify-center font-bold text-white text-[10px] shrink-0 overflow-hidden"
                     style={{ backgroundColor: actionSheetItem.data.avatarColor || '#5B8DEF' }}
                   >
                     {actionSheetItem.data.avatarUrl ? (
@@ -487,34 +547,29 @@ export const CharacterListView: React.FC<Props> = ({
                     )}
                   </div>
                 )}
-                <div className="min-w-0">
-                  <div className="font-bold text-sm text-slate-800 truncate">
-                    {actionSheetItem.data.name || '未命名'}
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {actionSheetItem.data.isPinned ? '当前已置顶' : actionSheetItem.kind === 'group' ? '群聊管理选项' : '聊天管理选项'}
-                  </div>
-                </div>
+                <span className="font-bold text-xs text-slate-800 truncate">
+                  {actionSheetItem.data.name || '未命名'}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={closeSheet}
-                className="w-10 h-10 rounded-full hover:bg-black/5 text-slate-400 hover:text-slate-600 flex items-center justify-center cursor-pointer"
+                className="w-7 h-7 rounded-full hover:bg-black/5 text-slate-400 hover:text-slate-600 flex items-center justify-center cursor-pointer shrink-0"
               >
-                <X className="w-4 h-4" />
+                <X className="w-3.5 h-3.5" />
               </button>
             </div>
 
             {confirmMode === null ? (
               actionSheetItem.kind === 'group' ? (
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <button
                     type="button"
                     onClick={() => {
                       onToggleGroupPin?.(actionSheetItem.data.id);
                       closeSheet();
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-white text-slate-800 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-800 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <Pin className={`w-4 h-4 ${actionSheetItem.data.isPinned ? 'text-amber-500' : 'text-sky-500'}`} />
                     <span>{actionSheetItem.data.isPinned ? '取消置顶群聊' : '置顶群聊'}</span>
@@ -527,7 +582,7 @@ export const CharacterListView: React.FC<Props> = ({
                         onEditGroup(actionSheetItem.data);
                         closeSheet();
                       }}
-                      className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-white text-slate-700 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                      className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                     >
                       <Users className="w-4 h-4 text-sky-600" />
                       <span>管理群成员与群名</span>
@@ -537,7 +592,7 @@ export const CharacterListView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmMode('clear_history')}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-amber-50 text-amber-700 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-amber-50 text-amber-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <MessageSquareOff className="w-4 h-4" />
                     <span>清空群聊天记录</span>
@@ -546,30 +601,30 @@ export const CharacterListView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmMode('delete_target')}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-rose-50 text-rose-600 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-rose-50 text-rose-600 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>解散并删除群聊</span>
                   </button>
                 </div>
               ) : (
-                <div className="space-y-1.5">
+                <div className="space-y-1">
                   <button
                     type="button"
                     onClick={() => {
                       onTogglePin(actionSheetItem.data.id);
                       closeSheet();
                     }}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-white text-slate-800 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-800 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <Pin className={`w-4 h-4 ${actionSheetItem.data.isPinned ? 'text-amber-500' : 'text-sky-500'}`} />
-                    <span>{actionSheetItem.data.isPinned ? '删除置顶（取消置顶）' : '置顶聊天'}</span>
+                    <span>{actionSheetItem.data.isPinned ? '取消置顶聊天' : '置顶聊天'}</span>
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setConfirmMode('clear_history')}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-amber-50 text-amber-700 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-amber-50 text-amber-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <MessageSquareOff className="w-4 h-4" />
                     <span>删除聊天记录</span>
@@ -578,7 +633,7 @@ export const CharacterListView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmMode('delete_target')}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white/75 hover:bg-rose-50 text-rose-600 text-xs font-semibold flex items-center gap-3 transition-all shadow-2xs cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-rose-50 text-rose-600 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>从角色库删除该人物</span>
@@ -586,24 +641,24 @@ export const CharacterListView: React.FC<Props> = ({
                 </div>
               )
             ) : (
-              <div className="p-3 rounded-2xl bg-rose-50/80 border border-rose-200/80 space-y-3">
-                <div className="flex items-start gap-2 text-rose-700 text-xs leading-relaxed">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="p-2 rounded-xl bg-rose-50/90 border border-rose-200/80 space-y-2.5">
+                <div className="flex items-start gap-1.5 text-rose-700 text-[11px] leading-relaxed">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                   <span>
                     {actionSheetItem.kind === 'group'
                       ? confirmMode === 'clear_history'
-                        ? `确定清空群聊「${actionSheetItem.data.name}」的所有聊天记录吗？群成员保留。`
-                        : `确定要解散并删除群聊「${actionSheetItem.data.name}」吗？该群消息会一并清除（角色卡不受影响）。`
+                        ? `清空群「${actionSheetItem.data.name}」的聊天记录？`
+                        : `解散并删除群「${actionSheetItem.data.name}」？`
                       : confirmMode === 'clear_history'
-                        ? `确定清空与「${actionSheetItem.data.name || '该角色'}」的所有聊天记录吗？角色人设卡和长期记忆会保留。`
-                        : `确定要彻底删除人物「${actionSheetItem.data.name || '该角色'}」吗？该角色的聊天记录和专属记忆也会一并移除。`}
+                        ? `清空与「${actionSheetItem.data.name || 'TA'}」的聊天记录？人设与记忆保留。`
+                        : `彻底删除「${actionSheetItem.data.name || 'TA'}」及其聊天记录和记忆？`}
                   </span>
                 </div>
-                <div className="flex items-center justify-end gap-2">
+                <div className="flex items-center justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setConfirmMode(null)}
-                    className="px-3.5 py-2 rounded-xl bg-white text-slate-600 text-xs font-medium border border-slate-200 cursor-pointer"
+                    className="min-h-[36px] px-3 rounded-xl bg-white text-slate-600 text-xs font-medium border border-slate-200 cursor-pointer"
                   >
                     返回
                   </button>
@@ -625,19 +680,15 @@ export const CharacterListView: React.FC<Props> = ({
                       }
                       closeSheet();
                     }}
-                    className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-sm cursor-pointer"
+                    className="min-h-[36px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
                   >
-                    {confirmMode === 'clear_history'
-                      ? '确认清空记录'
-                      : actionSheetItem.kind === 'group'
-                        ? '确认解散群聊'
-                        : '确认删除人物'}
+                    {confirmMode === 'clear_history' ? '确认清空' : '确认删除'}
                   </button>
                 </div>
               </div>
             )}
           </div>
-        </div>
+        </>
       )}
     </div>
   );

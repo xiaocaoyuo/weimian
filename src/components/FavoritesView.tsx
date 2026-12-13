@@ -1,17 +1,20 @@
 import React from 'react';
-import { Message } from '../types';
+import { Message, ThemeColors } from '../types';
 import { ArrowLeft, Star, Trash2, Copy, Check, Image as ImageIcon, MessageSquareHeart } from 'lucide-react';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   favorites: Message[];
+  theme?: ThemeColors;
   onRemoveFavorite: (id: string) => void;
   onClose: () => void;
 }
 
-export const FavoritesView: React.FC<Props> = ({ favorites, onRemoveFavorite, onClose }) => {
+export const FavoritesView: React.FC<Props> = ({ favorites, theme, onRemoveFavorite, onClose }) => {
   const [filterType, setFilterType] = React.useState<'all' | 'text' | 'image'>('all');
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [previewImg, setPreviewImg] = React.useState<string | null>(null);
+  const bars = resolveThemeBars(theme);
 
   const filtered = favorites.filter(f => {
     if (filterType === 'text') return f.type !== 'image';
@@ -28,23 +31,29 @@ export const FavoritesView: React.FC<Props> = ({ favorites, onRemoveFavorite, on
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 梦幻毛玻璃顶栏 */}
-      <div className="h-13 px-3 border-b border-white/45 flex items-center justify-between bg-white/45 backdrop-blur-xl sticky top-0 z-10">
+      <div
+        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-1.5">
           <button
             onClick={onClose}
-            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl text-slate-700 hover:text-amber-600 hover:bg-white/60 active:scale-95 transition-all cursor-pointer"
+            className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:bg-white/40 active:scale-95 transition-all cursor-pointer"
+            style={{ color: bars.navTextColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
           <div className="w-[1px] h-4 bg-white/60 mx-0.5" />
           <Star className="w-4 h-4 text-amber-500 fill-amber-400" />
-          <h2 className="font-bold text-sm text-slate-800">我的微信收藏 ({favorites.length})</h2>
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>
+            我的微信收藏 ({favorites.length})
+          </h2>
         </div>
       </div>
 
       {/* 分类筛选栏 */}
-      <div className="px-4 pt-3 flex items-center gap-2">
+      <div className="px-4 py-2.5 flex items-center gap-2 transition-colors" style={bars.subBarStyle}>
         {[
           { id: 'all' as const, label: '全部收藏', icon: Star },
           { id: 'text' as const, label: '心动文字', icon: MessageSquareHeart },
@@ -59,8 +68,9 @@ export const FavoritesView: React.FC<Props> = ({ favorites, onRemoveFavorite, on
               className={`px-3 py-1.5 rounded-full text-[11px] font-semibold flex items-center gap-1 transition-all cursor-pointer border ${
                 active
                   ? 'bg-white/85 text-amber-700 border-white shadow-xs'
-                  : 'bg-white/40 text-slate-600 border-white/50 hover:bg-white/65'
+                  : 'hover:opacity-90'
               }`}
+              style={active ? undefined : bars.inputStyle}
             >
               <Icon className="w-3 h-3" />
               <span>{tab.label}</span>

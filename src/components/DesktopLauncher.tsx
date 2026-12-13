@@ -1,6 +1,7 @@
 import React from 'react';
 import { CharacterCard, ThemeColors } from '../types';
-import { MessageSquare, Phone, Image as ImageIcon, Settings, Compass, Music, Sun, CloudRain } from 'lucide-react';
+import { MessageSquare, Phone, Image as ImageIcon, Settings, Compass, Sun } from 'lucide-react';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   character: CharacterCard;
@@ -35,14 +36,16 @@ export const DesktopLauncher: React.FC<Props> = ({
     return () => clearInterval(interval);
   }, []);
 
+  const bars = resolveThemeBars(theme);
+
   return (
     <div className="flex flex-col h-full justify-between p-6 select-none relative overflow-hidden text-slate-800">
       {/* 顶部时钟与天气小组件 */}
       <div className="pt-10 flex flex-col items-center text-center space-y-1">
-        <div className="text-5xl font-extralight tracking-tight text-slate-900 drop-shadow-sm font-sans">
+        <div className="text-5xl font-extralight tracking-tight drop-shadow-sm font-sans" style={{ color: theme.titleColor }}>
           {timeStr}
         </div>
-        <div className="text-xs font-medium text-slate-600 flex items-center gap-1.5 drop-shadow-2xs">
+        <div className="text-xs font-medium flex items-center gap-1.5 drop-shadow-2xs opacity-85" style={{ color: theme.subtitleColor }}>
           <span>{dateStr}</span>
           <span>·</span>
           <span className="flex items-center gap-0.5">
@@ -51,7 +54,10 @@ export const DesktopLauncher: React.FC<Props> = ({
         </div>
 
         {/* 角色便签小卡片 */}
-        <div className="mt-6 w-full max-w-[280px] p-3.5 rounded-2xl bg-white/60 backdrop-blur-md border border-white/80 shadow-sm flex items-center gap-3">
+        <div
+          className="mt-6 w-full max-w-[280px] p-3.5 rounded-2xl border shadow-sm flex items-center gap-3"
+          style={bars.glassCardStyle}
+        >
           <div
             className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-white text-xs shrink-0 shadow-xs"
             style={{ backgroundColor: character.avatarColor }}
@@ -129,7 +135,10 @@ export const DesktopLauncher: React.FC<Props> = ({
       </div>
 
       {/* 底部 Dock 栏 */}
-      <div className="p-3 rounded-[28px] bg-white/40 backdrop-blur-xl border border-white/60 shadow-lg flex items-center justify-around mb-2">
+      <div
+        className="p-3 rounded-[28px] border shadow-lg flex items-center justify-around mb-2 transition-all"
+        style={bars.actionBarStyle}
+      >
         <button
           onClick={() => onOpenApp('calls')}
           className="w-12 h-12 rounded-xl bg-white/35 hover:bg-white/55 backdrop-blur-md border border-white/60 flex items-center justify-center text-slate-800 shadow-xs active:scale-90 transition-all cursor-pointer"

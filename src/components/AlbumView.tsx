@@ -1,18 +1,21 @@
 import React from 'react';
-import { Message, CharacterCard } from '../types';
+import { Message, CharacterCard, ThemeColors } from '../types';
 import { X, Image as ImageIcon, Download, Plus } from 'lucide-react';
 import { compressImageFile } from '../utils/storage';
+import { resolveThemeBars } from '../utils/themeStyle';
 
 interface Props {
   character: CharacterCard;
   messages: Message[];
+  theme?: ThemeColors;
   onUploadPhoto: (base64: string) => void;
   onClose: () => void;
 }
 
-export const AlbumView: React.FC<Props> = ({ character, messages, onUploadPhoto, onClose }) => {
+export const AlbumView: React.FC<Props> = ({ character, messages, theme, onUploadPhoto, onClose }) => {
   const [selectedImg, setSelectedImg] = React.useState<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const bars = resolveThemeBars(theme);
 
   const photoMessages = messages.filter(m => m.type === 'image' && m.imageUrl);
 
@@ -31,11 +34,14 @@ export const AlbumView: React.FC<Props> = ({ character, messages, onUploadPhoto,
   return (
     <div className="flex flex-col h-full bg-slate-50 text-slate-800">
       {/* 顶栏 */}
-      <div className="h-13 px-4 border-b border-slate-200 flex items-center justify-between bg-white/90 backdrop-blur-md sticky top-0 z-10">
+      <div
+        className="h-13 px-4 flex items-center justify-between sticky top-0 z-10 transition-colors"
+        style={bars.topNavStyle}
+      >
         <div className="flex items-center gap-2">
           <ImageIcon className="w-5 h-5 text-indigo-600" />
-          <h2 className="font-bold text-base text-slate-800">两人相册影集</h2>
-          <span className="text-xs text-slate-400">({photoMessages.length}张照片)</span>
+          <h2 className="font-bold text-base" style={{ color: bars.navTextColor }}>两人相册影集</h2>
+          <span className="text-xs opacity-65" style={{ color: bars.navTextColor }}>({photoMessages.length}张照片)</span>
         </div>
         <div className="flex items-center gap-2">
           <input

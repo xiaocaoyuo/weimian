@@ -136,6 +136,7 @@ export const SettingsModal: React.FC<Props> = ({
                 apiConfig={state.apiConfig}
                 musicPlaylist={state.musicPlaylist}
                 kugouAuth={state.kugouAuth}
+                theme={state.theme}
                 isExisting={isExistingChar}
                 onSave={onUpdateCharacter}
                 onDelete={onDeleteCharacter}
@@ -158,6 +159,7 @@ export const SettingsModal: React.FC<Props> = ({
                 worldBook={state.worldBook}
                 characters={state.characters}
                 activeCharacterId={state.activeCharacterId}
+                theme={state.theme}
                 onUpdate={onUpdateWorldBook}
                 onClose={onClose}
               />
@@ -175,6 +177,7 @@ export const SettingsModal: React.FC<Props> = ({
             {tab === 'backup' && (
               <BackupView
                 state={state}
+                theme={state.theme}
                 onRestoreState={onRestoreState}
                 onClose={onClose}
               />
@@ -192,6 +195,7 @@ export const SettingsModal: React.FC<Props> = ({
               <WalletView
                 balance={state.walletBalance}
                 transactions={state.walletTransactions}
+                theme={state.theme}
                 onUpdateBalance={onUpdateWallet}
                 onClose={onClose}
               />
@@ -200,6 +204,7 @@ export const SettingsModal: React.FC<Props> = ({
             {tab === 'favorites' && (
               <FavoritesView
                 favorites={state.favorites}
+                theme={state.theme}
                 onRemoveFavorite={onRemoveFavorite}
                 onClose={onClose}
               />
