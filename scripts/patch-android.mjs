@@ -663,3 +663,55 @@ function walk(dir) {
 if (fs.existsSync(base)) {
   walk(base);
 }
+
+// 同步自定义 APP Logo 为 Android 桌面图标（兼容 Adaptive Icon 与传统 mipmap）
+const logoSrc = 'public/app-logo.png';
+const resRoot = 'android/app/src/main/res';
+if (fs.existsSync(logoSrc) && fs.existsSync(resRoot)) {
+  const drawableDir = path.join(resRoot, 'drawable');
+  const valuesDir = path.join(resRoot, 'values');
+  const anydpiDir = path.join(resRoot, 'mipmap-anydpi-v26');
+  fs.mkdirSync(drawableDir, { recursive: true });
+  fs.mkdirSync(valuesDir, { recursive: true });
+  fs.mkdirSync(anydpiDir, { recursive: true });
+
+  fs.copyFileSync(logoSrc, path.join(drawableDir, 'weimian_logo.png'));
+  fs.writeFileSync(
+    path.join(valuesDir, 'weimian_colors.xml'),
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="weimian_launcher_bg">#FFFFFF</color>\n</resources>\n'
+  );
+  fs.writeFileSync(
+    path.join(drawableDir, 'ic_launcher_logo_inset.xml'),
+    '<?xml version="1.0" encoding="utf-8"?>\n<inset xmlns:android="http://schemas.android.com/apk/res/android"\n    android:drawable="@drawable/weimian_logo"\n    android:inset="16%" />\n'
+  );
+
+  const adaptiveXml =
+    '<?xml version="1.0" encoding="utf-8"?>\n' +
+    '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">\n' +
+    '    <background android:drawable="@color/weimian_launcher_bg" />\n' +
+    '    <foreground android:drawable="@drawable/ic_launcher_logo_inset" />\n' +
+    '</adaptive-icon>\n';
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml);
+  fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml);
+
+  // 删除可能存在的旧 mipmap-anydpi-v26/*.webp 冲突文件并覆盖传统 mipmap PNG
+  for (const entry of fs.readdirSync(resRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const subDir = path.join(resRoot, entry.name);
+    if (entry.name.startsWith('mipmap-') && entry.name !== 'mipmap-anydpi-v26') {
+      for (const f of ['ic_launcher.png', 'ic_launcher_round.png', 'ic_launcher_foreground.png']) {
+        const target = path.join(subDir, f);
+        if (fs.existsSync(target)) {
+          fs.copyFileSync(logoSrc, target);
+        }
+      }
+    }
+    if (entry.name.startsWith('drawable')) {
+      const splashTarget = path.join(subDir, 'splash.png');
+      if (fs.existsSync(splashTarget)) {
+        fs.copyFileSync(logoSrc, splashTarget);
+      }
+    }
+  }
+}
+

@@ -1,11 +1,12 @@
 import React from 'react';
-import { AppState, CharacterCard, WorldBookEntry, MemoryEntry, ApiConfig, ThemeColors, WalletTransaction, WorkbenchItem } from '../types';
+import { AppState, BootSplashConfig, CharacterCard, WorldBookEntry, MemoryEntry, ApiConfig, ThemeColors, WalletTransaction, WorkbenchItem } from '../types';
 import { CharacterCardView } from './CharacterCardView';
 import { MemorySettingsView } from './MemorySettingsView';
 import { WorldBookView } from './WorldBookView';
 import { ApiSettingsView } from './ApiSettingsView';
 import { BackupView } from './BackupView';
 import { ThemeSettingsView } from './ThemeSettingsView';
+import { BootSplashSettingsView } from './BootSplashSettingsView';
 import { WalletView } from './WalletView';
 import { FavoritesView } from './FavoritesView';
 import { WorkbenchView } from './WorkbenchView';
@@ -21,6 +22,7 @@ export type SettingsTab =
   | 'sampling'
   | 'backup'
   | 'theme'
+  | 'boot_splash'
   | 'wallet'
   | 'favorites'
   | 'workbench'
@@ -38,6 +40,8 @@ interface Props {
   onUpdateWorldBook: (entries: WorldBookEntry[]) => void;
   onUpdateApiConfig: (config: ApiConfig) => void;
   onUpdateTheme: (theme: ThemeColors) => void;
+  onUpdateBootSplash: (cfg: BootSplashConfig) => void;
+  onPreviewBootSplash: (cfg: BootSplashConfig) => void;
   onRestoreState: (state: AppState) => void;
   onUpdateWallet: (balance: number, tx: WalletTransaction) => void;
   onRemoveFavorite: (id: string) => void;
@@ -62,6 +66,8 @@ export const SettingsModal: React.FC<Props> = ({
   onUpdateWorldBook,
   onUpdateApiConfig,
   onUpdateTheme,
+  onUpdateBootSplash,
+  onPreviewBootSplash,
   onRestoreState,
   onUpdateWallet,
   onRemoveFavorite,
@@ -187,6 +193,16 @@ export const SettingsModal: React.FC<Props> = ({
               <ThemeSettingsView
                 theme={state.theme}
                 onUpdateTheme={onUpdateTheme}
+                onClose={onClose}
+              />
+            )}
+
+            {tab === 'boot_splash' && (
+              <BootSplashSettingsView
+                config={state.bootSplash}
+                theme={state.theme}
+                onUpdateConfig={onUpdateBootSplash}
+                onPreviewFullScreen={onPreviewBootSplash}
                 onClose={onClose}
               />
             )}

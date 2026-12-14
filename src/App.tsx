@@ -1,6 +1,6 @@
 import React from 'react';
 import {
-  ApiConfig, AppState, Message, CharacterCard, GroupChat, MemoryEntry, WalletTransaction,
+  ApiConfig, AppState, BootSplashConfig, Message, CharacterCard, GroupChat, MemoryEntry, WalletTransaction,
   CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry, PromptMode, CustomMemeSticker
 } from './types';
 import {
@@ -77,6 +77,10 @@ export default function App() {
   const pendingReplyCountsRef = React.useRef(pendingReplyCounts);
   pendingReplyCountsRef.current = pendingReplyCounts;
   const [apiFallbackNoticeByCharId, setApiFallbackNoticeByCharId] = React.useState<Record<string, string | null>>({});
+  const [previewBootSplash, setPreviewBootSplash] = React.useState<{
+    cfg: BootSplashConfig;
+    nonce: number;
+  } | null>(null);
 
   // 一起听音乐播放器状态
   const [musicModalOpen, setMusicModalOpen] = React.useState(false);
@@ -2515,6 +2519,8 @@ export default function App() {
           onImportWorldBookEntries={handleImportWorldBookEntries}
           onUpdateApiConfig={cfg => handleUpdateApiConfig(cfg)}
           onUpdateTheme={th => setState(prev => ({ ...prev, theme: th }))}
+          onUpdateBootSplash={bootSplash => setState(prev => ({ ...prev, bootSplash }))}
+          onPreviewBootSplash={cfg => setPreviewBootSplash({ cfg, nonce: Date.now() })}
           onRestoreState={restored => setState(restored)}
           onUpdateWallet={(walletBalance, tx) =>
             setState(prev => ({
@@ -2652,7 +2658,15 @@ export default function App() {
         />
       )}
     </PhoneFrame>
-    <BootSplashOverlay />
+    <BootSplashOverlay config={state.bootSplash} />
+    {previewBootSplash && (
+      <BootSplashOverlay
+        key={previewBootSplash.nonce}
+        config={previewBootSplash.cfg}
+        forceShow
+        onComplete={() => setPreviewBootSplash(null)}
+      />
+    )}
     </>
   );
 }

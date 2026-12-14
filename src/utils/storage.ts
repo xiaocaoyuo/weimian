@@ -1,4 +1,4 @@
-import { AppState, CharacterCard, CustomMemeSticker, GroupChat, UserProfile, WorldBookEntry, MemoryEntry, Message, MomentPost, ApiConfig, ModeSamplingPreset, ThemeColors } from '../types';
+import { AppState, BootSplashConfig, BootSplashPresetId, CharacterCard, CustomMemeSticker, GroupChat, UserProfile, WorldBookEntry, MemoryEntry, Message, MomentPost, ApiConfig, ModeSamplingPreset, ThemeColors } from '../types';
 import {
   DEFAULT_WECHAT_CORE_RULES,
   DEFAULT_NOVEL_CORE_RULES,
@@ -281,6 +281,140 @@ export const defaultTheme: ThemeColors = {
   redPacketBlurPx: 0,
 };
 
+export const BOOT_SPLASH_PRESETS: Record<
+  BootSplashPresetId,
+  {
+    label: string;
+    desc: string;
+    isDark: boolean;
+    bgGradientStart: string;
+    bgGradientMid: string;
+    bgGradientEnd: string;
+    bgGradientAngle: number;
+    bgSolidColor: string;
+    titleColor: string;
+    subtitleColor: string;
+    accentColor: string;
+    logoStyle: BootSplashConfig['logoStyle'];
+  }
+> = {
+  aurora_mist: {
+    label: '星雾晨光',
+    desc: '适配白底蓝紫波形 Logo，通透明亮',
+    isDark: false,
+    bgGradientStart: '#eef6ff',
+    bgGradientMid: '#f5eeff',
+    bgGradientEnd: '#e6efff',
+    bgGradientAngle: 145,
+    bgSolidColor: '#eef6ff',
+    titleColor: '#1e293b',
+    subtitleColor: '#64748b',
+    accentColor: '#5b7cfa',
+    logoStyle: 'card',
+  },
+  midnight_pulse: {
+    label: '午夜心脉',
+    desc: '深邃夜空 + 晶透徽章光晕',
+    isDark: true,
+    bgGradientStart: '#060a16',
+    bgGradientMid: '#0f1832',
+    bgGradientEnd: '#0b1024',
+    bgGradientAngle: 165,
+    bgSolidColor: '#09101e',
+    titleColor: '#f8fafc',
+    subtitleColor: '#cbd5e1',
+    accentColor: '#93c5fd',
+    logoStyle: 'card',
+  },
+  lavender_dawn: {
+    label: '微薰粉紫',
+    desc: '与未眠默认主题渐变一脉相承',
+    isDark: false,
+    bgGradientStart: '#cde7ff',
+    bgGradientMid: '#f6d5f7',
+    bgGradientEnd: '#d2dbff',
+    bgGradientAngle: 135,
+    bgSolidColor: '#e8e4ff',
+    titleColor: '#1e293b',
+    subtitleColor: '#475569',
+    accentColor: '#6384f7',
+    logoStyle: 'soft_glow',
+  },
+  pure_white: {
+    label: '极简留白',
+    desc: '纯白融底，波形直浮画面',
+    isDark: false,
+    bgGradientStart: '#ffffff',
+    bgGradientMid: '#f8faff',
+    bgGradientEnd: '#ffffff',
+    bgGradientAngle: 180,
+    bgSolidColor: '#ffffff',
+    titleColor: '#0f172a',
+    subtitleColor: '#64748b',
+    accentColor: '#6384f7',
+    logoStyle: 'blend',
+  },
+};
+
+export const defaultBootSplashConfig: BootSplashConfig = {
+  enabled: true,
+  backgroundMode: 'preset',
+  presetId: 'aurora_mist',
+  bgSolidColor: '#eef6ff',
+  bgGradientStart: '#eef6ff',
+  bgGradientMid: '#f5eeff',
+  bgGradientEnd: '#e6efff',
+  bgGradientAngle: 145,
+  bgImageUrl: '',
+  bgOverlayOpacity: 0.12,
+  titleColor: '#1e293b',
+  subtitleColor: '#64748b',
+  accentColor: '#5b7cfa',
+  fadeInMs: 900,
+  fadeOutMs: 520,
+  easeCurve: 'cubic-bezier(0.16, 1, 0.3, 1)',
+  autoDismiss: false,
+  holdMs: 2400,
+  showLogo: true,
+  logoStyle: 'card',
+  logoSizePx: 128,
+  customLogoUrl: '',
+  brandTitle: '未眠',
+  brandScript: 'Still Awake',
+  brandSubtitle: '夜色再深 · 也有人等你消息',
+};
+
+export function resolveBootSplashBgCss(cfg: BootSplashConfig): string {
+  if (cfg.backgroundMode === 'solid') {
+    return cfg.bgSolidColor || '#eef6ff';
+  }
+  if (cfg.backgroundMode === 'preset') {
+    const p = BOOT_SPLASH_PRESETS[cfg.presetId || 'aurora_mist'] || BOOT_SPLASH_PRESETS.aurora_mist;
+    return `linear-gradient(${p.bgGradientAngle}deg, ${p.bgGradientStart} 0%, ${p.bgGradientMid} 50%, ${p.bgGradientEnd} 100%)`;
+  }
+  return `linear-gradient(${cfg.bgGradientAngle ?? 145}deg, ${cfg.bgGradientStart || '#eef6ff'} 0%, ${cfg.bgGradientMid || '#f5eeff'} 50%, ${cfg.bgGradientEnd || '#e6efff'} 100%)`;
+}
+
+export function syncBootSplashFastCache(cfg?: BootSplashConfig): void {
+  try {
+    if (!cfg) return;
+    const merged: BootSplashConfig = { ...defaultBootSplashConfig, ...cfg };
+    localStorage.setItem(
+      'weimian_boot_splash_cfg_v1',
+      JSON.stringify({
+        enabled: merged.enabled,
+        bgStyle: resolveBootSplashBgCss(merged),
+        titleColor: merged.titleColor,
+        accentColor: merged.accentColor,
+        brandTitle: merged.brandTitle,
+        brandScript: merged.brandScript,
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export const defaultMoments: MomentPost[] = [];
 
 export const defaultInitialMessages: Message[] = [];
@@ -307,6 +441,7 @@ export function getDefaultState(): AppState {
     musicPlayerPos: undefined,
     apiConfig: { ...defaultApiConfig },
     theme: { ...defaultTheme },
+    bootSplash: { ...defaultBootSplashConfig },
     walletBalance: 888.88,
     walletTransactions: [
       {
@@ -600,6 +735,12 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       ...defaultTheme,
       ...(parsed.theme && typeof parsed.theme === 'object' ? (parsed.theme as Partial<ThemeColors>) : {}),
     },
+    bootSplash: {
+      ...defaultBootSplashConfig,
+      ...(parsed.bootSplash && typeof parsed.bootSplash === 'object'
+        ? (parsed.bootSplash as Partial<BootSplashConfig>)
+        : {}),
+    },
   };
 }
 
@@ -757,6 +898,7 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
 }
 
 export async function saveAppStateAsync(state: AppState): Promise<boolean> {
+  syncBootSplashFastCache(state.bootSplash);
   let idbOk = false;
   try {
     await writeIdbState(state);
@@ -790,6 +932,7 @@ export async function saveAppStateAsync(state: AppState): Promise<boolean> {
 }
 
 export function saveAppState(state: AppState): boolean {
+  syncBootSplashFastCache(state.bootSplash);
   void saveAppStateAsync(state);
   try {
     const jsonStr = JSON.stringify(state);

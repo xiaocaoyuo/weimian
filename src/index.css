@@ -233,37 +233,53 @@
   }
 }
 
+@keyframes bootLogoIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.92);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-boot-logo-in {
+  opacity: 0;
+  animation: bootLogoIn var(--boot-fade-in-ms, 900ms) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) 0.05s forwards;
+}
+
 .animate-boot-line-x {
   transform-box: fill-box;
   transform-origin: center;
-  animation: bootLineExpandX 0.95s cubic-bezier(0.22, 1, 0.36, 1) 0.12s both;
+  animation: bootLineExpandX var(--boot-fade-in-ms, 900ms) var(--boot-ease, cubic-bezier(0.22, 1, 0.36, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.22) both;
 }
 
 .animate-boot-line-y {
   transform-origin: top;
-  animation: bootLineExpandY 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.16s both;
+  animation: bootLineExpandY calc(var(--boot-fade-in-ms, 900ms) * 0.9) var(--boot-ease, cubic-bezier(0.22, 1, 0.36, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.16) both;
 }
 
 .animate-boot-corner {
-  animation: bootCornerIn 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.18s both;
+  animation: bootCornerIn calc(var(--boot-fade-in-ms, 900ms) * 0.85) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.12) both;
 }
 
 .animate-moon-orbit {
   stroke-dashoffset: 380;
-  animation: moonOrbitDraw 1.15s cubic-bezier(0.22, 1, 0.36, 1) 0.08s forwards;
+  animation: moonOrbitDraw calc(var(--boot-fade-in-ms, 900ms) * 1.15) var(--boot-ease, cubic-bezier(0.22, 1, 0.36, 1)) 0.08s forwards;
 }
 
 .animate-moon-draw {
   stroke-dasharray: 240;
   stroke-dashoffset: 240;
-  animation: moonDraw 1.05s cubic-bezier(0.22, 1, 0.36, 1) 0.2s forwards;
+  animation: moonDraw calc(var(--boot-fade-in-ms, 900ms) * 1.05) var(--boot-ease, cubic-bezier(0.22, 1, 0.36, 1)) 0.2s forwards;
 }
 
 .animate-moon-star {
   opacity: 0;
   transform-box: fill-box;
   transform-origin: center;
-  animation: moonStarTwinkle 0.55s cubic-bezier(0.16, 1, 0.3, 1) 0.85s forwards;
+  animation: moonStarTwinkle calc(var(--boot-fade-in-ms, 900ms) * 0.65) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.55) forwards;
 }
 
 .animate-moon-halo {
@@ -272,22 +288,22 @@
 
 .animate-weimian-clock {
   opacity: 0;
-  animation: weimianSubIn 0.65s cubic-bezier(0.16, 1, 0.3, 1) 0.2s forwards;
+  animation: weimianSubIn calc(var(--boot-fade-in-ms, 900ms) * 0.72) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.12) forwards;
 }
 
 .animate-weimian-script {
   opacity: 0;
-  animation: weimianScriptIn 0.85s cubic-bezier(0.16, 1, 0.3, 1) 0.45s forwards;
+  animation: weimianScriptIn calc(var(--boot-fade-in-ms, 900ms) * 0.92) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.28) forwards;
 }
 
 .animate-weimian-title {
   opacity: 0;
-  animation: weimianTitleIn 0.78s cubic-bezier(0.16, 1, 0.3, 1) 0.68s forwards;
+  animation: weimianTitleIn calc(var(--boot-fade-in-ms, 900ms) * 0.85) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.44) forwards;
 }
 
 .animate-weimian-sub {
   opacity: 0;
-  animation: weimianSubIn 0.7s cubic-bezier(0.16, 1, 0.3, 1) 0.96s forwards;
+  animation: weimianSubIn calc(var(--boot-fade-in-ms, 900ms) * 0.78) var(--boot-ease, cubic-bezier(0.16, 1, 0.3, 1)) calc(var(--boot-fade-in-ms, 900ms) * 0.62) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -295,6 +311,7 @@
   .animate-view-fade,
   .animate-sheet-slide-up,
   .animate-fade-in,
+  .animate-boot-logo-in,
   .animate-boot-line-x,
   .animate-boot-line-y,
   .animate-boot-corner,

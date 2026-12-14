@@ -449,6 +449,36 @@ export interface ThemeColors {
   redPacketBlurPx?: number;
 }
 
+export type BootSplashPresetId = 'aurora_mist' | 'midnight_pulse' | 'lavender_dawn' | 'pure_white';
+
+export interface BootSplashConfig {
+  enabled: boolean;
+  backgroundMode: 'preset' | 'gradient' | 'solid' | 'image';
+  presetId: BootSplashPresetId;
+  bgSolidColor: string;
+  bgGradientStart: string;
+  bgGradientMid: string;
+  bgGradientEnd: string;
+  bgGradientAngle: number;
+  bgImageUrl?: string;
+  bgOverlayOpacity: number;
+  titleColor: string;
+  subtitleColor: string;
+  accentColor: string;
+  fadeInMs: number;
+  fadeOutMs: number;
+  easeCurve: 'ease-out' | 'cubic-bezier(0.16, 1, 0.3, 1)' | 'cubic-bezier(0.22, 1, 0.36, 1)';
+  autoDismiss: boolean;
+  holdMs: number;
+  showLogo: boolean;
+  logoStyle: 'blend' | 'card' | 'soft_glow';
+  logoSizePx: number;
+  customLogoUrl?: string;
+  brandTitle: string;
+  brandScript: string;
+  brandSubtitle: string;
+}
+
 export interface WalletTransaction {
   id: string;
   title: string;
@@ -529,6 +559,7 @@ export interface AppState {
   callFloatingPos?: { x: number; y: number };
   apiConfig: ApiConfig;
   theme: ThemeColors;
+  bootSplash?: BootSplashConfig;
   walletBalance: number;
   walletTransactions: WalletTransaction[];
   callRecords: CallRecord[];

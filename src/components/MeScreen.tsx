@@ -1,6 +1,6 @@
 import React from 'react';
 import { ApiConfig, AppState, UserProfile } from '../types';
-import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
+import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
 import { compressImageFile } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
 import { resolveThemeBars } from '../utils/themeStyle';
@@ -9,7 +9,7 @@ interface Props {
   state: AppState;
   onUpdateUserProfile: (profile: UserProfile) => void;
   onUpdateApiConfig: (partial: Partial<ApiConfig>) => void;
-  onOpenSettingsTab: (tab: 'character' | 'memory' | 'worldbook' | 'api' | 'sampling' | 'backup' | 'theme' | 'wallet' | 'favorites' | 'workbench' | 'console') => void;
+  onOpenSettingsTab: (tab: 'character' | 'memory' | 'worldbook' | 'api' | 'sampling' | 'backup' | 'theme' | 'boot_splash' | 'wallet' | 'favorites' | 'workbench' | 'console') => void;
 }
 
 export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdateApiConfig, onOpenSettingsTab }) => {
@@ -150,6 +150,27 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               </span>
             </div>
             <ChevronRight className="w-4 h-4 opacity-50" style={{ color: theme.subtitleColor }} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenSettingsTab('boot_splash')}
+            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-7 h-7 rounded-xl bg-indigo-500/12 text-indigo-600 flex items-center justify-center">
+                <Activity className="w-4 h-4" />
+              </div>
+              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+                开机动画设置
+              </span>
+            </div>
+            <div className="flex items-center gap-1 text-xs" style={{ color: theme.subtitleColor }}>
+              <span className="opacity-75">
+                {state.bootSplash?.enabled === false ? '已关闭' : '已开启'}
+              </span>
+              <ChevronRight className="w-4 h-4 opacity-50" />
+            </div>
           </button>
 
           <button
@@ -367,6 +388,18 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               </div>
             )}
           </div>
+        </div>
+
+        {/* APP 品牌标识落款 */}
+        <div className="pt-2 pb-4 flex items-center justify-center gap-2 opacity-75">
+          <img
+            src={state.bootSplash?.customLogoUrl || '/app-logo.png'}
+            alt="未眠"
+            className="w-5 h-5 rounded-md object-contain bg-white/90 p-0.5 shadow-2xs"
+          />
+          <span className="text-[11px] tracking-[0.14em]" style={{ color: theme.subtitleColor }}>
+            未眠 · Still Awake
+          </span>
         </div>
       </div>
 

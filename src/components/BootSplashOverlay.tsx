@@ -1,14 +1,43 @@
 import React from 'react';
+import { BootSplashConfig } from '../types';
 import { sounds } from '../utils/audio';
+import { defaultBootSplashConfig, hexToRgba, resolveBootSplashBgCss } from '../utils/storage';
 
 interface Props {
+  config?: BootSplashConfig;
+  forceShow?: boolean;
   onComplete?: () => void;
 }
 
-export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
+export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, onComplete }) => {
+  const cfg = React.useMemo<BootSplashConfig>(
+    () => ({ ...defaultBootSplashConfig, ...(config || {}) }),
+    [config]
+  );
+
   const [fadingOut, setFadingOut] = React.useState(false);
-  const [unmounted, setUnmounted] = React.useState(false);
+  const [unmounted, setUnmounted] = React.useState(() => {
+    if (forceShow) return false;
+    if (config && config.enabled === false) return true;
+    try {
+      const raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
+      if (raw) {
+        const fast = JSON.parse(raw);
+        if (fast && fast.enabled === false) return true;
+      }
+    } catch {
+      // ignore
+    }
+    return false;
+  });
+  const [logoLoadError, setLogoLoadError] = React.useState(false);
   const doneRef = React.useRef(false);
+
+  React.useEffect(() => {
+    if (!forceShow && config && config.enabled === false && !fadingOut) {
+      setUnmounted(true);
+    }
+  }, [forceShow, config, fadingOut]);
 
   const [clockText] = React.useState(() => {
     const now = new Date();
@@ -16,6 +45,10 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
     const mm = String(now.getMinutes()).padStart(2, '0');
     return `${hh}:${mm}`;
   });
+
+  const fadeInMs = Math.max(200, Math.min(3500, cfg.fadeInMs || 900));
+  const fadeOutMs = Math.max(200, Math.min(1800, cfg.fadeOutMs || 520));
+  const holdMs = Math.max(400, Math.min(8000, cfg.holdMs || 2400));
 
   const triggerExit = React.useCallback(() => {
     if (doneRef.current) return;
@@ -25,8 +58,17 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
     window.setTimeout(() => {
       setUnmounted(true);
       onComplete?.();
-    }, 520);
-  }, [onComplete]);
+    }, fadeOutMs);
+  }, [fadeOutMs, onComplete]);
+
+  React.useEffect(() => {
+    if (unmounted || !cfg.autoDismiss) return;
+    const totalWait = fadeInMs + holdMs;
+    const timer = window.setTimeout(() => {
+      triggerExit();
+    }, totalWait);
+    return () => window.clearTimeout(timer);
+  }, [unmounted, cfg.autoDismiss, fadeInMs, holdMs, triggerExit]);
 
   const handleKeyDown = React.useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -40,24 +82,47 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
 
   if (unmounted) return null;
 
+  const accent = cfg.accentColor || '#5b7cfa';
+  const titleColor = cfg.titleColor || '#1e293b';
+  const subtitleColor = cfg.subtitleColor || '#64748b';
+  const bgCss = resolveBootSplashBgCss(cfg);
+  const hasBgImage = cfg.backgroundMode === 'image' && Boolean(cfg.bgImageUrl);
+  const logoSrc = cfg.customLogoUrl || '/app-logo.png';
+  const logoSize = Math.max(72, Math.min(200, cfg.logoSizePx || 128));
+
+  const cssVars = {
+    '--boot-fade-in-ms': `${fadeInMs}ms`,
+    '--boot-ease': cfg.easeCurve || 'cubic-bezier(0.16, 1, 0.3, 1)',
+  } as React.CSSProperties;
+
   return (
     <div
       onClick={triggerExit}
       onKeyDown={handleKeyDown}
       role="button"
       tabIndex={0}
-      aria-label="未眠开机界面，点击进入"
-      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-all duration-500 ease-out cursor-pointer px-6 sm:px-10 outline-none ${
+      aria-label={`${cfg.brandTitle || '未眠'}开机动画，点击进入`}
+      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-all cursor-pointer px-6 sm:px-10 outline-none ${
         fadingOut ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
+        ...cssVars,
+        transitionDuration: `${fadeOutMs}ms`,
+        transitionTimingFunction: cfg.easeCurve || 'cubic-bezier(0.16, 1, 0.3, 1)',
         paddingTop: 'max(28px, env(safe-area-inset-top, 28px))',
         paddingBottom: 'max(28px, env(safe-area-inset-bottom, 28px))',
-        background:
-          'radial-gradient(ellipse 78% 52% at 50% 42%, rgba(148, 197, 248, 0.13) 0%, rgba(30, 41, 59, 0.2) 48%, transparent 78%), linear-gradient(180deg, #050811 0%, #09101e 52%, #05070e 100%)',
+        background: hasBgImage ? `url(${cfg.bgImageUrl}) center/cover no-repeat` : bgCss,
       }}
     >
-      {/* 全屏极简星轨几何背景线条（无手机边框，自适应任意屏幕） */}
+      {/* 自定义背景图片时的柔光/暗色遮罩 */}
+      {hasBgImage && (cfg.bgOverlayOpacity ?? 0) > 0 && (
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{ backgroundColor: `rgba(10, 15, 28, ${cfg.bgOverlayOpacity})` }}
+        />
+      )}
+
+      {/* 与波形月牙 Logo 呼应的细线背景轨 */}
       <svg
         viewBox="0 0 1000 1000"
         preserveAspectRatio="xMidYMid slice"
@@ -67,61 +132,58 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
       >
         <defs>
           <linearGradient id="bootHorizonLine" x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop offset="0%" stopColor="rgba(186,230,253,0)" />
-            <stop offset="30%" stopColor="rgba(186,230,253,0.16)" />
-            <stop offset="50%" stopColor="rgba(224,242,254,0.28)" />
-            <stop offset="70%" stopColor="rgba(186,230,253,0.16)" />
-            <stop offset="100%" stopColor="rgba(186,230,253,0)" />
+            <stop offset="0%" stopColor={hexToRgba(accent, 0)} />
+            <stop offset="32%" stopColor={hexToRgba(accent, 0.16)} />
+            <stop offset="50%" stopColor={hexToRgba(accent, 0.32)} />
+            <stop offset="68%" stopColor={hexToRgba(accent, 0.16)} />
+            <stop offset="100%" stopColor={hexToRgba(accent, 0)} />
           </linearGradient>
           <linearGradient id="bootVerticalAxis" x1="0%" y1="0%" x2="0%" y2="100%">
-            <stop offset="0%" stopColor="rgba(186,230,253,0)" />
-            <stop offset="50%" stopColor="rgba(186,230,253,0.14)" />
-            <stop offset="100%" stopColor="rgba(186,230,253,0)" />
+            <stop offset="0%" stopColor={hexToRgba(accent, 0)} />
+            <stop offset="50%" stopColor={hexToRgba(accent, 0.14)} />
+            <stop offset="100%" stopColor={hexToRgba(accent, 0)} />
           </linearGradient>
         </defs>
 
-        <line x1="60" y1="500" x2="940" y2="500" stroke="url(#bootHorizonLine)" strokeWidth="0.8" />
+        <line x1="60" y1="500" x2="940" y2="500" stroke="url(#bootHorizonLine)" strokeWidth="0.9" />
         <line x1="500" y1="80" x2="500" y2="920" stroke="url(#bootVerticalAxis)" strokeWidth="0.7" />
-
         <circle
           cx="500"
           cy="500"
-          r="260"
-          stroke="rgba(186, 230, 253, 0.08)"
-          strokeWidth="0.75"
+          r="250"
+          stroke={hexToRgba(accent, 0.12)}
+          strokeWidth="0.8"
           strokeDasharray="6 10"
         />
         <circle
           cx="500"
           cy="500"
-          r="380"
-          stroke="rgba(199, 210, 254, 0.06)"
-          strokeWidth="0.75"
-        />
-        <path
-          d="M 140 760 Q 500 320 860 240"
-          stroke="rgba(186, 230, 253, 0.09)"
+          r="370"
+          stroke={hexToRgba(accent, 0.08)}
           strokeWidth="0.75"
         />
       </svg>
 
-      {/* 四角极细建筑标尺线 */}
+      {/* 四角极细标尺线 */}
       <div className="absolute inset-4 sm:inset-8 pointer-events-none animate-boot-corner">
-        <div className="absolute top-0 left-0 w-5 h-[1px] bg-sky-200/25" />
-        <div className="absolute top-0 left-0 w-[1px] h-5 bg-sky-200/25" />
-        <div className="absolute top-0 right-0 w-5 h-[1px] bg-sky-200/25" />
-        <div className="absolute top-0 right-0 w-[1px] h-5 bg-sky-200/25" />
-        <div className="absolute bottom-0 left-0 w-5 h-[1px] bg-sky-200/25" />
-        <div className="absolute bottom-0 left-0 w-[1px] h-5 bg-sky-200/25" />
-        <div className="absolute bottom-0 right-0 w-5 h-[1px] bg-sky-200/25" />
-        <div className="absolute bottom-0 right-0 w-[1px] h-5 bg-sky-200/25" />
+        <div className="absolute top-0 left-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute top-0 left-0 w-[1px] h-5" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute top-0 right-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute top-0 right-0 w-[1px] h-5" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute bottom-0 left-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute bottom-0 left-0 w-[1px] h-5" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute bottom-0 right-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
+        <div className="absolute bottom-0 right-0 w-[1px] h-5" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
       </div>
 
-      {/* 顶部极简时间与夜序 */}
+      {/* 顶部极简时间 */}
       <header className="relative z-10 flex flex-col items-center pt-2 animate-weimian-clock">
-        <div className="flex items-center gap-2.5 text-[11px] tracking-[0.26em] text-sky-100/60 tabular-nums">
+        <div
+          className="flex items-center gap-2.5 text-[11px] tracking-[0.26em] tabular-nums"
+          style={{ color: subtitleColor }}
+        >
           <span>{clockText}</span>
-          <span aria-hidden="true" className="text-sky-200/35">·</span>
+          <span aria-hidden="true" style={{ opacity: 0.45 }}>·</span>
           <span
             style={{
               fontFamily: '"Cormorant Garamond", Georgia, serif',
@@ -129,136 +191,141 @@ export const BootSplashOverlay: React.FC<Props> = ({ onComplete }) => {
               letterSpacing: '0.14em',
             }}
           >
-            Midnight Nocturne
+            Midnight Pulse
           </span>
         </div>
-        <div className="w-[1px] h-6 bg-gradient-to-b from-sky-200/30 to-transparent mt-3 animate-boot-line-y" />
+        <div
+          className="w-[1px] h-6 mt-3 animate-boot-line-y"
+          style={{ background: `linear-gradient(to bottom, ${hexToRgba(accent, 0.45)}, transparent)` }}
+        />
       </header>
 
-      {/* 中央主视觉焦点 */}
+      {/* 中央主视觉焦点（适配用户波形月牙 Logo 与字体定制） */}
       <main className="relative z-10 flex flex-col items-center justify-center text-center my-auto px-4 max-w-xl w-full">
-        <div className="relative flex items-center justify-center mb-2">
-          <div
-            className="w-48 h-48 sm:w-56 sm:h-56 rounded-full absolute pointer-events-none blur-3xl animate-moon-halo"
+        {cfg.showLogo && !logoLoadError && (
+          <div className="relative flex items-center justify-center mb-5 animate-boot-logo-in">
+            <div
+              className="rounded-full absolute pointer-events-none blur-3xl animate-moon-halo"
+              style={{
+                width: `${logoSize * 1.55}px`,
+                height: `${logoSize * 1.55}px`,
+                background: `radial-gradient(circle, ${hexToRgba(accent, 0.28)} 0%, ${hexToRgba(accent, 0.08)} 56%, transparent 78%)`,
+              }}
+            />
+
+            {cfg.logoStyle === 'card' ? (
+              <div
+                className="relative z-10 rounded-[28px] bg-white/95 border border-white/90 p-2.5 flex items-center justify-center overflow-hidden"
+                style={{
+                  width: `${logoSize}px`,
+                  height: `${logoSize}px`,
+                  boxShadow: `0 18px 44px ${hexToRgba(accent, 0.22)}, inset 0 1px 0 rgba(255,255,255,0.9)`,
+                }}
+              >
+                <img
+                  src={logoSrc}
+                  alt={cfg.brandTitle || '未眠 Logo'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoLoadError(true)}
+                  className="w-full h-full object-contain"
+                />
+              </div>
+            ) : cfg.logoStyle === 'soft_glow' ? (
+              <div
+                className="relative z-10 rounded-full overflow-hidden flex items-center justify-center bg-white/85"
+                style={{
+                  width: `${logoSize}px`,
+                  height: `${logoSize}px`,
+                  boxShadow: `0 0 38px ${hexToRgba(accent, 0.24)}`,
+                  maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
+                  WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
+                }}
+              >
+                <img
+                  src={logoSrc}
+                  alt={cfg.brandTitle || '未眠 Logo'}
+                  referrerPolicy="no-referrer"
+                  onError={() => setLogoLoadError(true)}
+                  className="w-[88%] h-[88%] object-contain"
+                />
+              </div>
+            ) : (
+              <img
+                src={logoSrc}
+                alt={cfg.brandTitle || '未眠 Logo'}
+                referrerPolicy="no-referrer"
+                onError={() => setLogoLoadError(true)}
+                className="relative z-10 object-contain"
+                style={{
+                  width: `${logoSize}px`,
+                  height: `${logoSize}px`,
+                  mixBlendMode: 'multiply',
+                }}
+              />
+            )}
+          </div>
+        )}
+
+        {(cfg.brandScript || '').trim() && (
+          <p
+            className="animate-weimian-script leading-tight"
             style={{
-              background:
-                'radial-gradient(circle, rgba(186, 230, 253, 0.22) 0%, rgba(165, 180, 252, 0.08) 56%, transparent 76%)',
-            }}
-          />
-
-          <svg
-            viewBox="0 0 180 120"
-            className="w-40 h-28 sm:w-48 sm:h-32 relative z-10 overflow-visible"
-            fill="none"
-            aria-hidden="true"
-          >
-            <defs>
-              <linearGradient id="weimianMoonStroke" x1="15%" y1="10%" x2="88%" y2="90%">
-                <stop offset="0%" stopColor="#f8fafc" />
-                <stop offset="55%" stopColor="#bae6fd" />
-                <stop offset="100%" stopColor="#c7d2fe" />
-              </linearGradient>
-              <linearGradient id="weimianInnerHorizon" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="rgba(186,230,253,0)" />
-                <stop offset="50%" stopColor="rgba(186,230,253,0.45)" />
-                <stop offset="100%" stopColor="rgba(186,230,253,0)" />
-              </linearGradient>
-            </defs>
-
-            <line
-              x1="6"
-              y1="60"
-              x2="174"
-              y2="60"
-              stroke="url(#weimianInnerHorizon)"
-              strokeWidth="0.75"
-              className="animate-boot-line-x"
-            />
-            <circle
-              cx="90"
-              cy="60"
-              r="46"
-              stroke="rgba(186, 230, 253, 0.22)"
-              strokeWidth="0.85"
-              strokeDasharray="380"
-              className="animate-moon-orbit"
-            />
-            <circle
-              cx="90"
-              cy="60"
-              r="58"
-              stroke="rgba(255, 255, 255, 0.08)"
-              strokeWidth="0.65"
-            />
-
-            <path
-              d="M 98 34 A 26 26 0 1 0 116 72 A 20 20 0 1 1 98 34 Z"
-              stroke="url(#weimianMoonStroke)"
-              strokeWidth="1.65"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              fill="rgba(224, 242, 254, 0.08)"
-              className="animate-moon-draw"
-            />
-
-            <path
-              d="M 110 41 L 110 51 M 105 46 L 115 46"
-              stroke="#fef3c7"
-              strokeWidth="1.35"
-              strokeLinecap="round"
-              className="animate-moon-star"
-            />
-          </svg>
-        </div>
-
-        <p
-          className="animate-weimian-script text-sky-100/90 leading-tight"
-          style={{
-            fontFamily: '"Great Vibes", "Cormorant Garamond", "Snell Roundhand", Georgia, serif',
-            fontStyle: 'italic',
-            fontSize: 'clamp(2.1rem, 6.5vw, 3.25rem)',
-            textShadow: '0 0 24px rgba(186, 230, 253, 0.28)',
-          }}
-        >
-          Still Awake
-        </p>
-
-        <div className="flex items-center justify-center gap-3 w-full max-w-[220px] my-3.5 animate-boot-line-x">
-          <div className="flex-1 h-[1px] bg-gradient-to-r from-transparent to-sky-200/45" />
-          <div className="w-1.5 h-1.5 rotate-45 border border-sky-200/60" />
-          <div className="flex-1 h-[1px] bg-gradient-to-l from-transparent to-sky-200/45" />
-        </div>
-
-        <h1
-          className="font-semibold text-white tracking-[0.48em] pl-[0.48em] animate-weimian-title"
-          style={{
-            fontSize: 'clamp(1.95rem, 5.5vw, 2.65rem)',
-            fontFamily: '"Songti SC", "Noto Serif SC", "STSong", "PingFang SC", serif',
-            textShadow: '0 0 32px rgba(186, 230, 253, 0.34)',
-          }}
-        >
-          未眠
-        </h1>
-
-        <div className="mt-3.5 flex flex-col items-center gap-1.5 animate-weimian-sub">
-          <span
-            className="text-sky-200/65 text-xs sm:text-sm tracking-[0.22em]"
-            style={{
-              fontFamily: '"Cormorant Garamond", Georgia, serif',
+              color: accent,
+              fontFamily: '"Great Vibes", "Cormorant Garamond", "Snell Roundhand", Georgia, serif',
               fontStyle: 'italic',
+              fontSize: 'clamp(2.05rem, 6.2vw, 3.1rem)',
+              textShadow: `0 0 24px ${hexToRgba(accent, 0.26)}`,
             }}
           >
-            Always here through the quiet hours
-          </span>
-          <p className="text-[11px] sm:text-xs tracking-[0.24em] text-slate-300/75">
-            夜色再深 · 也有人等你消息
+            {cfg.brandScript}
           </p>
+        )}
+
+        <div className="flex items-center justify-center gap-3 w-full max-w-[220px] my-3 animate-boot-line-x">
+          <div
+            className="flex-1 h-[1px]"
+            style={{ background: `linear-gradient(to right, transparent, ${hexToRgba(accent, 0.52)})` }}
+          />
+          <div className="w-1.5 h-1.5 rotate-45 border" style={{ borderColor: hexToRgba(accent, 0.7) }} />
+          <div
+            className="flex-1 h-[1px]"
+            style={{ background: `linear-gradient(to left, transparent, ${hexToRgba(accent, 0.52)})` }}
+          />
         </div>
+
+        {(cfg.brandTitle || '').trim() && (
+          <h1
+            className="font-semibold tracking-[0.46em] pl-[0.46em] animate-weimian-title"
+            style={{
+              color: titleColor,
+              fontSize: 'clamp(1.9rem, 5.2vw, 2.55rem)',
+              fontFamily: '"Songti SC", "Noto Serif SC", "STSong", "PingFang SC", serif',
+              textShadow: `0 0 28px ${hexToRgba(accent, 0.22)}`,
+            }}
+          >
+            {cfg.brandTitle}
+          </h1>
+        )}
+
+        {(cfg.brandSubtitle || '').trim() && (
+          <p
+            className="mt-3 text-[11px] sm:text-xs tracking-[0.22em] animate-weimian-sub"
+            style={{ color: subtitleColor }}
+          >
+            {cfg.brandSubtitle}
+          </p>
+        )}
       </main>
 
-      {/* 底部对称细线收尾 */}
-      <footer className="relative z-10 flex flex-col items-center pb-1 animate-weimian-sub" aria-hidden="true">
-        <div className="w-[1px] h-6 bg-gradient-to-t from-sky-200/30 to-transparent" />
+      {/* 底部收尾与轻触提示 */}
+      <footer className="relative z-10 flex flex-col items-center gap-2 pb-1 animate-weimian-sub">
+        <span className="text-[10px] tracking-[0.2em] opacity-60" style={{ color: subtitleColor }}>
+          {cfg.autoDismiss ? '轻触屏幕跳过' : '轻触任意处进入'}
+        </span>
+        <div
+          className="w-[1px] h-5"
+          style={{ background: `linear-gradient(to top, ${hexToRgba(accent, 0.42)}, transparent)` }}
+        />
       </footer>
     </div>
   );
