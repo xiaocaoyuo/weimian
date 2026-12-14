@@ -996,6 +996,11 @@ export const CharacterCardView: React.FC<Props> = ({
                       className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
                     >
                       <option value="">跟随全局 MiniMax 语音默认音色</option>
+                      {(apiConfig?.minimaxCustomVoices || []).map(cv => (
+                        <option key={`char_custom_${cv.voice_id}`} value={cv.voice_id}>
+                          [自定义] {cv.voice_name} ({cv.voice_id})
+                        </option>
+                      ))}
                       {minimaxVoices.map(v => (
                         <option key={v.voice_id} value={v.voice_id}>
                           {v.voice_name} ({v.category}) - {v.voice_id}
@@ -1029,13 +1034,19 @@ export const CharacterCardView: React.FC<Props> = ({
               <div className="grid grid-cols-1 gap-2.5">
                 <div>
                   <label className="text-[11px] font-medium text-slate-600 block mb-1">
-                    自定义音色 ID
+                    {effectiveProvider === 'minimax'
+                      ? '自定义 MiniMax 音色 ID（填写后优先使用）'
+                      : '自定义音色 ID'}
                   </label>
                   <input
                     type="text"
                     value={formData.customVoiceId || ''}
                     onChange={e => handleChange('customVoiceId', e.target.value)}
-                    placeholder="例如：zh-HK-WanLungNeural / ja-JP-NanamiNeural / 个人复刻音色ID"
+                    placeholder={
+                      effectiveProvider === 'minimax'
+                        ? '填入 MiniMax 复刻/自定义 Voice ID（如 moss_audio_xxx，填写后优先于上方列表）'
+                        : '例如：zh-HK-WanLungNeural / ja-JP-NanamiNeural / 个人复刻音色ID'
+                    }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 font-mono"
                   />
                 </div>

@@ -307,7 +307,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           <div
             className="rounded-2xl border border-black/10 relative overflow-hidden"
             style={{
-              padding: `${Math.min(12, current.appContentPaddingPx ?? 0)}px`,
+              padding: `${Math.min(12, current.appContentPaddingPx ?? 5)}px`,
             }}
           >
             <div
@@ -929,14 +929,14 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             <div>
               <div className="flex justify-between text-[11px] mb-1">
                 <span className="text-slate-600">内容内边距:</span>
-                <span className="font-mono font-bold text-indigo-600">{current.appContentPaddingPx ?? 0}px</span>
+                <span className="font-mono font-bold text-indigo-600">{current.appContentPaddingPx ?? 5}px</span>
               </div>
               <input
                 type="range"
                 min={0}
                 max={24}
                 step={1}
-                value={current.appContentPaddingPx ?? 0}
+                value={current.appContentPaddingPx ?? 5}
                 onChange={e => applyUpdate({ appContentPaddingPx: Number(e.target.value) })}
                 className="w-full accent-indigo-600 cursor-pointer"
               />

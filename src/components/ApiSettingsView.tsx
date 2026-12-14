@@ -50,6 +50,10 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     minimaxEndpoint: config.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
     minimaxModel: config.minimaxModel || 'speech-02-hd',
     minimaxVoiceId: config.minimaxVoiceId || 'male-qn-qingse',
+    minimaxCustomVoiceId:
+      config.minimaxCustomVoiceId ||
+      (config.ttsProvider === 'minimax' ? config.ttsCustomVoiceId || '' : ''),
+    minimaxCustomVoices: Array.isArray(config.minimaxCustomVoices) ? config.minimaxCustomVoices : [],
     minimaxSpeed: config.minimaxSpeed ?? 1.0,
     minimaxPitch: config.minimaxPitch ?? 0,
     minimaxEmotion: config.minimaxEmotion || 'auto',
@@ -67,9 +71,10 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     imageModel: config.imageModel || 'flux',
     imageSize: config.imageSize || '768x1024',
     enableTestAssistant: Boolean(config.enableTestAssistant),
-    enableProactiveMessage: config.enableProactiveMessage !== false,
+    enableProactiveMessage: Boolean(config.enableProactiveMessage),
     proactiveIntervalMinutes: config.proactiveIntervalMinutes || 15,
   });
+  const [customMmVoiceLabel, setCustomMmVoiceLabel] = React.useState('');
   const [activeTab, setActiveTab] = React.useState<'chat' | 'voice' | 'vision'>('chat');
   const [testing, setTesting] = React.useState(false);
   const [fetchingModels, setFetchingModels] = React.useState(false);
@@ -540,6 +545,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                 <span className="text-slate-500 py-0.5">常用预设:</span>
                 <button
                   type="button"
+                  onClick={() => applyQuickPreset({ type: 'openai', url: 'https://shufulei.org/v1', model: '' })}
+                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
+                >
+                  舒芙蕾
+                </button>
+                <button
+                  type="button"
                   onClick={() => applyQuickPreset({ type: 'openai', url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' })}
                   className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
                 >
@@ -997,7 +1009,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[11px] font-semibold text-slate-700">
-                      音色列表 ({minimaxVoices.length} 个已加载)
+                      音色列表 ({minimaxVoices.length + (formData.minimaxCustomVoices?.length || 0)} 个可用)
                     </label>
                     <button
                       type="button"
@@ -1015,17 +1027,157 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                       setFormData(prev => ({
                         ...prev,
                         minimaxVoiceId: e.target.value,
-                        ttsCustomVoiceId: '',
+                        minimaxCustomVoiceId: '',
+                        ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? '' : prev.ttsCustomVoiceId,
                       }))
                     }
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500"
                   >
+                    {(formData.minimaxCustomVoices || []).map(cv => (
+                      <option key={`custom_${cv.voice_id}`} value={cv.voice_id}>
+                        [自定义] {cv.voice_name} ({cv.voice_id})
+                      </option>
+                    ))}
                     {minimaxVoices.map(v => (
                       <option key={v.voice_id} value={v.voice_id}>
                         [{v.category === 'cloning' ? '复刻' : v.category === 'generation' ? '生成' : '系统'}] {v.voice_name} ({v.voice_id})
                       </option>
                     ))}
                   </select>
+                </div>
+
+                {/* MiniMax 自定义音色填写与收藏（填写后直接优先于上方列表生效） */}
+                <div className="p-3 rounded-2xl bg-white/75 border border-white/90 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      自定义音色 ID (填写后优先使用)
+                    </label>
+                    {formData.minimaxCustomVoiceId?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setFormData(prev => ({
+                            ...prev,
+                            minimaxCustomVoiceId: '',
+                            ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? '' : prev.ttsCustomVoiceId,
+                          }))
+                        }
+                        className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                      >
+                        清空并使用上方列表
+                      </button>
+                    )}
+                  </div>
+
+                  <input
+                    type="text"
+                    value={formData.minimaxCustomVoiceId || ''}
+                    onChange={e => {
+                      const val = e.target.value;
+                      setFormData(prev => ({
+                        ...prev,
+                        minimaxCustomVoiceId: val,
+                        ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? val : prev.ttsCustomVoiceId,
+                      }));
+                    }}
+                    placeholder="填写自定义/复刻 Voice ID（例如 moss_audio_xxx 或任意自定义音色 ID）"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={customMmVoiceLabel}
+                      onChange={e => setCustomMmVoiceLabel(e.target.value)}
+                      placeholder="音色备注名（选填，方便区分）"
+                      className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={!formData.minimaxCustomVoiceId?.trim()}
+                      onClick={() => {
+                        const vid = formData.minimaxCustomVoiceId?.trim();
+                        if (!vid) return;
+                        const vname = customMmVoiceLabel.trim() || vid;
+                        setFormData(prev => {
+                          const existing = prev.minimaxCustomVoices || [];
+                          const nextList = [
+                            { voice_id: vid, voice_name: vname },
+                            ...existing.filter(item => item.voice_id !== vid),
+                          ];
+                          return {
+                            ...prev,
+                            minimaxVoiceId: vid,
+                            minimaxCustomVoiceId: vid,
+                            minimaxCustomVoices: nextList,
+                          };
+                        });
+                        setCustomMmVoiceLabel('');
+                        setTtsStatusMsg(`已将自定义音色「${vname}」添加到常用列表并设为当前使用音色`);
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
+                    >
+                      <BookmarkPlus className="w-3.5 h-3.5" />
+                      <span>添加到列表</span>
+                    </button>
+                  </div>
+
+                  {(formData.minimaxCustomVoices?.length || 0) > 0 && (
+                    <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {(formData.minimaxCustomVoices || []).map(cv => {
+                        const active =
+                          (formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId) === cv.voice_id;
+                        return (
+                          <div
+                            key={cv.voice_id}
+                            className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg border text-[10px] ${
+                              active
+                                ? 'bg-blue-50 border-blue-300 text-blue-700 font-medium'
+                                : 'bg-white border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormData(prev => ({
+                                  ...prev,
+                                  minimaxVoiceId: cv.voice_id,
+                                  minimaxCustomVoiceId: cv.voice_id,
+                                  ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? cv.voice_id : prev.ttsCustomVoiceId,
+                                }))
+                              }
+                              className="cursor-pointer truncate max-w-[140px]"
+                              title={`${cv.voice_name} (${cv.voice_id})`}
+                            >
+                              {cv.voice_name}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFormData(prev => ({
+                                  ...prev,
+                                  minimaxCustomVoices: (prev.minimaxCustomVoices || []).filter(
+                                    item => item.voice_id !== cv.voice_id
+                                  ),
+                                }))
+                              }
+                              className="p-0.5 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-500 cursor-pointer"
+                              aria-label="删除自定义音色"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="text-[10px] text-slate-500">
+                    当前实际发送 Voice ID：
+                    <span className="font-mono font-semibold text-blue-700 ml-1">
+                      {formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId || 'male-qn-qingse'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* 语速、音调与情绪情感 */}
@@ -1192,35 +1344,37 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               </div>
             )}
 
-            {/* 自定义音色 ID 输入（EdgeTTS / MiniMax 语音 / Custom 通用覆盖） */}
+            {/* 自定义音色 ID 输入（EdgeTTS / Custom 通用覆盖）+ 语音试听卡片 */}
             {(formData.ttsProvider || 'edge') !== 'browser' && (
               <div className={cardClass}>
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-semibold text-slate-700">
-                      自定义音色 ID (Custom Voice ID · 选填覆盖)
-                    </label>
-                    {formData.ttsCustomVoiceId?.trim() && (
-                      <button
-                        type="button"
-                        onClick={() => handleChange('ttsCustomVoiceId', '')}
-                        className="text-[10px] text-rose-500 hover:underline cursor-pointer"
-                      >
-                        清空使用上方选择
-                      </button>
-                    )}
+                {formData.ttsProvider !== 'minimax' && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs font-semibold text-slate-700">
+                        自定义音色 ID (Custom Voice ID · 选填覆盖)
+                      </label>
+                      {formData.ttsCustomVoiceId?.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => handleChange('ttsCustomVoiceId', '')}
+                          className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                        >
+                          清空使用上方选择
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={formData.ttsCustomVoiceId || ''}
+                      onChange={e => handleChange('ttsCustomVoiceId', e.target.value)}
+                      placeholder="填入任意自定义/复刻 Voice ID（填写后优先于上方列表）..."
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                    />
                   </div>
-                  <input
-                    type="text"
-                    value={formData.ttsCustomVoiceId || ''}
-                    onChange={e => handleChange('ttsCustomVoiceId', e.target.value)}
-                    placeholder="填入任意自定义/复刻 Voice ID（填写后优先于上方列表）..."
-                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
-                  />
-                </div>
+                )}
 
                 {/* 语音试听卡片 */}
-                <div className="pt-2 border-t border-white/60 space-y-2">
+                <div className={formData.ttsProvider !== 'minimax' ? 'pt-2 border-t border-white/60 space-y-2' : 'space-y-2'}>
                   <label className="text-[11px] font-semibold text-slate-700 block">音色试听测试</label>
                   <div className="flex items-center gap-2">
                     <input

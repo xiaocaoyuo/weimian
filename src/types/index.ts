@@ -337,6 +337,8 @@ export interface ApiConfig {
   minimaxEndpoint?: string;
   minimaxModel?: string;
   minimaxVoiceId?: string;
+  minimaxCustomVoiceId?: string;
+  minimaxCustomVoices?: { voice_id: string; voice_name: string }[];
   minimaxSpeed?: number;
   minimaxPitch?: number;
   minimaxEmotion?: string;

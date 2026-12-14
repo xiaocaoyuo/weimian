@@ -106,13 +106,30 @@ export function resolveCharacterVoiceConfig(
 ): ResolvedVoiceConfig {
   if (!character) return apiConfig;
   const provider = character.ttsProvider || apiConfig.ttsProvider || 'edge';
-  const hasCharVoiceOverride = Boolean(character.voiceId?.trim() || character.customVoiceId?.trim() || character.ttsProvider);
+  const charCustomVoice = character.customVoiceId?.trim() || '';
+  const charPickedVoice = character.voiceId?.trim() || '';
+  const hasCharVoiceChoice = Boolean(charCustomVoice || charPickedVoice);
 
-  const resolvedCustomVoiceId = character.customVoiceId?.trim()
-    ? character.customVoiceId.trim()
-    : hasCharVoiceOverride
+  const globalMmCustom =
+    apiConfig.minimaxCustomVoiceId?.trim() ||
+    (apiConfig.ttsProvider === 'minimax' ? apiConfig.ttsCustomVoiceId?.trim() || '' : '');
+
+  const resolvedCustomVoiceId = charCustomVoice
+    ? charCustomVoice
+    : hasCharVoiceChoice
       ? ''
-      : apiConfig.ttsCustomVoiceId || '';
+      : provider === 'minimax'
+        ? globalMmCustom || apiConfig.ttsCustomVoiceId?.trim() || ''
+        : apiConfig.ttsCustomVoiceId?.trim() || '';
+
+  const resolvedMinimaxCustomVoice =
+    provider === 'minimax'
+      ? charCustomVoice
+        ? charCustomVoice
+        : charPickedVoice
+          ? ''
+          : globalMmCustom
+      : apiConfig.minimaxCustomVoiceId?.trim() || '';
 
   const langCode = character.voiceLanguage;
   const fallbackEdgeByLang =
@@ -145,15 +162,15 @@ export function resolveCharacterVoiceConfig(
       : '';
 
   const resolvedEdgeVoice =
-    provider === 'edge' && character.voiceId?.trim()
-      ? character.voiceId.trim()
+    provider === 'edge' && charPickedVoice
+      ? charPickedVoice
       : langMatchPrefix && !edgeLower.startsWith(langMatchPrefix)
         ? fallbackEdgeByLang
         : apiConfig.edgeVoice || fallbackEdgeByLang;
 
   const resolvedMinimaxVoice =
-    provider === 'minimax' && character.voiceId?.trim()
-      ? character.voiceId.trim()
+    provider === 'minimax' && charPickedVoice
+      ? charPickedVoice
       : apiConfig.minimaxVoiceId || 'male-qn-qingse';
 
   return {
@@ -163,6 +180,7 @@ export function resolveCharacterVoiceConfig(
     edgeRate: character.voiceRate || apiConfig.edgeRate || '+0%',
     edgePitch: character.voicePitch || apiConfig.edgePitch || '+0Hz',
     minimaxVoiceId: resolvedMinimaxVoice,
+    minimaxCustomVoiceId: resolvedMinimaxCustomVoice,
     ttsCustomVoiceId: resolvedCustomVoiceId,
     _voiceLanguage: character.voiceLanguage,
   };
@@ -986,7 +1004,11 @@ class SoundEffects {
     if (provider === 'minimax') {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 18000);
-      const targetMmVoice = customVoiceId || config?.minimaxVoiceId || 'male-qn-qingse';
+      const targetMmVoice =
+        config?.minimaxCustomVoiceId?.trim() ||
+        customVoiceId ||
+        config?.minimaxVoiceId?.trim() ||
+        'male-qn-qingse';
       try {
         const res = await fetch('/api/tts/minimax/synthesize', {
           method: 'POST',
@@ -1086,7 +1108,11 @@ class SoundEffects {
           groupId: resolved.minimaxGroupId || '',
           endpoint: resolved.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
           musicModel: resolved.minimaxMusicModel || 'music-1.5',
-          voiceId: resolved.ttsCustomVoiceId || resolved.minimaxVoiceId || 'male-qn-qingse',
+          voiceId:
+            resolved.minimaxCustomVoiceId?.trim() ||
+            resolved.ttsCustomVoiceId?.trim() ||
+            resolved.minimaxVoiceId?.trim() ||
+            'male-qn-qingse',
         }),
       });
       if (!res.ok) {

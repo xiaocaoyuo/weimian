@@ -432,6 +432,8 @@ const FALLBACK_MINIMAX_VOICES = [
 ];
 
 const MINIMAX_MODELS = [
+  { id: 'speech-2.6-hd', name: 'speech-2.6-hd (最新高音质)' },
+  { id: 'speech-2.6-turbo', name: 'speech-2.6-turbo (最新极速)' },
   { id: 'speech-02-hd', name: 'speech-02-hd (高音质旗舰)' },
   { id: 'speech-02-turbo', name: 'speech-02-turbo (低延迟极速)' },
   { id: 'speech-01-hd', name: 'speech-01-hd (经典高清)' },
@@ -959,7 +961,13 @@ async function startServer() {
         body: JSON.stringify({ voice_type: 'all' }),
       });
 
-      const data = await apiRes.json();
+      const rawVoiceText = await apiRes.text();
+      let data: Record<string, any> = {};
+      try {
+        data = JSON.parse(rawVoiceText);
+      } catch {
+        data = {};
+      }
       if (!apiRes.ok || (data.base_resp && data.base_resp.status_code !== 0)) {
         const errMsg = data.base_resp?.status_msg || data.error?.message || `HTTP ${apiRes.status}`;
         return res.json({
@@ -1038,8 +1046,9 @@ async function startServer() {
         t2aUrl += `${t2aUrl.includes('?') ? '&' : '?'}GroupId=${encodeURIComponent(String(groupId).trim())}`;
       }
 
+      const targetVoiceId = String(voiceId || 'male-qn-qingse').trim() || 'male-qn-qingse';
       const voiceSetting: Record<string, unknown> = {
-        voice_id: String(voiceId || 'male-qn-qingse').trim(),
+        voice_id: targetVoiceId,
         speed: typeof speed === 'number' ? speed : 1.0,
         vol: typeof vol === 'number' ? vol : 1.0,
         pitch: typeof pitch === 'number' ? pitch : 0,
@@ -1073,19 +1082,50 @@ async function startServer() {
         body: JSON.stringify(payload),
       });
 
-      const data = await apiRes.json();
+      const rawText = await apiRes.text();
+      let data: Record<string, any> = {};
+      try {
+        data = JSON.parse(rawText);
+      } catch {
+        return res.status(apiRes.ok ? 502 : apiRes.status).json({
+          error: `MiniMax 接口返回非 JSON (${apiRes.status}): ${rawText.slice(0, 120)}`,
+        });
+      }
+
       if (!apiRes.ok || (data.base_resp && data.base_resp.status_code !== 0)) {
         const errMsg = data.base_resp?.status_msg || data.error?.message || `HTTP ${apiRes.status}`;
         return res.status(apiRes.ok ? 400 : apiRes.status).json({ error: `MiniMax 语音合成失败: ${errMsg}` });
       }
 
-      const hexAudio = data.data?.audio;
-      if (!hexAudio || typeof hexAudio !== 'string') {
+      const audioVal =
+        data.data?.audio ||
+        data.data?.audio_file ||
+        data.audio_file?.download_url ||
+        data.audio_url;
+
+      if (typeof audioVal === 'string' && /^https?:\/\//i.test(audioVal)) {
+        const audioFetch = await fetch(audioVal);
+        if (!audioFetch.ok) {
+          return res.status(500).json({ error: 'MiniMax 音频链接下载失败' });
+        }
+        const arr = Buffer.from(await audioFetch.arrayBuffer());
+        res.setHeader('Content-Type', audioFetch.headers.get('content-type') || 'audio/mpeg');
+        res.setHeader('X-TTS-Engine', 'minimax-t2a');
+        res.setHeader('X-TTS-Voice', encodeURIComponent(targetVoiceId));
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(arr);
+      }
+
+      if (!audioVal || typeof audioVal !== 'string') {
         return res.status(500).json({ error: 'MiniMax 语音未返回有效音频数据' });
       }
 
-      const buf = Buffer.from(hexAudio, 'hex');
+      const cleanedAudio = audioVal.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '').trim();
+      const isHex = cleanedAudio.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(cleanedAudio.slice(0, 128));
+      const buf = Buffer.from(cleanedAudio, isHex ? 'hex' : 'base64');
       res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('X-TTS-Engine', 'minimax-t2a');
+      res.setHeader('X-TTS-Voice', encodeURIComponent(targetVoiceId));
       res.setHeader('Cache-Control', 'no-store');
       return res.send(buf);
     } catch (err: unknown) {

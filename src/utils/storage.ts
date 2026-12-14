@@ -178,6 +178,8 @@ export const defaultApiConfig: ApiConfig = {
   minimaxEndpoint: 'https://api.minimax.chat/v1/t2a_v2',
   minimaxModel: 'speech-02-hd',
   minimaxVoiceId: 'male-qn-qingse',
+  minimaxCustomVoiceId: '',
+  minimaxCustomVoices: [],
   minimaxSpeed: 1.0,
   minimaxPitch: 0,
   minimaxEmotion: 'auto',
@@ -205,7 +207,7 @@ export const defaultApiConfig: ApiConfig = {
   maxMemoryCount: 30,
   enableAutoSummarize: true,
   enableEbbinghausMemory: true,
-  enableProactiveMessage: true,
+  enableProactiveMessage: false,
   proactiveIntervalMinutes: 15,
   enableTestAssistant: false,
 };
@@ -228,7 +230,7 @@ export const defaultTheme: ThemeColors = {
   appHeightVh: 92,
   appBezelWidthPx: 10,
   appOuterPaddingPx: 24,
-  appContentPaddingPx: 0,
+  appContentPaddingPx: 5,
   appRadiusPx: 40,
   appBorderColor: '#1e232e',
   titleColor: '#1e293b',
@@ -728,6 +730,9 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       }
       if (!Array.isArray(merged.savedSamplingPresets)) {
         merged.savedSamplingPresets = [];
+      }
+      if (!Array.isArray(merged.minimaxCustomVoices)) {
+        merged.minimaxCustomVoices = [];
       }
       return merged;
     })(),
