@@ -1081,6 +1081,52 @@ export const CharacterCardView: React.FC<Props> = ({
                     </select>
                   </div>
                 </div>
+
+                <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1">
+                    <span className="font-medium text-slate-600">TA 的语音音量</span>
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-semibold text-sky-600 tabular-nums">
+                        {typeof formData.voiceVolume === 'number'
+                          ? `${Math.round(formData.voiceVolume * 100)}%`
+                          : `跟随全局 (${Math.round((apiConfig?.ttsVolume ?? 1.0) * 100)}%)`}
+                      </span>
+                      {typeof formData.voiceVolume === 'number' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFormData(prev => ({
+                              ...prev,
+                              voiceVolume: undefined,
+                            }))
+                          }
+                          className="text-[10px] text-sky-600 hover:underline cursor-pointer"
+                        >
+                          跟随全局
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={formData.voiceVolume ?? apiConfig?.ttsVolume ?? 1.0}
+                    onChange={e =>
+                      setFormData(prev => ({
+                        ...prev,
+                        voiceVolume: parseFloat(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                  <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
+                    <span>0% 静音</span>
+                    <span>100% 标准</span>
+                    <span>200% 放大</span>
+                  </div>
+                </div>
               </div>
 
               {/* 试听角色专属语音 */}

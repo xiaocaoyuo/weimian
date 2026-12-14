@@ -173,6 +173,13 @@ export function resolveCharacterVoiceConfig(
       ? charPickedVoice
       : apiConfig.minimaxVoiceId || 'male-qn-qingse';
 
+  const resolvedVolume =
+    typeof character.voiceVolume === 'number' && Number.isFinite(character.voiceVolume)
+      ? Math.min(2.0, Math.max(0, character.voiceVolume))
+      : typeof apiConfig.ttsVolume === 'number' && Number.isFinite(apiConfig.ttsVolume)
+        ? Math.min(2.0, Math.max(0, apiConfig.ttsVolume))
+        : 1.0;
+
   return {
     ...apiConfig,
     ttsProvider: provider,
@@ -182,6 +189,7 @@ export function resolveCharacterVoiceConfig(
     minimaxVoiceId: resolvedMinimaxVoice,
     minimaxCustomVoiceId: resolvedMinimaxCustomVoice,
     ttsCustomVoiceId: resolvedCustomVoiceId,
+    ttsVolume: resolvedVolume,
     _voiceLanguage: character.voiceLanguage,
   };
 }
@@ -637,7 +645,8 @@ class SoundEffects {
     blob: Blob,
     onEnd?: () => void,
     onError?: (err: string) => void,
-    playbackRate = 1.0
+    playbackRate = 1.0,
+    volume = 1.0
   ) {
     this.stopSpeaking();
     const session = this.speechSessionId;
@@ -650,6 +659,7 @@ class SoundEffects {
     }
 
     const safeRate = Math.min(2.0, Math.max(0.5, playbackRate));
+    const safeVolume = Math.min(2.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
 
     // 优先尝试 WebAudio 解码播放：在 Android APK WebView 中绕过 async fetch 后的手势过期与 blob: 拦截问题
     try {
@@ -662,9 +672,12 @@ class SoundEffects {
       const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
       if (this.speechSessionId !== session) return;
       const source = ctx.createBufferSource();
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = safeVolume;
       source.buffer = decoded;
       source.playbackRate.value = safeRate;
-      source.connect(ctx.destination);
+      source.connect(gainNode);
+      gainNode.connect(ctx.destination);
       this.currentBufferSource = source;
       source.onended = () => {
         if (this.currentBufferSource === source) {
@@ -699,6 +712,7 @@ class SoundEffects {
 
     const audio = new Audio(mediaSrc);
     audio.playbackRate = safeRate;
+    audio.volume = Math.min(1.0, Math.max(0, safeVolume));
     this.currentAudio = audio;
     audio.onended = () => {
       if (this.currentAudio === audio) {
@@ -765,7 +779,8 @@ class SoundEffects {
     voiceHint?: string,
     explicitLang?: CharacterCard['voiceLanguage'],
     onEngineInfo?: (info: { engine: string; voice: string }) => void,
-    onError?: (err: string) => void
+    onError?: (err: string) => void,
+    volume = 1.0
   ) {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
       const msg = '当前设备或软件内核不支持本地浏览器语音合成，请检查网络后重试云端语音';
@@ -795,6 +810,7 @@ class SoundEffects {
       utterance.lang = targetLang;
       utterance.rate = 1.0;
       utterance.pitch = 1.0;
+      utterance.volume = Math.min(1.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
 
       const wantsMale =
         /(yunxi|yunjian|yunyang|yunxia|yunfeng|yunhao|yunze|yunjhe|wanlung|andrew|guy|keita|injoon|henri|alvaro|dmitry|conrad|arnold|santa|clever_boy|cute_boy|junlang_nanyou|chunzhen_xuedi|lengdan_xiongzhang|badao_shaoye|presenter_male|audiobook_male|male-|male|man|boy|nan)/i.test(
@@ -909,9 +925,13 @@ class SoundEffects {
     const customVoiceId = config?.ttsCustomVoiceId?.trim();
     const targetEdgeVoice = customVoiceId || config?.edgeVoice || 'zh-CN-YunxiNeural';
     const explicitLang = config?._voiceLanguage;
+    const targetVolume =
+      typeof config?.ttsVolume === 'number' && Number.isFinite(config.ttsVolume)
+        ? Math.min(2.0, Math.max(0, config.ttsVolume))
+        : 1.0;
 
     if (provider === 'browser') {
-      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
+      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
       return;
     }
 
@@ -930,7 +950,7 @@ class SoundEffects {
           );
           onEngineInfo?.({ engine: 'edge-tts-native', voice: targetEdgeVoice });
           addLog('info', 'TTS', `手机直连语音合成成功 (${targetEdgeVoice})`, `引擎: edge-tts-native · 字节: ${nativeBlob.size}`);
-          await this.playAudioBlob(nativeBlob, callback, onError, 1.0);
+          await this.playAudioBlob(nativeBlob, callback, onError, 1.0, targetVolume);
           return;
         } catch (nativeErr: unknown) {
           const nativeMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr);
@@ -967,7 +987,7 @@ class SoundEffects {
             `云端 TTS 全部受限，尝试本地朗读 (${targetEdgeVoice})`,
             fbJson.reason || '服务器返回本地兜底标记'
           );
-          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
+          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
           return;
         }
         const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
@@ -989,12 +1009,12 @@ class SoundEffects {
           );
         }
         addLog('info', 'TTS', `语音合成成功 (${usedVoice})`, `引擎: ${engine} · 字节: ${blob.size}`);
-        await this.playAudioBlob(blob, callback, onError, rateMult);
+        await this.playAudioBlob(blob, callback, onError, rateMult, targetVolume);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('warn', 'TTS', `EdgeTTS 请求失败，回退本地朗读 (${targetEdgeVoice})`, msg);
-        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
+        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
         return;
       } finally {
         clearTimeout(timeout);
@@ -1033,13 +1053,13 @@ class SoundEffects {
         const blob = await res.blob();
         onEngineInfo?.({ engine: 'minimax-t2a', voice: targetMmVoice });
         addLog('info', 'TTS', `MiniMax 语音合成成功 (${targetMmVoice})`, `字节: ${blob.size}`);
-        await this.playAudioBlob(blob, callback, onError);
+        await this.playAudioBlob(blob, callback, onError, 1.0, targetVolume);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', 'MiniMax 语音合成失败', msg);
         onError?.(msg);
-        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo, onError);
+        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo, onError, targetVolume);
         return;
       } finally {
         clearTimeout(timeout);
@@ -1065,18 +1085,18 @@ class SoundEffects {
         const blob = await res.blob();
         onEngineInfo?.({ engine: 'custom-tts', voice: targetCustomVoice });
         addLog('info', 'TTS', '自定义语音接口合成成功', `字节: ${blob.size}`);
-        await this.playAudioBlob(blob, callback, onError);
+        await this.playAudioBlob(blob, callback, onError, 1.0, targetVolume);
         return;
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', '自定义语音接口合成失败', msg);
         onError?.(msg);
-        void this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang, onEngineInfo, onError);
+        void this.speakWithBrowser(cleanText, callback, customVoiceId, explicitLang, onEngineInfo, onError, targetVolume);
         return;
       }
     }
 
-    void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError);
+    void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
   }
 
   public async singWithMiniMax(params: {
@@ -1126,7 +1146,11 @@ class SoundEffects {
         addLog('info', 'MiniMax', 'MiniMax 唱歌生成完成', cleanLyrics.slice(0, 48));
       }
       const blob = await res.blob();
-      await this.playAudioBlob(blob, onEnd, onError);
+      const targetVolume =
+        typeof resolved.ttsVolume === 'number' && Number.isFinite(resolved.ttsVolume)
+          ? Math.min(2.0, Math.max(0, resolved.ttsVolume))
+          : 1.0;
+      await this.playAudioBlob(blob, onEnd, onError, 1.0, targetVolume);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       addLog('error', 'MiniMax', 'MiniMax 唱歌生成失败', msg);
@@ -1138,10 +1162,27 @@ class SoundEffects {
     }
   }
 
-  public playDataUrl(dataUrl: string, onEnd?: () => void, onError?: (err: string) => void) {
+  public playDataUrl(
+    dataUrl: string,
+    onEnd?: () => void,
+    onError?: (err: string) => void,
+    volume = 1.0
+  ) {
     this.unlockAudio();
     this.stopSpeaking();
+    const safeVolume = Math.min(2.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
+    if (safeVolume > 1.0 && dataUrl.startsWith('data:')) {
+      fetch(dataUrl)
+        .then(r => r.blob())
+        .then(blob => this.playAudioBlob(blob, onEnd, onError, 1.0, safeVolume))
+        .catch(() => {
+          onError?.('语音播放失败');
+          onEnd?.();
+        });
+      return;
+    }
     const audio = new Audio(dataUrl);
+    audio.volume = Math.min(1.0, Math.max(0, safeVolume));
     this.currentAudio = audio;
     audio.onended = () => {
       if (this.currentAudio === audio) {

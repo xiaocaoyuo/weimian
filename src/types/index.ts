@@ -55,6 +55,7 @@ export interface CharacterCard {
   customVoiceId?: string;
   voiceRate?: string;
   voicePitch?: string;
+  voiceVolume?: number;
   callRingtoneMode?: 'inherit' | 'classic' | 'piano' | 'musicbox' | 'chime' | 'track' | 'custom_url';
   callRingtoneTrackId?: string;
   callRingtoneUrl?: string;
@@ -346,6 +347,7 @@ export interface ApiConfig {
   minimaxSingEnabled?: boolean;
   minimaxMusicModel?: string;
   ttsCustomVoiceId?: string;
+  ttsVolume?: number;
   voiceEndpoint?: string;
   voiceApiKey?: string;
   // 语音识别 STT 配置 (浏览器原生 / Whisper / Groq / 硅基流动 / 自定义)

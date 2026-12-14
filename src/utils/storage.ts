@@ -187,6 +187,7 @@ export const defaultApiConfig: ApiConfig = {
   minimaxSingEnabled: true,
   minimaxMusicModel: 'music-1.5',
   ttsCustomVoiceId: '',
+  ttsVolume: 1.0,
   voiceEndpoint: '',
   voiceApiKey: '',
   sttProvider: 'browser',

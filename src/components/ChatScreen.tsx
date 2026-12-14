@@ -1322,6 +1322,8 @@ export const ChatScreen: React.FC<Props> = ({
     setPlayingVoiceId(msg.id);
     setApiFallbackNotice(null);
 
+    const resolvedVoice = resolveCharacterVoiceConfig(state.apiConfig, character);
+
     if (msg.audioUrl) {
       sounds.playDataUrl(
         msg.audioUrl,
@@ -1329,7 +1331,8 @@ export const ChatScreen: React.FC<Props> = ({
         err => {
           setPlayingVoiceId(null);
           setApiFallbackNotice(err);
-        }
+        },
+        resolvedVoice.ttsVolume ?? 1.0
       );
       return;
     }

@@ -61,6 +61,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     minimaxSingEnabled: config.minimaxSingEnabled ?? true,
     minimaxMusicModel: config.minimaxMusicModel || 'music-1.5',
     ttsCustomVoiceId: config.ttsCustomVoiceId || '',
+    ttsVolume: typeof config.ttsVolume === 'number' ? config.ttsVolume : 1.0,
     sttProvider: config.sttProvider || 'browser',
     sttEndpoint: config.sttEndpoint || '',
     sttModel: config.sttModel || 'whisper-1',
@@ -1344,38 +1345,72 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               </div>
             )}
 
-            {/* 自定义音色 ID 输入（EdgeTTS / Custom 通用覆盖）+ 语音试听卡片 */}
-            {(formData.ttsProvider || 'edge') !== 'browser' && (
-              <div className={cardClass}>
-                {formData.ttsProvider !== 'minimax' && (
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="text-xs font-semibold text-slate-700">
-                        自定义音色 ID (Custom Voice ID · 选填覆盖)
-                      </label>
-                      {formData.ttsCustomVoiceId?.trim() && (
-                        <button
-                          type="button"
-                          onClick={() => handleChange('ttsCustomVoiceId', '')}
-                          className="text-[10px] text-rose-500 hover:underline cursor-pointer"
-                        >
-                          清空使用上方选择
-                        </button>
-                      )}
-                    </div>
-                    <input
-                      type="text"
-                      value={formData.ttsCustomVoiceId || ''}
-                      onChange={e => handleChange('ttsCustomVoiceId', e.target.value)}
-                      placeholder="填入任意自定义/复刻 Voice ID（填写后优先于上方列表）..."
-                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
-                    />
+            {/* 自定义音色 ID 输入（EdgeTTS / Custom 通用覆盖）+ 音量调节 + 语音试听卡片 */}
+            <div className={cardClass}>
+              {(formData.ttsProvider || 'edge') !== 'browser' && formData.ttsProvider !== 'minimax' && (
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-slate-700">
+                      自定义音色 ID (Custom Voice ID · 选填覆盖)
+                    </label>
+                    {formData.ttsCustomVoiceId?.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => handleChange('ttsCustomVoiceId', '')}
+                        className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                      >
+                        清空使用上方选择
+                      </button>
+                    )}
                   </div>
-                )}
+                  <input
+                    type="text"
+                    value={formData.ttsCustomVoiceId || ''}
+                    onChange={e => handleChange('ttsCustomVoiceId', e.target.value)}
+                    placeholder="填入任意自定义/复刻 Voice ID（填写后优先于上方列表）..."
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                  />
+                </div>
+              )}
 
-                {/* 语音试听卡片 */}
-                <div className={formData.ttsProvider !== 'minimax' ? 'pt-2 border-t border-white/60 space-y-2' : 'space-y-2'}>
-                  <label className="text-[11px] font-semibold text-slate-700 block">音色试听测试</label>
+              {/* 语音音量调节 */}
+              <div className={(formData.ttsProvider || 'edge') !== 'browser' && formData.ttsProvider !== 'minimax' ? 'pt-2 border-t border-white/60' : ''}>
+                <div className="flex items-center justify-between text-[11px] mb-1">
+                  <span className="font-semibold text-slate-700">语音音量 (Volume)</span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-blue-600 tabular-nums">
+                      {Math.round((formData.ttsVolume ?? 1.0) * 100)}%
+                    </span>
+                    {(formData.ttsVolume ?? 1.0) !== 1.0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleChange('ttsVolume', 1.0)}
+                        className="text-[10px] text-blue-600 hover:underline cursor-pointer"
+                      >
+                        恢复100%
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={2}
+                  step={0.05}
+                  value={formData.ttsVolume ?? 1.0}
+                  onChange={e => handleChange('ttsVolume', parseFloat(e.target.value))}
+                  className="w-full accent-blue-600 cursor-pointer"
+                />
+                <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
+                  <span>0% 静音</span>
+                  <span>100% 标准</span>
+                  <span>200% 放大</span>
+                </div>
+              </div>
+
+              {/* 语音试听卡片 */}
+              <div className="pt-2 border-t border-white/60 space-y-2">
+                <label className="text-[11px] font-semibold text-slate-700 block">音色试听测试</label>
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
@@ -1400,7 +1435,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   )}
                 </div>
               </div>
-            )}
             {/* 语音识别 API (STT · 语音转文字) */}
             <div className={cardClass}>
               <div className="flex items-center justify-between">
