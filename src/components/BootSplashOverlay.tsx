@@ -1,7 +1,13 @@
 import React from 'react';
 import { BootSplashConfig } from '../types';
 import { sounds } from '../utils/audio';
-import { defaultBootSplashConfig, hexToRgba, resolveBootSplashBgCss } from '../utils/storage';
+import {
+  defaultBootSplashConfig,
+  hexToRgba,
+  normalizeBootSplashConfig,
+  readBootSplashFastCache,
+  resolveBootSplashBgCss,
+} from '../utils/storage';
 
 interface Props {
   config?: BootSplashConfig;
@@ -10,34 +16,40 @@ interface Props {
 }
 
 export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, onComplete }) => {
-  const cfg = React.useMemo<BootSplashConfig>(
-    () => ({ ...defaultBootSplashConfig, ...(config || {}) }),
-    [config]
-  );
+  const cfg = React.useMemo<BootSplashConfig>(() => {
+    if (forceShow) return normalizeBootSplashConfig(config);
+    const normalized = normalizeBootSplashConfig(config);
+    const fast = readBootSplashFastCache();
+    if (fast && (fast.updatedAt || 0) > (normalized.updatedAt || 0)) {
+      return fast;
+    }
+    return normalized;
+  }, [config, forceShow]);
 
   const [fadingOut, setFadingOut] = React.useState(false);
   const [unmounted, setUnmounted] = React.useState(() => {
     if (forceShow) return false;
-    if (config && config.enabled === false) return true;
-    try {
-      const raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
-      if (raw) {
-        const fast = JSON.parse(raw);
-        if (fast && fast.enabled === false) return true;
-      }
-    } catch {
-      // ignore
-    }
-    return false;
+    return cfg.enabled === false;
   });
   const [logoLoadError, setLogoLoadError] = React.useState(false);
   const doneRef = React.useRef(false);
 
   React.useEffect(() => {
-    if (!forceShow && config && config.enabled === false && !fadingOut) {
+    if (!forceShow && cfg.enabled === false && !fadingOut) {
       setUnmounted(true);
     }
-  }, [forceShow, config, fadingOut]);
+  }, [forceShow, cfg.enabled, fadingOut]);
+
+  React.useEffect(() => {
+    if (unmounted) {
+      try {
+        document.documentElement.style.background = '';
+        document.documentElement.removeAttribute('data-boot-disabled');
+      } catch {
+        // ignore
+      }
+    }
+  }, [unmounted]);
 
   const [clockText] = React.useState(() => {
     const now = new Date();
@@ -102,7 +114,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
       role="button"
       tabIndex={0}
       aria-label={`${cfg.brandTitle || '未眠'}开机动画，点击进入`}
-      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-all cursor-pointer px-6 sm:px-10 outline-none ${
+      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-[opacity,transform] cursor-pointer px-6 sm:px-10 outline-none ${
         fadingOut ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
       }`}
       style={{
@@ -215,11 +227,11 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
 
             {cfg.logoStyle === 'card' ? (
               <div
-                className="relative z-10 rounded-[28px] bg-white/95 border border-white/90 p-2.5 flex items-center justify-center overflow-hidden"
+                className="relative z-10 rounded-[28px] bg-white/15 backdrop-blur-md border border-white/30 p-2.5 flex items-center justify-center overflow-hidden"
                 style={{
                   width: `${logoSize}px`,
                   height: `${logoSize}px`,
-                  boxShadow: `0 18px 44px ${hexToRgba(accent, 0.22)}, inset 0 1px 0 rgba(255,255,255,0.9)`,
+                  boxShadow: `0 18px 44px ${hexToRgba(accent, 0.22)}, inset 0 1px 0 rgba(255,255,255,0.45)`,
                 }}
               >
                 <img
@@ -232,13 +244,10 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
               </div>
             ) : cfg.logoStyle === 'soft_glow' ? (
               <div
-                className="relative z-10 rounded-full overflow-hidden flex items-center justify-center bg-white/85"
+                className="relative z-10 flex items-center justify-center"
                 style={{
                   width: `${logoSize}px`,
                   height: `${logoSize}px`,
-                  boxShadow: `0 0 38px ${hexToRgba(accent, 0.24)}`,
-                  maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
-                  WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
                 }}
               >
                 <img
@@ -246,7 +255,10 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
                   alt={cfg.brandTitle || '未眠 Logo'}
                   referrerPolicy="no-referrer"
                   onError={() => setLogoLoadError(true)}
-                  className="w-[88%] h-[88%] object-contain"
+                  className="w-full h-full object-contain"
+                  style={{
+                    filter: `drop-shadow(0 0 18px ${hexToRgba(accent, 0.45)})`,
+                  }}
                 />
               </div>
             ) : (
@@ -259,7 +271,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
                 style={{
                   width: `${logoSize}px`,
                   height: `${logoSize}px`,
-                  mixBlendMode: 'multiply',
+                  filter: `drop-shadow(0 8px 22px ${hexToRgba(accent, 0.24)})`,
                 }}
               />
             )}

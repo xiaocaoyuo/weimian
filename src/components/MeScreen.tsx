@@ -395,7 +395,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
           <img
             src={state.bootSplash?.customLogoUrl || '/app-logo.png'}
             alt="未眠"
-            className="w-5 h-5 rounded-md object-contain bg-white/90 p-0.5 shadow-2xs"
+            className="w-5 h-5 object-contain"
           />
           <span className="text-[11px] tracking-[0.14em]" style={{ color: theme.subtitleColor }}>
             未眠 · Still Awake

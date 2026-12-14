@@ -230,7 +230,7 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                 <div className="mb-2.5 animate-boot-logo-in">
                   {current.logoStyle === 'card' ? (
                     <div
-                      className="rounded-2xl bg-white/95 border border-white/90 p-1.5 flex items-center justify-center overflow-hidden"
+                      className="rounded-2xl bg-white/15 backdrop-blur-md border border-white/30 p-1.5 flex items-center justify-center overflow-hidden"
                       style={{
                         width: `${previewLogoPx}px`,
                         height: `${previewLogoPx}px`,
@@ -241,16 +241,20 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                     </div>
                   ) : current.logoStyle === 'soft_glow' ? (
                     <div
-                      className="rounded-full overflow-hidden flex items-center justify-center bg-white/85"
+                      className="flex items-center justify-center"
                       style={{
                         width: `${previewLogoPx}px`,
                         height: `${previewLogoPx}px`,
-                        boxShadow: `0 0 22px ${hexToRgba(accent, 0.25)}`,
-                        maskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
-                        WebkitMaskImage: 'radial-gradient(circle, rgba(0,0,0,1) 60%, rgba(0,0,0,0) 98%)',
                       }}
                     >
-                      <img src={logoSrc} alt="Logo 预览" className="w-[88%] h-[88%] object-contain" />
+                      <img
+                        src={logoSrc}
+                        alt="Logo 预览"
+                        className="w-full h-full object-contain"
+                        style={{
+                          filter: `drop-shadow(0 0 14px ${hexToRgba(accent, 0.45)})`,
+                        }}
+                      />
                     </div>
                   ) : (
                     <img
@@ -260,7 +264,7 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                       style={{
                         width: `${previewLogoPx}px`,
                         height: `${previewLogoPx}px`,
-                        mixBlendMode: 'multiply',
+                        filter: `drop-shadow(0 6px 16px ${hexToRgba(accent, 0.24)})`,
                       }}
                     />
                   )}
@@ -533,9 +537,9 @@ export const BootSplashSettingsView: React.FC<Props> = ({
             <>
               <div className="grid grid-cols-3 gap-2">
                 {[
-                  { id: 'card' as const, label: '晶透徽章' },
-                  { id: 'soft_glow' as const, label: '柔光晕染' },
-                  { id: 'blend' as const, label: '无框融底' },
+                  { id: 'blend' as const, label: '纯享无底' },
+                  { id: 'soft_glow' as const, label: '柔光光晕' },
+                  { id: 'card' as const, label: '磨砂徽章' },
                 ].map(item => {
                   const active = current.logoStyle === item.id;
                   return (

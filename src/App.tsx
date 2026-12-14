@@ -10,6 +10,7 @@ import {
   requestPersistentStorage,
   defaultCharacterCard,
   defaultTheme,
+  syncBootSplashFastCache,
   TEST_ASSISTANT_ID,
   testAssistantCharacter,
 } from './utils/storage';
@@ -2519,7 +2520,20 @@ export default function App() {
           onImportWorldBookEntries={handleImportWorldBookEntries}
           onUpdateApiConfig={cfg => handleUpdateApiConfig(cfg)}
           onUpdateTheme={th => setState(prev => ({ ...prev, theme: th }))}
-          onUpdateBootSplash={bootSplash => setState(prev => ({ ...prev, bootSplash }))}
+          onUpdateBootSplash={bootSplash => {
+            const stamped: BootSplashConfig = {
+              ...bootSplash,
+              logoTransparentMigrated: true,
+              updatedAt: Date.now(),
+            };
+            syncBootSplashFastCache(stamped);
+            setState(prev => {
+              const next = { ...prev, bootSplash: stamped };
+              stateRef.current = next;
+              void saveAppStateAsync(next);
+              return next;
+            });
+          }}
           onPreviewBootSplash={cfg => setPreviewBootSplash({ cfg, nonce: Date.now() })}
           onRestoreState={restored => setState(restored)}
           onUpdateWallet={(walletBalance, tx) =>

@@ -481,6 +481,8 @@ export interface BootSplashConfig {
   brandTitle: string;
   brandScript: string;
   brandSubtitle: string;
+  logoTransparentMigrated?: boolean;
+  updatedAt?: number;
 }
 
 export interface WalletTransaction {

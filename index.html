@@ -17,47 +17,48 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap"
       rel="stylesheet"
     />
+    <style>
+      html[data-boot-disabled="1"] #boot-splash { display: none !important; }
+    </style>
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
+          if (!raw) return;
+          var cfg = JSON.parse(raw);
+          if (!cfg || typeof cfg !== 'object') return;
+          var root = document.documentElement;
+          if (cfg.enabled === false) {
+            root.setAttribute('data-boot-disabled', '1');
+            return;
+          }
+          var bg = '';
+          if (cfg.backgroundMode === 'image' && cfg.bgImageUrl) {
+            bg = 'url(' + JSON.stringify(cfg.bgImageUrl) + ') center/cover no-repeat';
+          } else if (cfg.backgroundMode === 'solid' && cfg.bgSolidColor) {
+            bg = cfg.bgSolidColor;
+          } else if (cfg.bgStyle) {
+            bg = cfg.bgStyle;
+          }
+          if (bg) {
+            root.style.setProperty('--wm-splash-bg', bg);
+            root.style.background = bg;
+          }
+          if (cfg.backgroundMode === 'image' && cfg.bgImageUrl && typeof cfg.bgOverlayOpacity === 'number' && cfg.bgOverlayOpacity > 0) {
+            root.style.setProperty('--wm-splash-overlay', 'rgba(10,15,28,' + cfg.bgOverlayOpacity + ')');
+          }
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body>
     <div id="root">
       <div
         id="boot-splash"
-        style="position:fixed;inset:0;z-index:9999;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:32px 24px;background:linear-gradient(145deg,#eef6ff 0%,#f5eeff 50%,#e6efff 100%);color:#1e293b;font-family:'PingFang SC','Microsoft YaHei',sans-serif;overflow:hidden;"
+        style="position:fixed;inset:0;z-index:9999;background:var(--wm-splash-bg,linear-gradient(145deg,#eef6ff 0%,#f5eeff 50%,#e6efff 100%));overflow:hidden;"
       >
-        <div style="display:flex;flex-direction:column;align-items:center;text-align:center;">
-          <img
-            id="boot-splash-logo"
-            src="/app-logo.png"
-            alt="未眠 Logo"
-            style="width:128px;height:128px;object-fit:contain;border-radius:28px;box-shadow:0 16px 40px rgba(99,132,247,0.16);background:#fff;padding:8px;"
-          />
-          <div id="boot-splash-script" style="margin-top:18px;font-family:'Great Vibes','Cormorant Garamond',Georgia,serif;font-style:italic;font-size:32px;line-height:1.15;color:#4f6ef7;letter-spacing:0.03em;">Still Awake</div>
-          <div style="width:120px;height:1px;background:linear-gradient(90deg,transparent,rgba(99,132,247,0.45),transparent);margin:12px auto;"></div>
-          <div id="boot-splash-title" style="font-size:32px;font-weight:600;letter-spacing:0.46em;padding-left:0.46em;font-family:'Songti SC','Noto Serif SC','PingFang SC',serif;">未眠</div>
-        </div>
+        <div style="position:absolute;inset:0;pointer-events:none;background:var(--wm-splash-overlay,transparent);"></div>
       </div>
-      <script>
-        (function () {
-          try {
-            var raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
-            if (!raw) return;
-            var cfg = JSON.parse(raw);
-            var el = document.getElementById('boot-splash');
-            if (!el) return;
-            if (cfg.enabled === false) {
-              el.style.display = 'none';
-              return;
-            }
-            if (cfg.bgStyle) el.style.background = cfg.bgStyle;
-            if (cfg.titleColor) el.style.color = cfg.titleColor;
-            var scriptEl = document.getElementById('boot-splash-script');
-            if (scriptEl && cfg.accentColor) scriptEl.style.color = cfg.accentColor;
-            var titleEl = document.getElementById('boot-splash-title');
-            if (titleEl && cfg.brandTitle) titleEl.textContent = cfg.brandTitle;
-            if (scriptEl && cfg.brandScript) scriptEl.textContent = cfg.brandScript;
-          } catch (e) {}
-        })();
-      </script>
     </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

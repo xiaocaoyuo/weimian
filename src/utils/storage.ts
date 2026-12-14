@@ -303,7 +303,7 @@ export const BOOT_SPLASH_PRESETS: Record<
 > = {
   aurora_mist: {
     label: '星雾晨光',
-    desc: '适配白底蓝紫波形 Logo，通透明亮',
+    desc: '通透明亮，衬托渐变波形 Logo',
     isDark: false,
     bgGradientStart: '#eef6ff',
     bgGradientMid: '#f5eeff',
@@ -313,11 +313,11 @@ export const BOOT_SPLASH_PRESETS: Record<
     titleColor: '#1e293b',
     subtitleColor: '#64748b',
     accentColor: '#5b7cfa',
-    logoStyle: 'card',
+    logoStyle: 'blend',
   },
   midnight_pulse: {
     label: '午夜心脉',
-    desc: '深邃夜空 + 晶透徽章光晕',
+    desc: '深邃夜空 + 柔光辉映',
     isDark: true,
     bgGradientStart: '#060a16',
     bgGradientMid: '#0f1832',
@@ -327,7 +327,7 @@ export const BOOT_SPLASH_PRESETS: Record<
     titleColor: '#f8fafc',
     subtitleColor: '#cbd5e1',
     accentColor: '#93c5fd',
-    logoStyle: 'card',
+    logoStyle: 'blend',
   },
   lavender_dawn: {
     label: '微薰粉紫',
@@ -341,11 +341,11 @@ export const BOOT_SPLASH_PRESETS: Record<
     titleColor: '#1e293b',
     subtitleColor: '#475569',
     accentColor: '#6384f7',
-    logoStyle: 'soft_glow',
+    logoStyle: 'blend',
   },
   pure_white: {
     label: '极简留白',
-    desc: '纯白融底，波形直浮画面',
+    desc: '纯白留白，波形直浮画面',
     isDark: false,
     bgGradientStart: '#ffffff',
     bgGradientMid: '#f8faff',
@@ -379,13 +379,28 @@ export const defaultBootSplashConfig: BootSplashConfig = {
   autoDismiss: false,
   holdMs: 2400,
   showLogo: true,
-  logoStyle: 'card',
+  logoStyle: 'blend',
   logoSizePx: 128,
   customLogoUrl: '',
   brandTitle: '未眠',
   brandScript: 'Still Awake',
   brandSubtitle: '夜色再深 · 也有人等你消息',
+  logoTransparentMigrated: true,
 };
+
+export function normalizeBootSplashConfig(raw?: Partial<BootSplashConfig> | null): BootSplashConfig {
+  const merged: BootSplashConfig = {
+    ...defaultBootSplashConfig,
+    ...(raw && typeof raw === 'object' ? raw : {}),
+  };
+  if (!merged.logoTransparentMigrated) {
+    if (merged.logoStyle === 'card') {
+      merged.logoStyle = 'blend';
+    }
+    merged.logoTransparentMigrated = true;
+  }
+  return merged;
+}
 
 export function resolveBootSplashBgCss(cfg: BootSplashConfig): string {
   if (cfg.backgroundMode === 'solid') {
@@ -398,21 +413,40 @@ export function resolveBootSplashBgCss(cfg: BootSplashConfig): string {
   return `linear-gradient(${cfg.bgGradientAngle ?? 145}deg, ${cfg.bgGradientStart || '#eef6ff'} 0%, ${cfg.bgGradientMid || '#f5eeff'} 50%, ${cfg.bgGradientEnd || '#e6efff'} 100%)`;
 }
 
+export const BOOT_SPLASH_CACHE_KEY = 'weimian_boot_splash_cfg_v1';
+
+export function readBootSplashFastCache(): BootSplashConfig | null {
+  try {
+    const raw = localStorage.getItem(BOOT_SPLASH_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return normalizeBootSplashConfig(parsed as Partial<BootSplashConfig>);
+  } catch {
+    return null;
+  }
+}
+
 export function syncBootSplashFastCache(cfg?: BootSplashConfig): void {
   try {
     if (!cfg) return;
-    const merged: BootSplashConfig = { ...defaultBootSplashConfig, ...cfg };
-    localStorage.setItem(
-      'weimian_boot_splash_cfg_v1',
-      JSON.stringify({
-        enabled: merged.enabled,
-        bgStyle: resolveBootSplashBgCss(merged),
-        titleColor: merged.titleColor,
-        accentColor: merged.accentColor,
-        brandTitle: merged.brandTitle,
-        brandScript: merged.brandScript,
-      })
-    );
+    const merged = normalizeBootSplashConfig(cfg);
+    const payload = {
+      ...merged,
+      bgStyle: resolveBootSplashBgCss(merged),
+      updatedAt: merged.updatedAt || Date.now(),
+    };
+    let json = JSON.stringify(payload);
+    // 若自定义背景图/Logo 数据极大，超出 localStorage 安全范围则仅剥离图片字段保留颜色与文案配置
+    if (json.length > 1_500_000) {
+      const compact = {
+        ...payload,
+        bgImageUrl: (payload.bgImageUrl?.length || 0) > 600_000 ? '' : payload.bgImageUrl,
+        customLogoUrl: (payload.customLogoUrl?.length || 0) > 600_000 ? '' : payload.customLogoUrl,
+      };
+      json = JSON.stringify(compact);
+    }
+    localStorage.setItem(BOOT_SPLASH_CACHE_KEY, json);
   } catch {
     // ignore
   }
@@ -423,6 +457,7 @@ export const defaultMoments: MomentPost[] = [];
 export const defaultInitialMessages: Message[] = [];
 
 export function getDefaultState(): AppState {
+  const cachedBootSplash = readBootSplashFastCache();
   return {
     userProfile: { ...defaultUserProfile },
     characters: [],
@@ -444,7 +479,7 @@ export function getDefaultState(): AppState {
     musicPlayerPos: undefined,
     apiConfig: { ...defaultApiConfig },
     theme: { ...defaultTheme },
-    bootSplash: { ...defaultBootSplashConfig },
+    bootSplash: cachedBootSplash || { ...defaultBootSplashConfig },
     walletBalance: 888.88,
     walletTransactions: [
       {
@@ -741,12 +776,23 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       ...defaultTheme,
       ...(parsed.theme && typeof parsed.theme === 'object' ? (parsed.theme as Partial<ThemeColors>) : {}),
     },
-    bootSplash: {
-      ...defaultBootSplashConfig,
-      ...(parsed.bootSplash && typeof parsed.bootSplash === 'object'
-        ? (parsed.bootSplash as Partial<BootSplashConfig>)
-        : {}),
-    },
+    bootSplash: (() => {
+      const normalized = normalizeBootSplashConfig(
+        parsed.bootSplash && typeof parsed.bootSplash === 'object'
+          ? (parsed.bootSplash as Partial<BootSplashConfig>)
+          : null
+      );
+      const cached = readBootSplashFastCache();
+      if (cached && (cached.updatedAt || 0) > (normalized.updatedAt || 0)) {
+        return {
+          ...normalized,
+          ...cached,
+          bgImageUrl: cached.bgImageUrl || normalized.bgImageUrl,
+          customLogoUrl: cached.customLogoUrl || normalized.customLogoUrl,
+        };
+      }
+      return normalized;
+    })(),
   };
 }
 
@@ -884,7 +930,9 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
   try {
     const idbRaw = await readIdbRawState();
     if (idbRaw && idbRaw.__idbOnly !== true) {
-      return normalizeLoadedState(idbRaw);
+      const normalized = normalizeLoadedState(idbRaw);
+      syncBootSplashFastCache(normalized.bootSplash);
+      return normalized;
     }
     // 若 IndexedDB 为空，尝试迁移 localStorage 里的旧聊天记录
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -892,6 +940,7 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).__idbOnly !== true) {
         const normalized = normalizeLoadedState(parsed as Record<string, unknown>);
+        syncBootSplashFastCache(normalized.bootSplash);
         await writeIdbState(normalized);
         return normalized;
       }
