@@ -3,7 +3,7 @@ import { ApiConfig, ApiProviderType, AppState, ConnectionProfile, ImageGenProvid
 import {
   ArrowLeft, Cpu, Globe, Key, CheckCircle2, AlertCircle, Loader2,
   Zap, Volume2, Image as ImageIcon, RefreshCw,
-  BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw
+  BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw, Pencil, Check, X
 } from 'lucide-react';
 import { testApiConnection, normalizeApiUrl, fetchAvailableModels, generateImageFromConfig } from '../utils/ai';
 import { DEFAULT_MINIMAX_VOICE_RULE } from '../utils/stDefaults';
@@ -76,6 +76,8 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     proactiveIntervalMinutes: config.proactiveIntervalMinutes || 15,
   });
   const [customMmVoiceLabel, setCustomMmVoiceLabel] = React.useState('');
+  const [editingMmVoiceId, setEditingMmVoiceId] = React.useState<string | null>(null);
+  const [editingMmVoiceName, setEditingMmVoiceName] = React.useState('');
   const [activeTab, setActiveTab] = React.useState<'chat' | 'voice' | 'vision'>('chat');
   const [testing, setTesting] = React.useState(false);
   const [fetchingModels, setFetchingModels] = React.useState(false);
@@ -1023,7 +1025,14 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     </button>
                   </div>
                   <select
-                    value={formData.minimaxVoiceId || 'male-qn-qingse'}
+                    value={
+                      formData.minimaxCustomVoiceId?.trim() &&
+                      (formData.minimaxCustomVoices || []).some(
+                        cv => cv.voice_id === formData.minimaxCustomVoiceId?.trim()
+                      )
+                        ? formData.minimaxCustomVoiceId.trim()
+                        : formData.minimaxVoiceId || 'male-qn-qingse'
+                    }
                     onChange={e =>
                       setFormData(prev => ({
                         ...prev,
@@ -1047,11 +1056,11 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   </select>
                 </div>
 
-                {/* MiniMax 自定义音色填写与收藏（填写后直接优先于上方列表生效） */}
-                <div className="p-3 rounded-2xl bg-white/75 border border-white/90 space-y-2">
+                {/* MiniMax 自定义音色填写与收藏（支持给 ID 命名、改名与对照展示） */}
+                <div className="p-3 rounded-2xl bg-white/75 border border-white/90 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <label className="text-[11px] font-semibold text-slate-700">
-                      自定义音色 ID (填写后优先使用)
+                      添加 / 填写自定义音色（填写后优先使用）
                     </label>
                     {formData.minimaxCustomVoiceId?.trim() && (
                       <button
@@ -1070,115 +1079,229 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     )}
                   </div>
 
-                  <input
-                    type="text"
-                    value={formData.minimaxCustomVoiceId || ''}
-                    onChange={e => {
-                      const val = e.target.value;
-                      setFormData(prev => ({
-                        ...prev,
-                        minimaxCustomVoiceId: val,
-                        ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? val : prev.ttsCustomVoiceId,
-                      }));
-                    }}
-                    placeholder="填写自定义/复刻 Voice ID（例如 moss_audio_xxx 或任意自定义音色 ID）"
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
-                  />
-
-                  <div className="flex items-center gap-1.5">
-                    <input
-                      type="text"
-                      value={customMmVoiceLabel}
-                      onChange={e => setCustomMmVoiceLabel(e.target.value)}
-                      placeholder="音色备注名（选填，方便区分）"
-                      className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none focus:border-blue-500"
-                    />
-                    <button
-                      type="button"
-                      disabled={!formData.minimaxCustomVoiceId?.trim()}
-                      onClick={() => {
-                        const vid = formData.minimaxCustomVoiceId?.trim();
-                        if (!vid) return;
-                        const vname = customMmVoiceLabel.trim() || vid;
-                        setFormData(prev => {
-                          const existing = prev.minimaxCustomVoices || [];
-                          const nextList = [
-                            { voice_id: vid, voice_name: vname },
-                            ...existing.filter(item => item.voice_id !== vid),
-                          ];
-                          return {
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div>
+                      <label className="text-[10px] font-medium text-slate-600 block mb-1">
+                        音色名称（这个 ID 代表什么声音）
+                      </label>
+                      <input
+                        type="text"
+                        value={customMmVoiceLabel}
+                        onChange={e => setCustomMmVoiceLabel(e.target.value)}
+                        placeholder="例如：温柔学长 / 甜美少女"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-medium text-slate-600 block mb-1">
+                        自定义音色 ID
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.minimaxCustomVoiceId || ''}
+                        onChange={e => {
+                          const val = e.target.value;
+                          setFormData(prev => ({
                             ...prev,
-                            minimaxVoiceId: vid,
-                            minimaxCustomVoiceId: vid,
-                            minimaxCustomVoices: nextList,
-                          };
-                        });
-                        setCustomMmVoiceLabel('');
-                        setTtsStatusMsg(`已将自定义音色「${vname}」添加到常用列表并设为当前使用音色`);
-                      }}
-                      className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45 shrink-0"
-                    >
-                      <BookmarkPlus className="w-3.5 h-3.5" />
-                      <span>添加到列表</span>
-                    </button>
+                            minimaxCustomVoiceId: val,
+                            ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? val : prev.ttsCustomVoiceId,
+                          }));
+                        }}
+                        placeholder="例如：moss_audio_xxx"
+                        className="w-full px-2.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                      />
+                    </div>
                   </div>
 
+                  <button
+                    type="button"
+                    disabled={!formData.minimaxCustomVoiceId?.trim()}
+                    onClick={() => {
+                      const vid = formData.minimaxCustomVoiceId?.trim();
+                      if (!vid) return;
+                      const existingMatch = (formData.minimaxCustomVoices || []).find(
+                        item => item.voice_id === vid
+                      );
+                      const vname = customMmVoiceLabel.trim() || existingMatch?.voice_name || vid;
+                      const existing = formData.minimaxCustomVoices || [];
+                      const nextList = [
+                        { voice_id: vid, voice_name: vname },
+                        ...existing.filter(item => item.voice_id !== vid),
+                      ];
+                      const nextFormData: ApiConfig = {
+                        ...formData,
+                        minimaxVoiceId: vid,
+                        minimaxCustomVoiceId: vid,
+                        ttsCustomVoiceId: formData.ttsProvider === 'minimax' ? vid : formData.ttsCustomVoiceId,
+                        minimaxCustomVoices: nextList,
+                      };
+                      setFormData(nextFormData);
+                      onSave(nextFormData);
+                      setCustomMmVoiceLabel('');
+                      setTtsStatusMsg(`已添加并保存自定义音色「${vname}」(${vid})`);
+                    }}
+                    className="w-full min-h-[36px] px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 transition-colors"
+                  >
+                    <BookmarkPlus className="w-3.5 h-3.5" />
+                    <span>添加到自定义音色列表</span>
+                  </button>
+
                   {(formData.minimaxCustomVoices?.length || 0) > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-0.5">
-                      {(formData.minimaxCustomVoices || []).map(cv => {
-                        const active =
-                          (formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId) === cv.voice_id;
-                        return (
-                          <div
-                            key={cv.voice_id}
-                            className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-lg border text-[10px] ${
-                              active
-                                ? 'bg-blue-50 border-blue-300 text-blue-700 font-medium'
-                                : 'bg-white border-slate-200 text-slate-600'
-                            }`}
-                          >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormData(prev => ({
-                                  ...prev,
-                                  minimaxVoiceId: cv.voice_id,
-                                  minimaxCustomVoiceId: cv.voice_id,
-                                  ttsCustomVoiceId: prev.ttsProvider === 'minimax' ? cv.voice_id : prev.ttsCustomVoiceId,
-                                }))
-                              }
-                              className="cursor-pointer truncate max-w-[140px]"
-                              title={`${cv.voice_name} (${cv.voice_id})`}
+                    <div className="space-y-1.5 pt-1">
+                      <div className="text-[10px] font-medium text-slate-500">
+                        已保存自定义音色（名称 ↔ ID 对照，点击即选用，点铅笔可改名）：
+                      </div>
+                      <div className="space-y-1.5 max-h-44 overflow-y-auto pr-0.5">
+                        {(formData.minimaxCustomVoices || []).map(cv => {
+                          const active =
+                            (formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId) === cv.voice_id;
+                          const isEditing = editingMmVoiceId === cv.voice_id;
+                          return (
+                            <div
+                              key={cv.voice_id}
+                              className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border transition-colors ${
+                                active
+                                  ? 'bg-blue-50/90 border-blue-300'
+                                  : 'bg-white/90 border-slate-200 hover:border-slate-300'
+                              }`}
                             >
-                              {cv.voice_name}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setFormData(prev => ({
-                                  ...prev,
-                                  minimaxCustomVoices: (prev.minimaxCustomVoices || []).filter(
-                                    item => item.voice_id !== cv.voice_id
-                                  ),
-                                }))
-                              }
-                              className="p-0.5 rounded hover:bg-rose-50 text-slate-400 hover:text-rose-500 cursor-pointer"
-                              aria-label="删除自定义音色"
-                            >
-                              <Trash2 className="w-2.5 h-2.5" />
-                            </button>
-                          </div>
-                        );
-                      })}
+                              {isEditing ? (
+                                <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                                  <input
+                                    type="text"
+                                    value={editingMmVoiceName}
+                                    onChange={e => setEditingMmVoiceName(e.target.value)}
+                                    placeholder="输入音色名称..."
+                                    autoFocus
+                                    className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-blue-300 bg-white text-xs text-slate-800 outline-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const nextName = editingMmVoiceName.trim() || cv.voice_id;
+                                      const nextList = (formData.minimaxCustomVoices || []).map(item =>
+                                        item.voice_id === cv.voice_id
+                                          ? { ...item, voice_name: nextName }
+                                          : item
+                                      );
+                                      const nextFormData: ApiConfig = {
+                                        ...formData,
+                                        minimaxCustomVoices: nextList,
+                                      };
+                                      setFormData(nextFormData);
+                                      onSave(nextFormData);
+                                      setEditingMmVoiceId(null);
+                                      setEditingMmVoiceName('');
+                                      setTtsStatusMsg(`已将 ${cv.voice_id} 命名为「${nextName}」`);
+                                    }}
+                                    className="p-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer shrink-0"
+                                    aria-label="保存音色名称"
+                                  >
+                                    <Check className="w-3 h-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingMmVoiceId(null);
+                                      setEditingMmVoiceName('');
+                                    }}
+                                    className="p-1.5 rounded-lg bg-slate-100 text-slate-500 hover:bg-slate-200 cursor-pointer shrink-0"
+                                    aria-label="取消改名"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormData(prev => ({
+                                        ...prev,
+                                        minimaxVoiceId: cv.voice_id,
+                                        minimaxCustomVoiceId: cv.voice_id,
+                                        ttsCustomVoiceId:
+                                          prev.ttsProvider === 'minimax' ? cv.voice_id : prev.ttsCustomVoiceId,
+                                      }))
+                                    }
+                                    className="flex-1 min-w-0 text-left cursor-pointer"
+                                  >
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`text-xs font-semibold truncate ${
+                                          active ? 'text-blue-700' : 'text-slate-800'
+                                        }`}
+                                      >
+                                        {cv.voice_name}
+                                      </span>
+                                      {active && (
+                                        <span className="text-[10px] text-blue-600 shrink-0">· 使用中</span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] font-mono text-slate-500 truncate">
+                                      ID: {cv.voice_id}
+                                    </div>
+                                  </button>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMmVoiceId(cv.voice_id);
+                                        setEditingMmVoiceName(cv.voice_name);
+                                      }}
+                                      className="p-1.5 rounded-lg hover:bg-slate-100 text-slate-500 hover:text-blue-600 cursor-pointer"
+                                      title="修改音色名字"
+                                      aria-label="修改音色名字"
+                                    >
+                                      <Pencil className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextList = (formData.minimaxCustomVoices || []).filter(
+                                          item => item.voice_id !== cv.voice_id
+                                        );
+                                        const nextFormData: ApiConfig = {
+                                          ...formData,
+                                          minimaxCustomVoices: nextList,
+                                        };
+                                        setFormData(nextFormData);
+                                        onSave(nextFormData);
+                                      }}
+                                      className="p-1.5 rounded-lg hover:bg-rose-50 text-slate-400 hover:text-rose-500 cursor-pointer"
+                                      title="从列表删除"
+                                      aria-label="删除自定义音色"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
                     </div>
                   )}
 
-                  <div className="text-[10px] text-slate-500">
-                    当前实际发送 Voice ID：
-                    <span className="font-mono font-semibold text-blue-700 ml-1">
-                      {formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId || 'male-qn-qingse'}
-                    </span>
-                  </div>
+                  {(() => {
+                    const activeId =
+                      formData.minimaxCustomVoiceId?.trim() || formData.minimaxVoiceId || 'male-qn-qingse';
+                    const matchedCustom = (formData.minimaxCustomVoices || []).find(
+                      c => c.voice_id === activeId
+                    );
+                    const matchedApi = minimaxVoices.find(v => v.voice_id === activeId);
+                    const resolvedName = matchedCustom?.voice_name || matchedApi?.voice_name;
+                    return (
+                      <div className="text-[10px] text-slate-500 pt-0.5">
+                        当前实际使用：
+                        {resolvedName && resolvedName !== activeId && (
+                          <span className="font-semibold text-slate-700 mr-1">{resolvedName}</span>
+                        )}
+                        <span className="font-mono font-semibold text-blue-700">{activeId}</span>
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* 语速、音调与情绪情感 */}

@@ -147,6 +147,17 @@ export const SettingsModal: React.FC<Props> = ({
                 onSave={onUpdateCharacter}
                 onDelete={onDeleteCharacter}
                 onImportWorldBookEntries={onImportWorldBookEntries}
+                onSaveCustomMinimaxVoice={(vid, vname) => {
+                  const existing = state.apiConfig.minimaxCustomVoices || [];
+                  const nextList = [
+                    { voice_id: vid, voice_name: vname },
+                    ...existing.filter(item => item.voice_id !== vid),
+                  ];
+                  onUpdateApiConfig({
+                    ...state.apiConfig,
+                    minimaxCustomVoices: nextList,
+                  });
+                }}
                 onClose={onClose}
               />
             )}

@@ -3,7 +3,7 @@ import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, ThemeColors, TtsP
 import {
   ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
   Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
-  User
+  User, BookmarkPlus
 } from 'lucide-react';
 import {
   sounds,
@@ -29,6 +29,7 @@ interface Props {
   onSave: (char: CharacterCard) => void;
   onDelete?: (charId: string) => void;
   onImportWorldBookEntries?: (entries: WorldBookEntry[], charId: string) => void;
+  onSaveCustomMinimaxVoice?: (voiceId: string, voiceName: string) => void;
   onClose: () => void;
 }
 
@@ -131,6 +132,7 @@ export const CharacterCardView: React.FC<Props> = ({
   onSave,
   onDelete,
   onImportWorldBookEntries,
+  onSaveCustomMinimaxVoice,
   onClose,
 }) => {
   const bars = resolveThemeBars(theme);
@@ -152,6 +154,7 @@ export const CharacterCardView: React.FC<Props> = ({
   const [ringSearchResults, setRingSearchResults] = React.useState<MusicTrack[]>([]);
   const [ringSearching, setRingSearching] = React.useState(false);
   const [ringTip, setRingTip] = React.useState<string | null>(null);
+  const [charCustomMmName, setCharCustomMmName] = React.useState('');
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const ringAudioInputRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -1049,6 +1052,53 @@ export const CharacterCardView: React.FC<Props> = ({
                     }
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 font-mono"
                   />
+
+                  {effectiveProvider === 'minimax' && (() => {
+                    const activeCharMmId = formData.customVoiceId?.trim() || formData.voiceId?.trim();
+                    const matched = (apiConfig?.minimaxCustomVoices || []).find(
+                      cv => cv.voice_id === activeCharMmId
+                    );
+                    return (
+                      <div className="mt-2 space-y-1.5">
+                        {matched && (
+                          <div className="text-[10px] text-sky-700 bg-sky-50/80 border border-sky-200 rounded-lg px-2.5 py-1">
+                            当前音色名称：<span className="font-semibold">{matched.voice_name}</span>（ID: <span className="font-mono">{matched.voice_id}</span>）
+                          </div>
+                        )}
+                        {onSaveCustomMinimaxVoice && formData.customVoiceId?.trim() && (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={charCustomMmName}
+                              onChange={e => setCharCustomMmName(e.target.value)}
+                              placeholder="给这个 ID 起个名字（如：温柔男神）"
+                              className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const vid = formData.customVoiceId?.trim();
+                                if (!vid) return;
+                                const vname = charCustomMmName.trim() || vid;
+                                onSaveCustomMinimaxVoice(vid, vname);
+                                setFormData(prev => ({
+                                  ...prev,
+                                  voiceId: vid,
+                                  customVoiceId: '',
+                                }));
+                                setCharCustomMmName('');
+                                setVoiceTestMsg(`已将「${vname}」(${vid}) 保存到自定义音色列表`);
+                              }}
+                              className="px-2.5 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+                            >
+                              <BookmarkPlus className="w-3.5 h-3.5" />
+                              <span>存到列表</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
