@@ -548,13 +548,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                 <span className="text-slate-500 py-0.5">常用预设:</span>
                 <button
                   type="button"
-                  onClick={() => applyQuickPreset({ type: 'openai', url: 'https://shufulei.org/v1', model: '' })}
-                  className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
-                >
-                  舒芙蕾
-                </button>
-                <button
-                  type="button"
                   onClick={() => applyQuickPreset({ type: 'openai', url: 'https://api.deepseek.com/v1/chat/completions', model: 'deepseek-chat' })}
                   className="px-2 py-0.5 rounded bg-white/75 hover:bg-white border border-white/70 cursor-pointer"
                 >

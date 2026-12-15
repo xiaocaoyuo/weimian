@@ -477,7 +477,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   const handleSendText = async (textToSend?: string) => {
     const rawTyped = (textToSend ?? inputText).trim();
     if (!rawTyped && !quotedWorkbenchItem) return;
-    const text = rawTyped || `请大家看我引用的工作台材料《${quotedWorkbenchItem?.title}》`;
+    const text = rawTyped || `请大家看我引用的库材料《${quotedWorkbenchItem?.title}》`;
 
     sounds.playSend();
     setInputText('');
@@ -1594,7 +1594,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                   </button>
                 )}
 
-                {/* 工作台快捷卡片 */}
+                {/* 库快捷卡片 */}
                 {!isUser && msg.type === 'text' && ((msg.attachedWorkbenchIds && msg.attachedWorkbenchIds.length > 0) || /```[\s\S]*?```/.test(msg.content)) && onOpenWorkbench && (
                   <button
                     type="button"
@@ -1610,7 +1610,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                     </div>
                     <div className="min-w-0">
                       <div className="text-[11px] font-bold text-slate-800 truncate">
-                        已自动收入工作台
+                        已自动收入库
                       </div>
                       <div className="text-[10px] text-indigo-600 font-medium truncate">
                         查看或应用
@@ -2496,7 +2496,7 @@ export const GroupChatScreen: React.FC<Props> = ({
               <div className="w-12 h-12 rounded-2xl bg-white/80 group-hover:bg-violet-50 text-slate-700 group-hover:text-violet-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
                 <Wrench className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">工作台</span>
+              <span className="text-[11px] text-slate-600 font-medium">库</span>
             </button>
 
             <button

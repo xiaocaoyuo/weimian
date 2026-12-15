@@ -115,7 +115,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
           </button>
         </div>
 
-        {/* 收藏、美化、工作台 */}
+        {/* 收藏、美化、库 */}
         <div className="rounded-3xl border shadow-2xs overflow-hidden divide-y divide-black/[0.04]" style={glassCardStyle}>
           <button
             type="button"
@@ -183,7 +183,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 <Wrench className="w-4 h-4" />
               </div>
               <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
-                工作台
+                库
               </span>
             </div>
             <div className="flex items-center gap-1 text-xs" style={{ color: theme.subtitleColor }}>

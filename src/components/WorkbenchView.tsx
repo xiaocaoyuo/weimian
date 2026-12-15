@@ -158,7 +158,7 @@ export const WorkbenchView: React.FC<Props> = ({
     setNewTitle('');
     setNewContent('');
     setShowCreate(false);
-    showToast('已保存至工作台');
+    showToast('已保存至库');
   };
 
   const bars = resolveThemeBars(state.theme);
@@ -179,7 +179,7 @@ export const WorkbenchView: React.FC<Props> = ({
           <ChevronLeft className="w-5 h-5" />
           <span className="text-sm font-medium">返回</span>
         </button>
-        <div className="text-[15px] font-semibold" style={{ color: bars.navTextColor }}>工作台</div>
+        <div className="text-[15px] font-semibold" style={{ color: bars.navTextColor }}>库</div>
         <button
           type="button"
           onClick={() => setShowCreate(!showCreate)}
@@ -227,7 +227,7 @@ export const WorkbenchView: React.FC<Props> = ({
             onClick={() => {
               onResetThemeAndCss();
               if (pinnedWidgetId) onTogglePinWidget(pinnedWidgetId);
-              showToast('已还原工作台界面注入与固定组件');
+              showToast('已还原库界面注入与固定组件');
             }}
             className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:text-rose-600"
             style={bars.inputStyle}
@@ -288,7 +288,7 @@ export const WorkbenchView: React.FC<Props> = ({
               type="submit"
               className="px-4 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
             >
-              保存到工作台
+              保存到库
             </button>
           </div>
         </form>
@@ -301,7 +301,7 @@ export const WorkbenchView: React.FC<Props> = ({
             <div className="w-12 h-12 rounded-2xl bg-slate-900/5 mx-auto flex items-center justify-center text-slate-400">
               <Code2 className="w-6 h-6" />
             </div>
-            <div className="text-sm font-medium text-slate-700">工作台暂无材料</div>
+            <div className="text-sm font-medium text-slate-700">库中暂无材料</div>
             <p className="text-xs text-slate-500 leading-relaxed">
               在聊天中让角色帮你设计界面配色、样式表或桌面小组件，生成的方案会自动收录到这里，支持引用回聊天继续完善或直接应用。
             </p>

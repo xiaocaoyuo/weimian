@@ -247,7 +247,7 @@ export function wrapWorkbenchWidgetHtml(item: WorkbenchItem): string {
 }
 
 /**
- * Polaris-Local-First 材料上下文注入：把当前置顶的小组件与用户引用的工作台材料结构化注入角色上下文
+ * Polaris-Local-First 材料上下文注入：把当前置顶的小组件与用户引用的库材料结构化注入角色上下文
  */
 export function buildWorkbenchPromptInjection(
   pinnedWidget?: WorkbenchItem,
@@ -260,7 +260,7 @@ export function buildWorkbenchPromptInjection(
   }
   if (uniqueMap.size === 0) return '';
 
-  const lines: string[] = ['【当前关联的工作台材料】'];
+  const lines: string[] = ['【当前关联的库材料】'];
   for (const item of uniqueMap.values()) {
     const tags = [
       item.pinned || pinnedWidget?.id === item.id ? '已固定在应用屏幕' : '',
