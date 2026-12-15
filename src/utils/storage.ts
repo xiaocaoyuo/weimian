@@ -1155,11 +1155,14 @@ export async function exportBackup(state: AppState, includeApiConfig = true): Pr
         apiConfig: { ...defaultApiConfig },
         kugouAuth: undefined,
       };
-  const dateStr = new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const dateStr = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const timeStr = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
   const activeChar = state.characters?.find(c => c.id === state.activeCharacterId) || state.character || state.characters?.[0];
   const charName = activeChar?.name ? `_${activeChar.name}` : '';
   return saveExportFile({
-    filename: `wechat_arp_backup${charName}_${dateStr}.json`,
+    filename: `weimian_backup${charName}_${dateStr}_${timeStr}.json`,
     content: JSON.stringify(payload, null, 2),
     mimeType: 'application/json',
   });
@@ -1246,6 +1249,7 @@ export function importBackupFromFile(file: File): Promise<AppState> {
             },
           },
           theme: { ...defaultTheme, ...parsed.theme },
+          bootSplash: normalizeBootSplashConfig(parsed.bootSplash),
         };
         resolve(state);
       } catch (err) {

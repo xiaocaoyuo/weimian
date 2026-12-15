@@ -1,6 +1,7 @@
 interface NativeFileResult {
   ok: boolean;
   path?: string;
+  isPrivateFallback?: boolean;
   error?: string;
 }
 
@@ -10,8 +11,13 @@ declare global {
       isAvailable?: () => boolean;
       copyText?: (text: string) => boolean;
       saveFile?: (reqId: string, filename: string, mimeType: string, base64Data: string) => void;
+      beginSaveFile?: (reqId: string, filename: string, mimeType: string) => void;
+      appendSaveFileChunk?: (reqId: string, base64Chunk: string) => void;
+      finishSaveFile?: (reqId: string) => void;
+      abortSaveFile?: (reqId: string) => void;
     };
     __weimianNativeFileResolve?: (reqId: string, result: NativeFileResult) => void;
+    Capacitor?: unknown;
   }
 }
 
@@ -120,17 +126,71 @@ async function blobToBase64Raw(blob: Blob): Promise<string> {
   return uint8ToBase64(new Uint8Array(buf));
 }
 
-async function saveViaNativeAndroid(filename: string, mimeType: string, base64Data: string): Promise<NativeFileResult> {
+async function saveViaNativeAndroid(filename: string, mimeType: string, blob: Blob): Promise<NativeFileResult> {
   const bridge = typeof window !== 'undefined' ? window.WeimianNativeFiles : undefined;
-  if (!bridge || typeof bridge.saveFile !== 'function') {
+  if (!bridge) {
     throw new Error('NO_NATIVE_FILE_BRIDGE');
   }
+
+  const supportsChunked =
+    typeof bridge.beginSaveFile === 'function' &&
+    typeof bridge.appendSaveFileChunk === 'function' &&
+    typeof bridge.finishSaveFile === 'function';
+
+  if (!supportsChunked && typeof bridge.saveFile !== 'function') {
+    throw new Error('NO_NATIVE_FILE_BRIDGE');
+  }
+
   const reqId = `nf_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+
+  if (supportsChunked) {
+    return new Promise<NativeFileResult>((resolve, reject) => {
+      const timer = window.setTimeout(() => {
+        pendingNativeFileResolvers.delete(reqId);
+        try {
+          bridge.abortSaveFile?.(reqId);
+        } catch {
+          // ignore
+        }
+        reject(new Error('原生保存文件超时'));
+      }, 45000);
+
+      pendingNativeFileResolvers.set(reqId, res => {
+        window.clearTimeout(timer);
+        resolve(res);
+      });
+
+      (async () => {
+        try {
+          bridge.beginSaveFile!(reqId, filename, mimeType);
+          // 必须为 3 的倍数（384 KB），保证每个分片 Base64 无中间 "=" 填充
+          const CHUNK_BYTES = 384 * 1024;
+          for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
+            const sliceBuf = await blob.slice(offset, Math.min(blob.size, offset + CHUNK_BYTES)).arrayBuffer();
+            const chunkB64 = uint8ToBase64(new Uint8Array(sliceBuf));
+            bridge.appendSaveFileChunk!(reqId, chunkB64);
+          }
+          bridge.finishSaveFile!(reqId);
+        } catch (err) {
+          window.clearTimeout(timer);
+          pendingNativeFileResolvers.delete(reqId);
+          try {
+            bridge.abortSaveFile?.(reqId);
+          } catch {
+            // ignore
+          }
+          reject(err instanceof Error ? err : new Error(String(err)));
+        }
+      })();
+    });
+  }
+
+  const base64Data = await blobToBase64Raw(blob);
   return new Promise<NativeFileResult>((resolve, reject) => {
     const timer = window.setTimeout(() => {
       pendingNativeFileResolvers.delete(reqId);
       reject(new Error('原生保存文件超时'));
-    }, 15000);
+    }, 20000);
     pendingNativeFileResolvers.set(reqId, res => {
       window.clearTimeout(timer);
       resolve(res);
@@ -145,6 +205,28 @@ async function saveViaNativeAndroid(filename: string, mimeType: string, base64Da
   });
 }
 
+async function trySystemShareSave(blob: Blob, filename: string, mimeType: string): Promise<'shared' | 'cancelled' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || typeof navigator.share !== 'function') {
+    return 'unsupported';
+  }
+  try {
+    const file = new File([blob], filename, { type: blob.type || mimeType });
+    if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        files: [file],
+        title: filename,
+      });
+      return 'shared';
+    }
+    return 'unsupported';
+  } catch (shareErr) {
+    if (shareErr instanceof Error && shareErr.name === 'AbortError') {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+}
+
 export async function saveExportFile(options: {
   filename: string;
   content?: string;
@@ -155,7 +237,6 @@ export async function saveExportFile(options: {
   const { filename, content, blob: inputBlob, dataUrl, mimeType = 'application/json' } = options;
 
   let blob: Blob;
-  let base64Raw = '';
   if (inputBlob) {
     blob = inputBlob;
   } else if (dataUrl) {
@@ -165,46 +246,62 @@ export async function saveExportFile(options: {
     blob = new Blob([content ?? ''], { type: `${mimeType};charset=utf-8` });
   }
 
-  // 1. Android APK 原生直存系统 Download 目录
-  if (typeof window !== 'undefined' && window.WeimianNativeFiles?.saveFile) {
+  const resolvedMime = blob.type || mimeType;
+
+  // 1. Android APK 原生直存手机 Download/weimian 文件夹
+  if (typeof window !== 'undefined' && (window.WeimianNativeFiles?.beginSaveFile || window.WeimianNativeFiles?.saveFile)) {
     try {
-      if (!base64Raw) {
-        base64Raw = await blobToBase64Raw(blob);
-      }
-      const res = await saveViaNativeAndroid(filename, blob.type || mimeType, base64Raw);
-      if (res.ok) {
-        const msg = `已保存到手机「下载」目录：${res.path || filename}`;
+      const res = await saveViaNativeAndroid(filename, resolvedMime, blob);
+      const savedPath = res.path || filename;
+      const isHiddenPrivateDir = Boolean(res.isPrivateFallback) || /\/Android\/data\//i.test(savedPath);
+
+      if (res.ok && !isHiddenPrivateDir) {
+        const msg = `已保存到手机「Download/weimian」文件夹：${savedPath}`;
         showAppToast(msg);
         return { ok: true, detail: msg };
+      }
+
+      if (res.ok && isHiddenPrivateDir) {
+        const shareStatus = await trySystemShareSave(blob, filename, resolvedMime);
+        if (shareStatus === 'shared') {
+          const msg = `已调起系统保存/分享，并同步存有一份至：${savedPath}`;
+          showAppToast(msg);
+          return { ok: true, detail: msg };
+        }
+        const msg = `未能直接写入公共 Download/weimian（请允许存储权限后重试），临时存放在：${savedPath}`;
+        showAppToast(msg);
+        return { ok: false, detail: msg };
       }
     } catch {
-      // fall through to Web Share / anchor fallback
+      // 若旧版 APK 原生写入失败，再尝试系统分享，不再假装下载成功
     }
   }
 
-  // 2. 移动端或无原生桥接时，尝试系统分享面板（可另存为文件/发送到微信等）
-  const isCapacitorOrMobileWebView =
-    typeof navigator !== 'undefined' && /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
-  if (isCapacitorOrMobileWebView && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-    try {
-      const file = new File([blob], filename, { type: blob.type || mimeType });
-      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
-        await navigator.share({
-          files: [file],
-          title: filename,
-        });
-        const msg = `已调起系统分享保存：${filename}`;
-        showAppToast(msg);
-        return { ok: true, detail: msg };
-      }
-    } catch (shareErr) {
-      if (shareErr instanceof Error && shareErr.name === 'AbortError') {
-        return { ok: false, detail: '已取消导出' };
-      }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isIOS = /iPhone|iPad|iPod/i.test(ua);
+  const isAndroid = /Android/i.test(ua);
+  const isAndroidWebView =
+    isAndroid && (/;\s*wv\b/i.test(ua) || Boolean(typeof window !== 'undefined' && window.Capacitor));
+
+  // 2. iOS 或无原生桥接的 Android WebView：优先调起系统“存储到文件 / 分享”
+  if (isIOS || isAndroidWebView) {
+    const shareStatus = await trySystemShareSave(blob, filename, resolvedMime);
+    if (shareStatus === 'shared') {
+      const msg = `已调起系统保存：${filename}`;
+      showAppToast(msg);
+      return { ok: true, detail: msg };
+    }
+    if (shareStatus === 'cancelled') {
+      return { ok: false, detail: '已取消导出' };
+    }
+    if (isAndroidWebView) {
+      const msg = '当前客户端暂不支持直接写入手机 Download/weimian，请重新打包安装新版 APK，或在手机浏览器中打开导出。';
+      showAppToast(msg);
+      return { ok: false, detail: msg };
     }
   }
 
-  // 3. 标准浏览器 Blob 下载（支持超大 JSON，不会触发 data URI 截断）
+  // 3. 标准手机/桌面浏览器 Blob 下载（Android 浏览器会直接落入手机 Download 目录）
   try {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -214,7 +311,9 @@ export async function saveExportFile(options: {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    const msg = `已导出：${filename}`;
+    const msg = isAndroid
+      ? `已通过浏览器下载到手机「Download」目录：${filename}（手机浏览器安全限制无法自动新建 weimian 子文件夹，请使用未眠 APK 客户端即可自动存至 Download/weimian）`
+      : `已导出：${filename}`;
     showAppToast(msg);
     return { ok: true, detail: msg };
   } catch (err) {

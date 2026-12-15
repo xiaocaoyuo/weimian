@@ -39,7 +39,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   const [includeApiConfig, setIncludeApiConfig] = React.useState(true);
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [exporting, setExporting] = React.useState(false);
+  const [lastExportResult, setLastExportResult] = React.useState<string>('');
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const feedbackTimerRef = React.useRef<number | null>(null);
   const bars = resolveThemeBars(theme || state.theme);
 
   React.useEffect(() => {
@@ -47,9 +50,16 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
     void getRealStorageQuota().then(setQuotaInfo);
   }, [state]);
 
+  React.useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
+    };
+  }, []);
+
   const showFeedback = (type: 'success' | 'error', text: string) => {
+    if (feedbackTimerRef.current) window.clearTimeout(feedbackTimerRef.current);
     setFeedbackMsg({ type, text });
-    setTimeout(() => setFeedbackMsg(null), 3500);
+    feedbackTimerRef.current = window.setTimeout(() => setFeedbackMsg(null), 8000);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -188,25 +198,34 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
               className="w-4 h-4 accent-purple-600 cursor-pointer shrink-0"
             />
             <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-800">导出时包含 API 与语音接口配置</div>
+              <div className="text-xs font-medium text-slate-800">导出时包含 API、语音与全部采样预设配置</div>
             </div>
           </label>
 
           <div className="grid grid-cols-2 gap-3">
             <button
               type="button"
+              disabled={exporting}
               onClick={async () => {
-                const res = await exportBackup(state, includeApiConfig);
-                showFeedback(res.ok ? 'success' : 'error', res.detail);
+                setExporting(true);
+                try {
+                  const res = await exportBackup(state, includeApiConfig);
+                  setLastExportResult(res.detail);
+                  showFeedback(res.ok ? 'success' : 'error', res.detail);
+                } finally {
+                  setExporting(false);
+                }
               }}
-              className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer"
+              className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer disabled:opacity-60"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">
                 <Download className="w-4 h-4 text-purple-600" />
-                导出备份 JSON
+                {exporting ? '正在导出...' : '导出全量备份 JSON'}
               </div>
-              <p className="text-[10px] text-slate-500">
-                {includeApiConfig ? '包含人设、聊天、记忆、世界书与 API 配置' : '仅导出聊天、人设、记忆、钱包与世界书'}
+              <p className="text-[10px] text-slate-500 leading-relaxed">
+                {includeApiConfig
+                  ? '导出聊天、朋友圈、API、世界书、预设、人设与外观等全部数据至 Download/weimian'
+                  : '导出聊天、朋友圈、人设、记忆、钱包与世界书等数据（不含 API 密钥）'}
               </p>
             </button>
 
@@ -226,9 +245,15 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
                 <Upload className="w-4 h-4 text-purple-600" />
                 导入备份 JSON
               </div>
-              <p className="text-[10px] text-slate-500">选择历史备份文件，一键秒级还原所有数据</p>
+              <p className="text-[10px] text-slate-500 leading-relaxed">选择历史备份文件，一键还原所有聊天、配置与预设</p>
             </button>
           </div>
+
+          {lastExportResult && (
+            <div className="px-3 py-2 rounded-xl bg-slate-50/90 border border-slate-200/80 text-[11px] text-slate-600 break-all leading-relaxed">
+              最近导出：{lastExportResult}
+            </div>
+          )}
         </div>
 
         {/* 清理与重置区 */}

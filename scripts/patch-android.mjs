@@ -17,10 +17,22 @@ if (fs.existsSync(manifestPath)) {
       );
     }
   }
+  if (!xml.includes('android.permission.READ_EXTERNAL_STORAGE')) {
+    xml = xml.replace(
+      '<application',
+      '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />\n\n    <application'
+    );
+  }
   if (!xml.includes('android.permission.WRITE_EXTERNAL_STORAGE')) {
     xml = xml.replace(
       '<application',
-      '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />\n\n    <application'
+      '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n    <application'
+    );
+  }
+  if (!xml.includes('requestLegacyExternalStorage')) {
+    xml = xml.replace(
+      '<application',
+      '<application android:requestLegacyExternalStorage="true"'
     );
   }
   fs.writeFileSync(manifestPath, xml);
@@ -43,15 +55,20 @@ const base = 'android/app/src/main/java';
 function buildMainActivityJava(pkgName) {
   return `package ${pkgName};
 
+import android.Manifest;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -60,9 +77,12 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
 import com.getcapacitor.BridgeActivity;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
@@ -72,6 +92,7 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.OkHttpClient;
@@ -161,6 +182,33 @@ public class MainActivity extends BridgeActivity {
     } catch (Throwable ignored) {}
   }
 
+  private static class PendingUpload {
+    final File tempFile;
+    final FileOutputStream fos;
+    final String filename;
+    final String mimeType;
+    boolean closed = false;
+
+    PendingUpload(File tempFile, FileOutputStream fos, String filename, String mimeType) {
+      this.tempFile = tempFile;
+      this.fos = fos;
+      this.filename = filename;
+      this.mimeType = mimeType;
+    }
+  }
+
+  private static class SaveResult {
+    final String path;
+    final boolean isPrivateFallback;
+
+    SaveResult(String path, boolean isPrivateFallback) {
+      this.path = path;
+      this.isPrivateFallback = isPrivateFallback;
+    }
+  }
+
+  private final ConcurrentHashMap<String, PendingUpload> pendingUploads = new ConcurrentHashMap<>();
+
   private static String sanitizeDownloadFilename(String rawName, String fallbackExt) {
     String clean = (rawName == null ? "" : rawName.trim())
         .replaceAll("[\\\\\\\\/:*?\\"<>|\\\\r\\\\n]", "_");
@@ -170,50 +218,143 @@ public class MainActivity extends BridgeActivity {
     return clean;
   }
 
-  private String saveBytesToDownloads(String rawFilename, String mimeType, byte[] bytes) throws Exception {
+  private static void copyStreamOrBytes(File sourceFile, byte[] directBytes, OutputStream os) throws Exception {
+    if (sourceFile != null) {
+      try (InputStream is = new BufferedInputStream(new FileInputStream(sourceFile), 65536)) {
+        byte[] buf = new byte[65536];
+        int n;
+        while ((n = is.read(buf)) != -1) {
+          os.write(buf, 0, n);
+        }
+      }
+    } else if (directBytes != null) {
+      os.write(directBytes);
+    }
+    os.flush();
+  }
+
+  private String queryDisplayName(Uri uri, String fallbackName) {
+    try (Cursor cursor = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+      if (cursor != null && cursor.moveToFirst()) {
+        int idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+        if (idx >= 0) {
+          String name = cursor.getString(idx);
+          if (name != null && !name.trim().isEmpty()) {
+            return name.trim();
+          }
+        }
+      }
+    } catch (Throwable ignored) {}
+    return fallbackName;
+  }
+
+  private SaveResult saveToDownloadsWeimian(String rawFilename, String mimeType, File sourceFile, byte[] directBytes) throws Exception {
     String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "application/octet-stream";
     int semiIdx = safeMime.indexOf(';');
     if (semiIdx > 0) safeMime = safeMime.substring(0, semiIdx).trim();
     String ext = safeMime.contains("json") ? ".json" : (safeMime.contains("png") ? ".png" : ".txt");
     String filename = sanitizeDownloadFilename(rawFilename, ext);
 
+    File publicDownloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+    File weimianPublicDir = new File(publicDownloadDir, "weimian");
+    try {
+      if (!weimianPublicDir.exists()) {
+        weimianPublicDir.mkdirs();
+      }
+    } catch (Throwable ignored) {}
+
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      ContentValues values = new ContentValues();
-      values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
-      values.put(MediaStore.Downloads.MIME_TYPE, safeMime);
-      values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Weimian");
-      values.put(MediaStore.Downloads.IS_PENDING, 1);
-      Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
-      if (uri != null) {
-        try (OutputStream os = getContentResolver().openOutputStream(uri)) {
-          if (os == null) throw new Exception("无法打开系统下载写入流");
-          os.write(bytes);
-          os.flush();
+      String[] mimeCandidates = new String[]{safeMime, "application/octet-stream", null};
+      boolean[] pendingCandidates = new boolean[]{true, true, false};
+      for (int i = 0; i < mimeCandidates.length; i++) {
+        Uri insertedUri = null;
+        try {
+          ContentValues values = new ContentValues();
+          values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+          if (mimeCandidates[i] != null) {
+            values.put(MediaStore.Downloads.MIME_TYPE, mimeCandidates[i]);
+          }
+          values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/weimian");
+          if (pendingCandidates[i]) {
+            values.put(MediaStore.Downloads.IS_PENDING, 1);
+          }
+          insertedUri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+          if (insertedUri == null) continue;
+
+          try (OutputStream os = getContentResolver().openOutputStream(insertedUri)) {
+            if (os == null) throw new Exception("无法打开系统下载写入流");
+            copyStreamOrBytes(sourceFile, directBytes, os);
+          }
+
+          if (pendingCandidates[i]) {
+            try {
+              ContentValues doneValues = new ContentValues();
+              doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+              getContentResolver().update(insertedUri, doneValues, null, null);
+            } catch (Throwable ignored) {}
+          }
+
+          String actualName = queryDisplayName(insertedUri, filename);
+          File scanTarget = new File(weimianPublicDir, actualName);
+          try {
+            MediaScannerConnection.scanFile(
+                MainActivity.this,
+                new String[]{scanTarget.getAbsolutePath()},
+                new String[]{safeMime},
+                null
+            );
+          } catch (Throwable ignored) {}
+
+          return new SaveResult("Download/weimian/" + actualName, false);
+        } catch (Throwable ignored) {
+          if (insertedUri != null) {
+            try {
+              getContentResolver().delete(insertedUri, null, null);
+            } catch (Throwable ignoredDel) {}
+          }
         }
-        ContentValues doneValues = new ContentValues();
-        doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
-        getContentResolver().update(uri, doneValues, null, null);
-        return "Download/Weimian/" + filename;
       }
     }
 
-    File targetDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-    File subDir = new File(targetDir, "Weimian");
-    if (!subDir.exists()) subDir.mkdirs();
-    File outFile = new File(subDir, filename);
-    try (FileOutputStream fos = new FileOutputStream(outFile)) {
-      fos.write(bytes);
-      fos.flush();
-      return outFile.getAbsolutePath();
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+        runOnUiThread(() -> {
+          try {
+            requestPermissions(new String[]{
+                Manifest.permission.WRITE_EXTERNAL_STORAGE,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }, 9001);
+          } catch (Throwable ignored) {}
+        });
+      }
+    }
+
+    try {
+      if (!weimianPublicDir.exists()) {
+        weimianPublicDir.mkdirs();
+      }
+      File outFile = new File(weimianPublicDir, filename);
+      try (FileOutputStream fos = new FileOutputStream(outFile)) {
+        copyStreamOrBytes(sourceFile, directBytes, fos);
+      }
+      try {
+        MediaScannerConnection.scanFile(
+            MainActivity.this,
+            new String[]{outFile.getAbsolutePath()},
+            new String[]{safeMime},
+            null
+        );
+      } catch (Throwable ignored) {}
+      return new SaveResult("Download/weimian/" + outFile.getName(), false);
     } catch (Throwable ignored) {
       File appDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
-      if (appDir != null && !appDir.exists()) appDir.mkdirs();
-      File appFile = new File(appDir != null ? appDir : getFilesDir(), filename);
+      File appWeimianDir = new File(appDir != null ? appDir : getFilesDir(), "weimian");
+      if (!appWeimianDir.exists()) appWeimianDir.mkdirs();
+      File appFile = new File(appWeimianDir, filename);
       try (FileOutputStream fos = new FileOutputStream(appFile)) {
-        fos.write(bytes);
-        fos.flush();
+        copyStreamOrBytes(sourceFile, directBytes, fos);
       }
-      return appFile.getAbsolutePath();
+      return new SaveResult(appFile.getAbsolutePath(), true);
     }
   }
 
@@ -230,17 +371,18 @@ public class MainActivity extends BridgeActivity {
           ? Base64.decode(dataPart, Base64.DEFAULT)
           : URLDecoder.decode(dataPart, "UTF-8").getBytes(StandardCharsets.UTF_8);
       String guessed = URLUtil.guessFileName(dataUrl, contentDisposition, resolvedMime);
-      String savedPath = saveBytesToDownloads(guessed, resolvedMime, bytes);
-      runOnUiThread(() -> Toast.makeText(MainActivity.this, "已保存到: " + savedPath, Toast.LENGTH_SHORT).show());
+      SaveResult saved = saveToDownloadsWeimian(guessed, resolvedMime, null, bytes);
+      runOnUiThread(() -> Toast.makeText(MainActivity.this, "已保存到: " + saved.path, Toast.LENGTH_SHORT).show());
     } catch (Throwable e) {
       runOnUiThread(() -> Toast.makeText(MainActivity.this, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
     }
   }
 
-  private void resolveFileJs(String reqId, boolean ok, String savedPath, String errorMsg) {
+  private void resolveFileJs(String reqId, boolean ok, String savedPath, boolean isPrivateFallback, String errorMsg) {
     try {
       JSONObject payload = new JSONObject();
       payload.put("ok", ok);
+      payload.put("isPrivateFallback", isPrivateFallback);
       if (ok) payload.put("path", savedPath != null ? savedPath : "");
       else payload.put("error", errorMsg != null ? errorMsg : "Native save file error");
       final String js = "window.__weimianNativeFileResolve && window.__weimianNativeFileResolve("
@@ -630,15 +772,99 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public void beginSaveFile(String reqId, String filename, String mimeType) {
+      try {
+        File tempFile = File.createTempFile("wm_up_", ".tmp", getCacheDir());
+        FileOutputStream fos = new FileOutputStream(tempFile);
+        pendingUploads.put(reqId, new PendingUpload(tempFile, fos, filename, mimeType));
+      } catch (Throwable e) {
+        resolveFileJs(reqId, false, null, false, "初始化缓存文件失败: " + e.getMessage());
+      }
+    }
+
+    @JavascriptInterface
+    public void appendSaveFileChunk(String reqId, String base64Chunk) {
+      PendingUpload upload = pendingUploads.get(reqId);
+      if (upload == null) return;
+      synchronized (upload) {
+        if (upload.closed) return;
+        try {
+          byte[] chunkBytes = Base64.decode(base64Chunk != null ? base64Chunk : "", Base64.DEFAULT);
+          upload.fos.write(chunkBytes);
+        } catch (Throwable e) {
+          try {
+            upload.closed = true;
+            upload.fos.close();
+          } catch (Throwable ignored) {}
+          upload.tempFile.delete();
+          pendingUploads.remove(reqId);
+          resolveFileJs(reqId, false, null, false, "写入分片失败: " + e.getMessage());
+        }
+      }
+    }
+
+    @JavascriptInterface
+    public void finishSaveFile(String reqId) {
+      PendingUpload upload = pendingUploads.remove(reqId);
+      if (upload == null) {
+        resolveFileJs(reqId, false, null, false, "未找到待保存的上传任务");
+        return;
+      }
+      new Thread(() -> {
+        try {
+          synchronized (upload) {
+            if (!upload.closed) {
+              upload.fos.flush();
+              upload.fos.close();
+              upload.closed = true;
+            }
+          }
+          SaveResult saved = saveToDownloadsWeimian(upload.filename, upload.mimeType, upload.tempFile, null);
+          String toastMsg = saved.isPrivateFallback
+              ? "已保存到应用内部目录: " + saved.path
+              : "已保存到 " + saved.path;
+          runOnUiThread(() -> Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show());
+          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, null);
+        } catch (Throwable e) {
+          resolveFileJs(reqId, false, null, false, e.getMessage());
+        } finally {
+          try {
+            upload.tempFile.delete();
+          } catch (Throwable ignored) {}
+        }
+      }).start();
+    }
+
+    @JavascriptInterface
+    public void abortSaveFile(String reqId) {
+      PendingUpload upload = pendingUploads.remove(reqId);
+      if (upload == null) return;
+      synchronized (upload) {
+        try {
+          if (!upload.closed) {
+            upload.fos.close();
+            upload.closed = true;
+          }
+        } catch (Throwable ignored) {}
+        try {
+          upload.tempFile.delete();
+        } catch (Throwable ignored) {}
+      }
+    }
+
+    @JavascriptInterface
     public void saveFile(String reqId, String filename, String mimeType, String base64Data) {
       new Thread(() -> {
         try {
           byte[] bytes = Base64.decode(base64Data != null ? base64Data : "", Base64.DEFAULT);
-          String savedPath = saveBytesToDownloads(filename, mimeType, bytes);
-          runOnUiThread(() -> Toast.makeText(MainActivity.this, "已导出至 " + savedPath, Toast.LENGTH_SHORT).show());
-          resolveFileJs(reqId, true, savedPath, null);
+          SaveResult saved = saveToDownloadsWeimian(filename, mimeType, null, bytes);
+          String toastMsg = saved.isPrivateFallback
+              ? "已保存到应用内部目录: " + saved.path
+              : "已保存到 " + saved.path;
+          runOnUiThread(() -> Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show());
+          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, null);
         } catch (Throwable e) {
-          resolveFileJs(reqId, false, null, e.getMessage());
+          resolveFileJs(reqId, false, null, false, e.getMessage());
         }
       }).start();
     }
