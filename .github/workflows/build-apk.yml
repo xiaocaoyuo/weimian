@@ -58,11 +58,32 @@ jobs:
           npm install --include=dev --legacy-peer-deps
           npm run build
 
+      - name: Restore persistent APK signing keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: weimian-debug-keystore-v1
+
+      - name: Ensure persistent signing keystore
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > ~/.android/debug.keystore
+          elif [ ! -f ~/.android/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Configure Capacitor Android project for 未眠
         env:
           CI: true
           SERVER_URL: ${{ steps.url_check.outputs.url }}
+          APK_VERSION_CODE: ${{ github.run_number }}
         run: |
+          export APK_VERSION_CODE=$(( ${APK_VERSION_CODE:-1} + 10 ))
+          export APK_VERSION_NAME="1.0.${APK_VERSION_CODE}"
           npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
           node -e '
             const fs = require("fs");

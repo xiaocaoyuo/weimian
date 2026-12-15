@@ -1,7 +1,7 @@
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { listVoices } from 'edge-tts-universal';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomInt } from 'crypto';
 import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -706,6 +706,128 @@ function extractMinimaxBaseHost(endpoint?: string): string {
 
 async function startServer() {
   const app = express();
+
+  const BACKUP_RELAY_TTL_MS = 15 * 60 * 1000;
+  const BACKUP_RELAY_MAX_ITEMS = 12;
+  const BACKUP_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  const backupRelayStore = new Map<
+    string,
+    { json: string; filename: string; createdAt: number; expiresAt: number }
+  >();
+
+  const purgeExpiredBackupRelays = () => {
+    const now = Date.now();
+    for (const [k, v] of backupRelayStore.entries()) {
+      if (v.expiresAt <= now) {
+        backupRelayStore.delete(k);
+      }
+    }
+  };
+
+  app.post('/api/backup/relay', express.json({ limit: '45mb' }), (req, res) => {
+    try {
+      purgeExpiredBackupRelays();
+      const body = req.body as { payload?: unknown; filename?: unknown } | undefined;
+      const rawPayload = body && typeof body === 'object' && 'payload' in body ? body.payload : req.body;
+      if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+        return res.status(400).json({ error: '无效的备份数据格式' });
+      }
+      const record = rawPayload as Record<string, unknown>;
+      const hasBackupShape =
+        'characters' in record ||
+        'messages' in record ||
+        'userProfile' in record ||
+        'apiConfig' in record ||
+        'worldBook' in record ||
+        'moments' in record;
+      if (!hasBackupShape) {
+        return res.status(400).json({ error: '备份内容缺少核心数据结构' });
+      }
+
+      const jsonStr = JSON.stringify(rawPayload);
+      if (jsonStr.length > 44 * 1024 * 1024) {
+        return res.status(413).json({ error: '备份体积过大，建议先清理部分聊天大图后再迁移' });
+      }
+
+      if (backupRelayStore.size >= BACKUP_RELAY_MAX_ITEMS) {
+        const oldestKey = backupRelayStore.keys().next().value;
+        if (oldestKey) backupRelayStore.delete(oldestKey);
+      }
+
+      let code = '';
+      for (let attempt = 0; attempt < 10; attempt++) {
+        let candidate = '';
+        for (let i = 0; i < 6; i++) {
+          candidate += BACKUP_CODE_CHARS[randomInt(BACKUP_CODE_CHARS.length)];
+        }
+        if (!backupRelayStore.has(candidate)) {
+          code = candidate;
+          break;
+        }
+      }
+      if (!code) {
+        return res.status(503).json({ error: '生成转移码失败，请稍后重试' });
+      }
+
+      const rawName = typeof body?.filename === 'string' ? body.filename.trim() : '';
+      const safeFilename = (rawName || `weimian_backup_${Date.now()}.json`).replace(/[\\/:*?"<>|\r\n]/g, '_');
+      const now = Date.now();
+      const expiresAt = now + BACKUP_RELAY_TTL_MS;
+      backupRelayStore.set(code, {
+        json: jsonStr,
+        filename: safeFilename.endsWith('.json') ? safeFilename : `${safeFilename}.json`,
+        createdAt: now,
+        expiresAt,
+      });
+
+      return res.json({
+        ok: true,
+        code,
+        filename: safeFilename,
+        expiresAt,
+        sizeBytes: Buffer.byteLength(jsonStr, 'utf8'),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(500).json({ error: `生成转移码失败: ${msg}` });
+    }
+  });
+
+  app.get('/api/backup/relay/:code', (req, res) => {
+    purgeExpiredBackupRelays();
+    const code = String(req.params.code || '')
+      .trim()
+      .toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(code)) {
+      return res.status(400).json({ error: '请输入 6 位字母或数字转移码' });
+    }
+    const entry = backupRelayStore.get(code);
+    if (!entry) {
+      return res.status(404).json({ error: '转移码不存在或已过期（有效期 15 分钟）' });
+    }
+
+    if (req.query.download === '1') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="weimian_backup.json"; filename*=UTF-8''${encodeURIComponent(entry.filename)}`
+      );
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(entry.json);
+    }
+
+    try {
+      return res.json({
+        ok: true,
+        filename: entry.filename,
+        expiresAt: entry.expiresAt,
+        data: JSON.parse(entry.json),
+      });
+    } catch {
+      return res.status(500).json({ error: '中转备份解析失败' });
+    }
+  });
+
   app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {

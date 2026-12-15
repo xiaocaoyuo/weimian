@@ -196,7 +196,8 @@ async function saveViaNativeAndroid(filename: string, mimeType: string, blob: Bl
       resolve(res);
     });
     try {
-      bridge.saveFile!(reqId, filename, mimeType, base64Data);
+      const legacyMime = mimeType.includes('json') ? 'application/octet-stream' : mimeType;
+      bridge.saveFile!(reqId, filename, legacyMime, base64Data);
     } catch (err) {
       window.clearTimeout(timer);
       pendingNativeFileResolvers.delete(reqId);

@@ -41,13 +41,17 @@ if (fs.existsSync(manifestPath)) {
 const gradlePath = 'android/app/build.gradle';
 if (fs.existsSync(gradlePath)) {
   let gradle = fs.readFileSync(gradlePath, 'utf8');
+  const nextVersionCode = Math.max(2, Number(process.env.APK_VERSION_CODE || 2));
+  const nextVersionName = process.env.APK_VERSION_NAME || `1.0.${nextVersionCode}`;
+  gradle = gradle.replace(/\bversionCode\s+\d+/, `versionCode ${nextVersionCode}`);
+  gradle = gradle.replace(/\bversionName\s+"[^"]*"/, `versionName "${nextVersionName}"`);
   if (!gradle.includes('com.squareup.okhttp3:okhttp')) {
     gradle = gradle.replace(
       /dependencies\s*\{/,
       "dependencies {\n    implementation 'com.squareup.okhttp3:okhttp:4.12.0'"
     );
-    fs.writeFileSync(gradlePath, gradle);
   }
+  fs.writeFileSync(gradlePath, gradle);
 }
 
 const base = 'android/app/src/main/java';

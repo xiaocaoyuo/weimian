@@ -1147,7 +1147,10 @@ export function getStorageMetrics(state: AppState): {
 /**
  * 导出全量备份 JSON（可选是否包含 API / 语音 / 生图配置）
  */
-export async function exportBackup(state: AppState, includeApiConfig = true): Promise<{ ok: boolean; detail: string }> {
+export function buildBackupPayload(
+  state: AppState,
+  includeApiConfig = true
+): { filename: string; payload: AppState } {
   const payload: AppState = includeApiConfig
     ? state
     : {
@@ -1161,11 +1164,109 @@ export async function exportBackup(state: AppState, includeApiConfig = true): Pr
   const timeStr = `${pad2(now.getHours())}${pad2(now.getMinutes())}`;
   const activeChar = state.characters?.find(c => c.id === state.activeCharacterId) || state.character || state.characters?.[0];
   const charName = activeChar?.name ? `_${activeChar.name}` : '';
-  return saveExportFile({
+  return {
     filename: `weimian_backup${charName}_${dateStr}_${timeStr}.json`,
+    payload,
+  };
+}
+
+/**
+ * 导出全量备份 JSON（可选是否包含 API / 语音 / 生图配置）
+ */
+export async function exportBackup(state: AppState, includeApiConfig = true): Promise<{ ok: boolean; detail: string }> {
+  const { filename, payload } = buildBackupPayload(state, includeApiConfig);
+  return saveExportFile({
+    filename,
     content: JSON.stringify(payload, null, 2),
     mimeType: 'application/json',
   });
+}
+
+/**
+ * 校验并规范化全量备份 JSON 对象
+ */
+export function importBackupFromData(rawParsed: unknown): AppState {
+  if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+    throw new Error('无效的 JSON 文件格式');
+  }
+  const parsed = rawParsed as Record<string, unknown>;
+  const chars: CharacterCard[] = (
+    Array.isArray(parsed.characters)
+      ? parsed.characters
+      : parsed.character
+      ? [parsed.character]
+      : defaultCharacters
+  )
+    .filter((c: unknown): c is CharacterCard => Boolean(c && typeof c === 'object'))
+    .map((c: CharacterCard, idx: number) => ({
+      ...defaultCharacterCard,
+      ...c,
+      id: c.id || `char_${idx}`,
+    }));
+  const parsedApi = (parsed.apiConfig && typeof parsed.apiConfig === 'object' ? parsed.apiConfig : {}) as Partial<ApiConfig>;
+  const parsedTheme = (parsed.theme && typeof parsed.theme === 'object' ? parsed.theme : {}) as Partial<ThemeColors>;
+  const state: AppState = {
+    ...getDefaultState(),
+    ...(parsed as Partial<AppState>),
+    userProfile: {
+      ...defaultUserProfile,
+      ...(parsed.userProfile && typeof parsed.userProfile === 'object' ? (parsed.userProfile as Partial<UserProfile>) : {}),
+    },
+    characters: chars,
+    activeCharacterId:
+      typeof parsed.activeCharacterId === 'string' && parsed.activeCharacterId ? parsed.activeCharacterId : chars[0]?.id || '',
+    groups: sanitizeGroupsList(parsed.groups),
+    activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
+    worldBook: sanitizeWorldBookList(parsed.worldBook),
+    memories: Array.isArray(parsed.memories)
+      ? parsed.memories
+          .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
+          .map((m: MemoryEntry) => ({
+            ...m,
+            content: coerceText(m.content),
+            category: (coerceText(m.category) || '重要事件') as MemoryEntry['category'],
+          }))
+      : [],
+    messages: sanitizeMessagesList(parsed.messages),
+    customMemes: Array.isArray(parsed.customMemes) ? parsed.customMemes : [],
+    moments: Array.isArray(parsed.moments)
+      ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
+      : [],
+    workbenchItems: Array.isArray(parsed.workbenchItems) ? parsed.workbenchItems : [],
+    musicPlaylist: Array.isArray(parsed.musicPlaylist) ? parsed.musicPlaylist : [],
+    walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
+    walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
+    callRecords: Array.isArray(parsed.callRecords) ? parsed.callRecords : [],
+    favorites: sanitizeMessagesList(parsed.favorites),
+    apiConfig: {
+      ...defaultApiConfig,
+      ...parsedApi,
+      minimaxPromptRule: parsedApi.minimaxPromptRule?.trim()
+        ? parsedApi.minimaxPromptRule
+        : DEFAULT_MINIMAX_VOICE_RULE,
+      quickReplies: Array.isArray(parsedApi.quickReplies)
+        ? parsedApi.quickReplies
+        : DEFAULT_QUICK_REPLIES.map(q => ({ ...q })),
+      regexScripts: Array.isArray(parsedApi.regexScripts) ? parsedApi.regexScripts : [],
+      wechatPreset: {
+        ...defaultWechatPreset,
+        ...(parsedApi.wechatPreset || {}),
+        systemPromptOverride: parsedApi.wechatPreset?.systemPromptOverride?.trim()
+          ? parsedApi.wechatPreset.systemPromptOverride
+          : DEFAULT_WECHAT_CORE_RULES,
+      },
+      novelPreset: {
+        ...defaultNovelPreset,
+        ...(parsedApi.novelPreset || {}),
+        systemPromptOverride: parsedApi.novelPreset?.systemPromptOverride?.trim()
+          ? parsedApi.novelPreset.systemPromptOverride
+          : DEFAULT_NOVEL_CORE_RULES,
+      },
+    },
+    theme: { ...defaultTheme, ...parsedTheme },
+    bootSplash: normalizeBootSplashConfig(parsed.bootSplash as Partial<BootSplashConfig> | undefined),
+  };
+  return state;
 }
 
 /**
@@ -1178,80 +1279,7 @@ export function importBackupFromFile(file: File): Promise<AppState> {
       try {
         const text = e.target?.result as string;
         const parsed = JSON.parse(text);
-        if (!parsed || typeof parsed !== 'object') {
-          throw new Error('无效的 JSON 文件格式');
-        }
-        const chars: CharacterCard[] = (
-          Array.isArray(parsed.characters)
-            ? parsed.characters
-            : parsed.character
-            ? [parsed.character]
-            : defaultCharacters
-        )
-          .filter((c: unknown): c is CharacterCard => Boolean(c && typeof c === 'object'))
-          .map((c: CharacterCard, idx: number) => ({
-            ...defaultCharacterCard,
-            ...c,
-            id: c.id || `char_${idx}`,
-          }));
-        const state: AppState = {
-          ...getDefaultState(),
-          ...parsed,
-          userProfile: { ...defaultUserProfile, ...(parsed.userProfile || {}) },
-          characters: chars,
-          activeCharacterId: parsed.activeCharacterId || (chars[0]?.id || ''),
-          groups: sanitizeGroupsList(parsed.groups),
-          activeGroupId: typeof parsed.activeGroupId === 'string' ? parsed.activeGroupId : '',
-          worldBook: sanitizeWorldBookList(parsed.worldBook),
-          memories: Array.isArray(parsed.memories)
-            ? parsed.memories
-                .filter((m: unknown): m is MemoryEntry => Boolean(m && typeof m === 'object'))
-                .map((m: MemoryEntry) => ({
-                  ...m,
-                  content: coerceText(m.content),
-                  category: coerceText(m.category) || '重要事件',
-                }))
-            : [],
-          messages: sanitizeMessagesList(parsed.messages),
-          customMemes: Array.isArray(parsed.customMemes) ? parsed.customMemes : [],
-          moments: Array.isArray(parsed.moments)
-            ? parsed.moments.filter((p: unknown): p is MomentPost => Boolean(p && typeof p === 'object'))
-            : [],
-          workbenchItems: Array.isArray(parsed.workbenchItems) ? parsed.workbenchItems : [],
-          musicPlaylist: Array.isArray(parsed.musicPlaylist) ? parsed.musicPlaylist : [],
-          walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
-          walletTransactions: Array.isArray(parsed.walletTransactions) ? parsed.walletTransactions : [],
-          callRecords: Array.isArray(parsed.callRecords) ? parsed.callRecords : [],
-          favorites: sanitizeMessagesList(parsed.favorites),
-          apiConfig: {
-            ...defaultApiConfig,
-            ...parsed.apiConfig,
-            minimaxPromptRule: parsed.apiConfig?.minimaxPromptRule?.trim()
-              ? parsed.apiConfig.minimaxPromptRule
-              : DEFAULT_MINIMAX_VOICE_RULE,
-            quickReplies: Array.isArray(parsed.apiConfig?.quickReplies)
-              ? parsed.apiConfig.quickReplies
-              : DEFAULT_QUICK_REPLIES.map(q => ({ ...q })),
-            regexScripts: Array.isArray(parsed.apiConfig?.regexScripts) ? parsed.apiConfig.regexScripts : [],
-            wechatPreset: {
-              ...defaultWechatPreset,
-              ...(parsed.apiConfig?.wechatPreset || {}),
-              systemPromptOverride: parsed.apiConfig?.wechatPreset?.systemPromptOverride?.trim()
-                ? parsed.apiConfig.wechatPreset.systemPromptOverride
-                : DEFAULT_WECHAT_CORE_RULES,
-            },
-            novelPreset: {
-              ...defaultNovelPreset,
-              ...(parsed.apiConfig?.novelPreset || {}),
-              systemPromptOverride: parsed.apiConfig?.novelPreset?.systemPromptOverride?.trim()
-                ? parsed.apiConfig.novelPreset.systemPromptOverride
-                : DEFAULT_NOVEL_CORE_RULES,
-            },
-          },
-          theme: { ...defaultTheme, ...parsed.theme },
-          bootSplash: normalizeBootSplashConfig(parsed.bootSplash),
-        };
-        resolve(state);
+        resolve(importBackupFromData(parsed));
       } catch (err) {
         reject(err);
       }

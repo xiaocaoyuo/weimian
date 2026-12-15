@@ -1,15 +1,18 @@
 import React from 'react';
 import { AppState, ThemeColors } from '../types';
-import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTriangle, Database, MessageSquareOff } from 'lucide-react';
+import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTriangle, Database, MessageSquareOff, CloudUpload, KeyRound, Copy, Link2 } from 'lucide-react';
 import {
   exportBackup,
+  buildBackupPayload,
   importBackupFromFile,
+  importBackupFromData,
   getStorageMetrics,
   getDefaultState,
   getRealStorageQuota,
   clearAllAppStorage,
   saveAppStateAsync,
 } from '../utils/storage';
+import { copyTextToClipboard } from '../utils/deviceTransfer';
 import { resolveThemeBars } from '../utils/themeStyle';
 
 function formatCapacity(bytes: number): string {
@@ -41,6 +44,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [lastExportResult, setLastExportResult] = React.useState<string>('');
+  const [relayGenerating, setRelayGenerating] = React.useState(false);
+  const [relayRestoring, setRelayRestoring] = React.useState(false);
+  const [relayCodeInfo, setRelayCodeInfo] = React.useState<{ code: string; expiresAt: number } | null>(null);
+  const [restoreCodeInput, setRestoreCodeInput] = React.useState('');
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const feedbackTimerRef = React.useRef<number | null>(null);
   const bars = resolveThemeBars(theme || state.theme);
@@ -73,6 +80,61 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
       showFeedback('error', '导入失败，请检查备份文件是否为合法的 JSON 格式。');
     }
     e.target.value = '';
+  };
+
+  const handleGenerateRelayCode = async () => {
+    setRelayGenerating(true);
+    try {
+      const { filename, payload } = buildBackupPayload(state, includeApiConfig);
+      const res = await fetch('/api/backup/relay', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename, payload }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        code?: string;
+        expiresAt?: number;
+        error?: string;
+      };
+      if (!res.ok || !json.code) {
+        throw new Error(json.error || `生成失败 (HTTP ${res.status})`);
+      }
+      setRelayCodeInfo({ code: json.code, expiresAt: json.expiresAt || Date.now() + 15 * 60 * 1000 });
+      showFeedback('success', `已生成 6 位转移码：${json.code}（15 分钟内有效，可安全卸载重装后在新版输入还原）`);
+    } catch (err) {
+      showFeedback('error', err instanceof Error ? err.message : '生成转移码失败');
+    } finally {
+      setRelayGenerating(false);
+    }
+  };
+
+  const handleRestoreByRelayCode = async () => {
+    const cleanCode = restoreCodeInput.trim().toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(cleanCode)) {
+      showFeedback('error', '请输入正确的 6 位字母/数字转移码');
+      return;
+    }
+    setRelayRestoring(true);
+    try {
+      const res = await fetch(`/api/backup/relay/${encodeURIComponent(cleanCode)}`);
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        data?: unknown;
+        error?: string;
+      };
+      if (!res.ok || !json.data) {
+        throw new Error(json.error || `还原失败 (HTTP ${res.status})`);
+      }
+      const restored = importBackupFromData(json.data);
+      onRestoreState(restored);
+      setRestoreCodeInput('');
+      showFeedback('success', '已通过转移码成功还原全部聊天、朋友圈、API、世界书与预设！');
+    } catch (err) {
+      showFeedback('error', err instanceof Error ? err.message : '转移码还原失败');
+    } finally {
+      setRelayRestoring(false);
+    }
   };
 
   const handleClearChatsOnly = () => {
@@ -254,6 +316,86 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
               最近导出：{lastExportResult}
             </div>
           )}
+        </div>
+
+        {/* 换包 / 无损迁移救援（6位转移码） */}
+        <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
+          <div className="flex items-center gap-1.5">
+            <CloudUpload className="w-4 h-4 text-sky-600" />
+            <h3 className="text-xs font-semibold text-slate-700">换包 / 跨设备无损迁移（6 位转移码）</h3>
+          </div>
+          <p className="text-[11px] text-slate-500 leading-relaxed">
+            如果当前手机客户端无法覆盖安装新版本，或找不到导出的文件，可先点下方生成 6 位转移码暂存全部数据（15 分钟内有效）；卸载重装新版后输入该转移码即可一键恢复，缓存零丢失。
+          </p>
+
+          <button
+            type="button"
+            disabled={relayGenerating}
+            onClick={handleGenerateRelayCode}
+            className="w-full py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
+          >
+            <CloudUpload className="w-4 h-4" />
+            <span>{relayGenerating ? '正在上传打包中...' : '生成 6 位云端转移码（免导出文件迁移）'}</span>
+          </button>
+
+          {relayCodeInfo && (
+            <div className="p-3 rounded-2xl bg-sky-50/90 border border-sky-200 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-[10px] text-sky-700">你的 6 位转移码（15 分钟内有效）</div>
+                  <div className="text-xl font-mono font-bold tracking-[0.22em] text-sky-900 mt-0.5 select-all">
+                    {relayCodeInfo.code}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => void copyTextToClipboard(relayCodeInfo.code, `已复制转移码：${relayCodeInfo.code}`)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-sky-200 text-sky-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-sky-100/60"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>复制</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dlUrl = `${window.location.origin}/api/backup/relay/${relayCodeInfo.code}?download=1`;
+                      void copyTextToClipboard(dlUrl, '已复制下载直链，粘贴到手机浏览器打开即可下载备份文件');
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-sky-200 text-sky-700 text-[11px] font-medium flex items-center gap-1 cursor-pointer hover:bg-sky-100/60"
+                  >
+                    <Link2 className="w-3.5 h-3.5" />
+                    <span>下载链</span>
+                  </button>
+                </div>
+              </div>
+              <p className="text-[10px] text-sky-700/90 leading-relaxed">
+                请先记下或复制转移码，再卸载旧版并安装新版；在新版「备份与导出」输入此码即可还原。也可点「下载链」复制到手机浏览器下载备份 JSON。
+              </p>
+            </div>
+          )}
+
+          <div className="flex items-center gap-2 pt-1">
+            <div className="relative flex-1">
+              <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                maxLength={6}
+                value={restoreCodeInput}
+                onChange={e => setRestoreCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                placeholder="输入 6 位转移码还原数据"
+                className="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-mono tracking-widest uppercase outline-none focus:border-sky-400"
+              />
+            </div>
+            <button
+              type="button"
+              disabled={relayRestoring || restoreCodeInput.trim().length !== 6}
+              onClick={handleRestoreByRelayCode}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-45 shrink-0"
+            >
+              {relayRestoring ? '还原中...' : '立即还原'}
+            </button>
+          </div>
         </div>
 
         {/* 清理与重置区 */}
