@@ -12,7 +12,8 @@ import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceCon
 import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   stripBracketedDescriptions, generateMomentPostContent, isTranslatableForeignText, translateMessageToChinese,
-  detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig
+  detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig,
+  sanitizeLeakedPromptTags
 } from '../utils/ai';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
@@ -1337,8 +1338,9 @@ export const ChatScreen: React.FC<Props> = ({
       return;
     }
 
+    const spokenContent = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
     sounds.speakText(
-      msg.content,
+      spokenContent,
       resolveCharacterVoiceConfig(state.apiConfig, character),
       () => setPlayingVoiceId(null),
       err => {
@@ -1357,8 +1359,9 @@ export const ChatScreen: React.FC<Props> = ({
     }
     setPlayingSingId(msg.id);
     setApiFallbackNotice(null);
+    const cleanLyrics = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
     await sounds.singWithMiniMax({
-      lyrics: msg.content,
+      lyrics: cleanLyrics,
       stylePrompt: msg.singStyle,
       apiConfig: state.apiConfig,
       character,
@@ -1392,7 +1395,8 @@ export const ChatScreen: React.FC<Props> = ({
       prev.map(m => (m.id === msg.id ? { ...m, showTranslation: true } : m))
     );
     try {
-      const translated = await translateMessageToChinese(state, msg.content, character.voiceLanguage);
+      const cleanSource = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
+      const translated = await translateMessageToChinese(state, cleanSource, character.voiceLanguage);
       onUpdateMessages(prev =>
         prev.map(m =>
           m.id === msg.id ? { ...m, translatedContent: translated, showTranslation: true } : m
@@ -1904,7 +1908,11 @@ export const ChatScreen: React.FC<Props> = ({
           }
 
           const showMenu = activeMenuMsgId === msg.id;
-          const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((msg.content || '').length / 4)));
+          const cleanMsgContent =
+            !isUser && !isSystem
+              ? sanitizeLeakedPromptTags(msg.content, true) || msg.content
+              : msg.content;
+          const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((cleanMsgContent || '').length / 4)));
           const isThoughtOpen = !collapsedThoughts[msg.id];
           const swipeList = msg.swipes && msg.swipes.length > 0 ? msg.swipes : [msg.content];
           const activeSwipeIdx = Math.min(
@@ -1950,7 +1958,7 @@ export const ChatScreen: React.FC<Props> = ({
 
           // 小说阅读模式正文排版（纯净书页阅读流，保留长按菜单、Swipe切换与底层语音朗读）
           if (isNovelMode && msg.type === 'text') {
-            const formattedText = applySillyTavernMacros(msg.content, character.name || 'TA', userName);
+            const formattedText = applySillyTavernMacros(cleanMsgContent, character.name || 'TA', userName);
             return (
               <React.Fragment key={msg.id}>
                 {timeDividerNode}
@@ -2116,7 +2124,7 @@ export const ChatScreen: React.FC<Props> = ({
                         isUser ? 'ml-auto' : ''
                       }`}
                     >
-                      {!isSystem && isTranslatableForeignText(msg.content, character.voiceLanguage) && (
+                      {!isSystem && isTranslatableForeignText(cleanMsgContent, character.voiceLanguage) && (
                         <button
                           onClick={e => {
                             e.stopPropagation();
@@ -2125,13 +2133,13 @@ export const ChatScreen: React.FC<Props> = ({
                           className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-emerald-300 transition-colors cursor-pointer"
                         >
                           <Languages className="w-3.5 h-3.5" />
-                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏' : '翻译'}</span>
+                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏译文' : '翻译'}</span>
                         </button>
                       )}
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          setQuoteTarget({ id: msg.id, senderName: isUser ? userName : character.name || 'TA', content: msg.content });
+                          setQuoteTarget({ id: msg.id, senderName: isUser ? userName : character.name || 'TA', content: cleanMsgContent });
                           setActiveMenuMsgId(null);
                         }}
                         className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
@@ -2141,7 +2149,7 @@ export const ChatScreen: React.FC<Props> = ({
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          onAddMemory(msg.content, '重要事件');
+                          onAddMemory(cleanMsgContent, '重要事件');
                           setActiveMenuMsgId(null);
                         }}
                         className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
@@ -2152,7 +2160,7 @@ export const ChatScreen: React.FC<Props> = ({
                         onClick={e => {
                           e.stopPropagation();
                           const sel = window.getSelection()?.toString()?.trim();
-                          void copyTextToClipboard(sel || msg.content);
+                          void copyTextToClipboard(sel || cleanMsgContent);
                           setActiveMenuMsgId(null);
                         }}
                         className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
@@ -2162,7 +2170,7 @@ export const ChatScreen: React.FC<Props> = ({
                       <button
                         onClick={e => {
                           e.stopPropagation();
-                          setSelectTextModalContent(msg.content);
+                          setSelectTextModalContent(cleanMsgContent);
                           setActiveMenuMsgId(null);
                         }}
                         className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
@@ -2303,7 +2311,7 @@ export const ChatScreen: React.FC<Props> = ({
                       style={isUser ? userBubbleStyle : charBubbleStyle}
                     >
                       <span className="whitespace-pre-wrap select-text">
-                        {applySillyTavernMacros(msg.content, character.name || 'TA', userName)
+                        {applySillyTavernMacros(cleanMsgContent, character.name || 'TA', userName)
                           .split(/(（[^）]+）|\([^\)]+\)|\*[^*]+\*)/g)
                           .map((part, pIdx) => {
                             if (/^(（|\(|\*)/.test(part)) {
@@ -2410,7 +2418,7 @@ export const ChatScreen: React.FC<Props> = ({
                     </button>
                     {expandedSingLyrics[msg.id] && (
                       <div className="text-[11px] leading-relaxed whitespace-pre-wrap pt-1 border-t border-current/15 select-text">
-                        {msg.content}
+                        {cleanMsgContent}
                       </div>
                     )}
                   </div>
@@ -2609,7 +2617,7 @@ export const ChatScreen: React.FC<Props> = ({
                           <FileText className="w-3 h-3" />
                           <span>语音转文字</span>
                         </div>
-                        <div>{applySillyTavernMacros(msg.content, character.name || 'TA', userName)}</div>
+                        <div>{applySillyTavernMacros(cleanMsgContent, character.name || 'TA', userName)}</div>
                       </div>
                     )}
 
@@ -2838,7 +2846,7 @@ export const ChatScreen: React.FC<Props> = ({
 
                     {!isSystem &&
                       (msg.type === 'text' || msg.type === 'voice') &&
-                      isTranslatableForeignText(msg.content, character.voiceLanguage) && (
+                      isTranslatableForeignText(cleanMsgContent, character.voiceLanguage) && (
                         <button
                           onClick={e => {
                             e.stopPropagation();
@@ -2857,7 +2865,7 @@ export const ChatScreen: React.FC<Props> = ({
                         setQuoteTarget({
                           id: msg.id,
                           senderName: isUser ? userName : character.name || 'TA',
-                          content: msg.content,
+                          content: cleanMsgContent,
                         });
                         setActiveMenuMsgId(null);
                       }}
@@ -2870,7 +2878,7 @@ export const ChatScreen: React.FC<Props> = ({
                     <button
                       onClick={e => {
                         e.stopPropagation();
-                        onAddMemory(msg.content, '重要事件');
+                        onAddMemory(cleanMsgContent, '重要事件');
                         setActiveMenuMsgId(null);
                       }}
                       className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
@@ -2895,7 +2903,7 @@ export const ChatScreen: React.FC<Props> = ({
                       onClick={e => {
                         e.stopPropagation();
                         const sel = window.getSelection()?.toString()?.trim();
-                        void copyTextToClipboard(sel || msg.content);
+                        void copyTextToClipboard(sel || cleanMsgContent);
                         setActiveMenuMsgId(null);
                       }}
                       className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
@@ -2907,7 +2915,7 @@ export const ChatScreen: React.FC<Props> = ({
                     <button
                       onClick={e => {
                         e.stopPropagation();
-                        setSelectTextModalContent(msg.content);
+                        setSelectTextModalContent(cleanMsgContent);
                         setActiveMenuMsgId(null);
                       }}
                       className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"

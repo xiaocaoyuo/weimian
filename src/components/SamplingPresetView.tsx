@@ -1045,7 +1045,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
 
           <div className="pt-2 border-t border-slate-200/70 flex items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-medium text-slate-700">正文隐藏思维链标签 (&lt;think&gt;)</div>
+              <div className="text-xs font-medium text-slate-700">正文隐藏思维链与控制标签 (&lt;think&gt; / &lt;type&gt; 等)</div>
             </div>
             <input
               type="checkbox"

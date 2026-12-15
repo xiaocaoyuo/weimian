@@ -576,6 +576,83 @@ export function detectWorkbenchOrCodeIntent(userText: string): boolean {
   );
 }
 
+const THOUGHT_TAG_NAMES =
+  'think|thought|thinking|cot|cot_trigger|reasoning|scratchpad|inner_thoughts|inner_monologue|analysis|reflection|antThinking|brainstorm';
+const CONTROL_META_TAG_NAMES =
+  'type|nsfw|sfw|rating|classification|category|cot_mode|safety|policy|disclaimer|status_check|judgment|verdict|meta|metadata|preface|summary_tag|mode_tag|intent';
+const WRAPPER_TAG_NAMES = 'content|response|reply|output|message|answer|dialogue';
+
+function stripOutsideCodeFences(raw: string, transform: (chunk: string) => string): string {
+  if (!raw) return '';
+  if (!raw.includes('```')) return transform(raw);
+  return raw
+    .split(/(```[\s\S]*?```)/g)
+    .map((part, idx) => (idx % 2 === 1 ? part : transform(part)))
+    .join('');
+}
+
+export function extractAndStripPromptTags(
+  raw: string,
+  options?: { stripThought?: boolean }
+): { text: string; thoughts: string[] } {
+  if (!raw) return { text: '', thoughts: [] };
+  const thoughts: string[] = [];
+  const stripThought = options?.stripThought !== false;
+
+  const thoughtPairRe = new RegExp(
+    `<(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\1\\s*>`,
+    'gi'
+  );
+  const thoughtUnclosedTailRe = new RegExp(
+    `<(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*$`,
+    'gi'
+  );
+  const thoughtStrayTagRe = new RegExp(`<\\/?(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>`, 'gi');
+
+  const controlPairRe = new RegExp(
+    `<(${CONTROL_META_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1\\s*>`,
+    'gi'
+  );
+  // 兜底处理未闭合的控制标签，例如开头漏写了 </type> 的 `<type>\nnon\n`
+  const controlUnclosedLeadRe = new RegExp(
+    `^\\s*<(${CONTROL_META_TAG_NAMES})(?:\\s[^>]*)?>\\s*(?:[a-zA-Z0-9_\\-]{1,24})?\\s*(?:\\n+|$)`,
+    'i'
+  );
+  const controlStrayTagRe = new RegExp(`<\\/?(${CONTROL_META_TAG_NAMES})(?:\\s[^>]*)?>`, 'gi');
+  const wrapperTagRe = new RegExp(`<\\/?(${WRAPPER_TAG_NAMES})(?:\\s[^>]*)?>`, 'gi');
+
+  const cleaned = stripOutsideCodeFences(raw, chunk => {
+    let s = chunk;
+
+    for (const m of s.matchAll(thoughtPairRe)) {
+      if (m[2]?.trim()) thoughts.push(m[2].trim());
+    }
+
+    if (stripThought) {
+      s = s
+        .replace(thoughtPairRe, '')
+        .replace(thoughtUnclosedTailRe, '')
+        .replace(thoughtStrayTagRe, '');
+    }
+
+    s = s
+      .replace(controlPairRe, '')
+      .replace(controlUnclosedLeadRe, '')
+      .replace(controlStrayTagRe, '')
+      .replace(wrapperTagRe, '');
+
+    return s;
+  })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { text: cleaned, thoughts };
+}
+
+export function sanitizeLeakedPromptTags(raw: string, stripThought: boolean = true): string {
+  return extractAndStripPromptTags(raw, { stripThought }).text;
+}
+
 export function stripAccidentalCodeLeakage(raw: string, allowCode: boolean): string {
   if (!raw || allowCode) return raw;
   let cleaned = raw
@@ -1664,22 +1741,15 @@ async function performLlmRequestDetailed(
       replyText = msg?.content?.trim() || data.message?.content?.trim() || '';
     }
 
-    // 无论是否剥离标签，都先把 <think> / <thought> 捕获出来供当前角色思考链展示
+    // 捕获各类思考链标签（<think> / <thought> / <thinking> / <cot> 等），并剥离 <type>non</type> 等预设控制标签
     if (replyText) {
-      const tagMatches = replyText.matchAll(/<(?:think|thought)>([\s\S]*?)<\/(?:think|thought)>/gi);
-      for (const m of tagMatches) {
-        if (m[1]?.trim()) collectedThoughts.push(m[1].trim());
+      const stripped = extractAndStripPromptTags(replyText, {
+        stripThought: params.stripThoughtTags !== false,
+      });
+      if (stripped.thoughts.length > 0) {
+        collectedThoughts.push(...stripped.thoughts);
       }
-    }
-
-    if (params.stripThoughtTags !== false && replyText) {
-      replyText = replyText
-        .replace(/<think>[\s\S]*?<\/think>/gi, '')
-        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-        .replace(/<think>[\s\S]*$/gi, '')
-        .replace(/<thought>[\s\S]*$/gi, '')
-        .replace(/^<\/?(think|thought)>\s*/gi, '')
-        .trim();
+      replyText = stripped.text;
     }
 
     if (!replyText) {
@@ -1848,8 +1918,12 @@ export async function sendChatMessage(
 
   const finalizeReplyText = (raw: string) => {
     const afterRegex = applyRegexScripts(raw, apiConfig.regexScripts, 'ai_output');
+    const withoutControlTags =
+      sanitizeLeakedPromptTags(afterRegex, resolvedPreset.stripThoughtTags !== false) || afterRegex;
     const withoutAccidentalCode =
-      purpose === 'chat' ? stripAccidentalCodeLeakage(afterRegex, allowCodeBlocks) || afterRegex : afterRegex;
+      purpose === 'chat'
+        ? stripAccidentalCodeLeakage(withoutControlTags, allowCodeBlocks) || withoutControlTags
+        : withoutControlTags;
     return activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
       ? stripBracketedDescriptions(withoutAccidentalCode) || withoutAccidentalCode
       : withoutAccidentalCode;
@@ -1941,11 +2015,7 @@ export function sanitizeMomentOutput(
     }
   }
 
-  text = text
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-    .replace(/<think>[\s\S]*$/gi, '')
-    .replace(/<thought>[\s\S]*$/gi, '')
+  text = sanitizeLeakedPromptTags(text, true)
     .replace(/\[MOMENT_IMG:[\s\S]*?\]/gi, '')
     .replace(/\[MOMENT_IMG:[\s\S]*$/gi, '')
     .replace(/```[\s\S]*?```/g, '')
@@ -2197,10 +2267,7 @@ export async function decideTransferOrRedPacket(
  */
 export function sanitizeCallDialogueText(raw: string, fallback: string): string {
   if (!raw) return fallback;
-  let text = raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
-    .replace(/<(?:think|thought)>[\s\S]*$/gi, '')
+  let text = sanitizeLeakedPromptTags(raw, true)
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/```[\s\S]*$/g, ' ')
     .replace(/<[^>]{1,120}>/g, ' ')
@@ -2340,7 +2407,7 @@ export interface CharacterRichAction {
  * 解析角色回复中的主动动作标签：[VOICE]、[VOICE:内容]、[POKE]、[MOMENT:正文|配图]、[IMAGE:提示词|说明]、[MEME:关键词]、[RED_PACKET:金额|祝福语]、[TRANSFER:金额|备注]、[SING:歌名|曲风]歌词[/SING]
  */
 export function parseCharacterRichActions(rawText: string): CharacterRichAction {
-  let text = (rawText || '').trim();
+  let text = sanitizeLeakedPromptTags((rawText || '').trim(), true);
   let isVoice = false;
 
   // 全局识别各种 [VOICE] / [VOICE:...] / (voice) / voice: 泄漏形式，绝不让 "voice" 原文混入聊天气泡
