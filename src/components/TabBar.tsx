@@ -31,56 +31,54 @@ export const TabBar: React.FC<Props> = ({
   const navTextColor = navStyle.textColor;
 
   return (
-    <div className="px-5 pb-2.5 pt-0.5 shrink-0 z-30 select-none pointer-events-none bg-transparent">
-      <div
-        data-ui-component="bottomNav"
-        className="pointer-events-auto min-h-[44px] grid grid-cols-4 items-center transition-all"
-        style={navStyle.boxStyle}
-      >
-        {tabs.map(tab => {
-          const Icon = tab.icon;
-          const isActive = activeTab === tab.id;
+    <div
+      data-ui-component="bottomNav"
+      className="absolute bottom-2.5 left-1/2 -translate-x-1/2 w-[calc(100%-40px)] max-w-[340px] min-h-[44px] z-30 select-none grid grid-cols-4 items-center transition-all"
+      style={navStyle.boxStyle}
+    >
+      {tabs.map(tab => {
+        const Icon = tab.icon;
+        const isActive = activeTab === tab.id;
 
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onTabChange(tab.id)}
-              aria-label={tab.label}
-              title={tab.label}
-              className="flex flex-col items-center justify-center h-full py-1 relative group cursor-pointer active:scale-95 transition-transform"
-              style={{
-                color: isActive ? accentColor : navTextColor,
-              }}
-            >
-              <div className="relative flex flex-col items-center justify-center px-3 py-0.5">
-                <Icon
-                  className={`w-[17px] h-[17px] transition-transform duration-200 ${
-                    isActive ? 'stroke-[2.2] scale-105' : 'stroke-[1.7] opacity-70 group-hover:opacity-95'
-                  }`}
-                />
-                <span
-                  className={`text-[9px] leading-none mt-0.5 tracking-tight ${
-                    isActive ? 'font-semibold opacity-100' : 'font-medium opacity-65'
-                  }`}
-                >
-                  {tab.label}
+        return (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => onTabChange(tab.id)}
+            aria-label={tab.label}
+            title={tab.label}
+            className="flex flex-col items-center justify-center h-full py-1 relative group cursor-pointer active:scale-95 transition-transform"
+            style={{
+              color: isActive ? accentColor : navTextColor,
+            }}
+          >
+            <div className="relative flex flex-col items-center justify-center px-3 py-0.5">
+              <Icon
+                className={`w-[17px] h-[17px] transition-transform duration-200 ${
+                  isActive ? 'stroke-[2.2] scale-105' : 'stroke-[1.7] opacity-70 group-hover:opacity-95'
+                }`}
+              />
+              <span
+                className={`text-[9px] leading-none mt-0.5 tracking-tight ${
+                  isActive ? 'font-semibold opacity-100' : 'font-medium opacity-65'
+                }`}
+              >
+                {tab.label}
+              </span>
+
+              {tab.badge && tab.badge > 0 ? (
+                <span className="absolute -top-0.5 right-0.5 bg-rose-500 text-white text-[8px] font-bold px-1 py-[0.5px] rounded-full min-w-[14px] text-center shadow-xs">
+                  {tab.badge > 99 ? '99+' : tab.badge}
                 </span>
+              ) : null}
 
-                {tab.badge && tab.badge > 0 ? (
-                  <span className="absolute -top-0.5 right-0.5 bg-rose-500 text-white text-[8px] font-bold px-1 py-[0.5px] rounded-full min-w-[14px] text-center shadow-xs">
-                    {tab.badge > 99 ? '99+' : tab.badge}
-                  </span>
-                ) : null}
-
-                {tab.redDot && !isActive && (
-                  <span className="absolute top-0 right-1.5 w-1.5 h-1.5 bg-rose-500 rounded-full ring-1 ring-white/85" />
-                )}
-              </div>
-            </button>
-          );
-        })}
-      </div>
+              {tab.redDot && !isActive && (
+                <span className="absolute top-0 right-1.5 w-1.5 h-1.5 bg-rose-500 rounded-full ring-1 ring-white/85" />
+              )}
+            </div>
+          </button>
+        );
+      })}
     </div>
   );
 };

@@ -302,7 +302,7 @@ export const CharacterListView: React.FC<Props> = ({
       </div>
 
       {/* 会话列表区域（独立组件：homeSessionCard） */}
-      <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-1.5">
+      <div className="flex-1 overflow-y-auto px-2.5 pt-1.5 pb-20 space-y-1.5">
         {filteredItems.length === 0 ? (
           <div
             data-ui-component="homeSessionCard"
@@ -366,7 +366,7 @@ export const CharacterListView: React.FC<Props> = ({
                           {group.name}
                         </span>
                         <span className="text-[11px] shrink-0 opacity-75 tabular-nums" style={{ color: theme.subtitleColor }}>
-                          · {memberCount}人
+                          · {memberCount}人{group.chatDisplayMode === 'novel' ? ' · 小说模式' : ''}
                         </span>
                         {group.isPinned && (
                           <Pin className="w-3 h-3 text-sky-500 rotate-45 shrink-0" />

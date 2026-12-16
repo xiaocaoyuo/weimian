@@ -301,7 +301,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
         e.stopPropagation();
         selectComponent('bottomNav');
       }}
-      className={`mx-3 mb-2 mt-1 h-11 grid grid-cols-4 items-center cursor-pointer transition-all relative z-10 ${selectRing('bottomNav')}`}
+      className={`w-[calc(100%-24px)] max-w-[290px] mx-auto mb-2 mt-1 min-h-[42px] grid grid-cols-4 items-center cursor-pointer transition-all relative z-10 ${selectRing('bottomNav')}`}
       style={bottomNavStyle.boxStyle}
     >
       {[
@@ -2189,14 +2189,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
         </div>
       </div>
 
-      {/* 底部确认应用栏 */}
-      <div
-        className="sticky bottom-0 z-20 px-4 py-3 border-t flex items-center justify-between gap-2.5 shrink-0 transition-all"
-        style={{
-          ...bottomNavStyle.surfaceStyle,
-          borderRadius: 0,
-        }}
-      >
+      {/* 底部确认应用栏（独立系统栏，不与 bottomNav 胶囊联动） */}
+      <div className="sticky bottom-0 z-20 px-4 py-3 border-t border-slate-200/80 bg-white/92 backdrop-blur-xl flex items-center justify-between gap-2.5 shrink-0 transition-all">
         <div className="min-w-0">
           {applyToast ? (
             <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
@@ -2204,11 +2198,11 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               <span>已保存并同步到小手机全部页面</span>
             </span>
           ) : isDirty ? (
-            <span className="text-xs font-medium" style={{ color: bottomNavStyle.textColor }}>
+            <span className="text-xs font-medium text-slate-700">
               有未应用的美化修改
             </span>
           ) : (
-            <span className="text-xs opacity-85" style={{ color: bottomNavStyle.textColor }}>
+            <span className="text-xs text-slate-500">
               点击预览图框体即可独立调参
             </span>
           )}
@@ -2219,8 +2213,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             <button
               type="button"
               onClick={handleDiscardDraft}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer transition-all hover:opacity-85"
-              style={bottomNavStyle.pillButtonStyle}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-all"
             >
               放弃修改
             </button>

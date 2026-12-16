@@ -71,6 +71,7 @@ export interface GroupChat {
   memberIds: string[];
   avatarColor?: string;
   notice?: string;
+  chatDisplayMode?: 'wechat' | 'novel';
   isPinned?: boolean;
   lastMessage?: string;
   lastMessageTime?: number;

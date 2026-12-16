@@ -105,7 +105,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
         )}
       </div>
 
-      <div className="px-4 pb-5 space-y-3">
+      <div className="px-4 pb-20 space-y-3">
         {/* 钱包条目框（独立组件：meWalletItem） */}
         <button
           type="button"

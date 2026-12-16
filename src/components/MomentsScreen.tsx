@@ -437,7 +437,7 @@ export const MomentsScreen: React.FC<Props> = ({
         </div>
 
         {/* 动态列表 */}
-        <div className="px-3 pb-4 space-y-2.5">
+        <div className="px-3 pb-20 space-y-2.5">
           {postNotice && (
             <div className="px-3 py-2 rounded-2xl bg-amber-50/90 border border-amber-200/80 text-[11px] text-amber-800 flex items-center justify-between gap-2">
               <span className="truncate">{postNotice}</span>

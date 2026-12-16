@@ -1730,7 +1730,7 @@ export default function App() {
       sounds.playReceive();
       const parsed = parseCharacterRichActions(reply.text);
       const safeGrpText =
-        (gChar.roleplayStyle || 'natural') === 'natural'
+        activeGroup.chatDisplayMode !== 'novel' && (gChar.roleplayStyle || 'natural') === 'natural'
           ? stripBracketedDescriptions(parsed.cleanText)
           : parsed.cleanText;
       const replyMsg: Message = {
@@ -1843,7 +1843,8 @@ export default function App() {
     sounds.playReceive();
     const parsedRej = parseCharacterRichActions(replyText);
     const safeRejText =
-      (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+      (targetChar.roleplayStyle || 'natural') === 'natural' &&
+      (groupObj ? groupObj.chatDisplayMode !== 'novel' : targetChar.chatDisplayMode !== 'novel')
         ? stripBracketedDescriptions(parsedRej.cleanText || replyText) || parsedRej.cleanText || replyText
         : parsedRej.cleanText || replyText;
     const replyMsg: Message = {
@@ -2378,6 +2379,12 @@ export default function App() {
                 onEditGroup={grp => {
                   setEditingGroup(grp);
                   setCreateGroupModalOpen(true);
+                }}
+                onUpdateGroup={updatedGroup => {
+                  setState(prev => ({
+                    ...prev,
+                    groups: (prev.groups || []).map(g => (g.id === updatedGroup.id ? updatedGroup : g)),
+                  }));
                 }}
                 onUpdateMessages={handleUpdateMessages}
                 onUpdateGroupSnippet={handleUpdateGroupSnippet}

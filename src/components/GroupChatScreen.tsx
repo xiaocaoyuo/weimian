@@ -6,7 +6,7 @@ import {
   Send, Plus, Image as ImageIcon, Smile, Mic, MessageSquarePlus,
   Users, ChevronLeft, Bookmark, Copy, Trash2, Reply, Star, RefreshCw,
   AlertCircle, Volume2, RotateCcw, CheckCircle2, FileText, Square,
-  Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages
+  Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages, BookOpen
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import {
@@ -58,6 +58,7 @@ interface Props {
   group: GroupChat;
   onBackToChatList: () => void;
   onEditGroup: (group: GroupChat) => void;
+  onUpdateGroup?: (group: GroupChat) => void;
   onUpdateMessages: (updater: Message[] | ((prev: Message[]) => Message[])) => void;
   onUpdateGroupSnippet: (groupId: string, lastMsg: string) => void;
   onAddMemoryForChar: (charId: string, content: string, category: AppState['memories'][0]['category']) => void;
@@ -101,6 +102,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   group,
   onBackToChatList,
   onEditGroup,
+  onUpdateGroup,
   onUpdateMessages,
   onUpdateGroupSnippet,
   onAddMemoryForChar,
@@ -123,6 +125,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   const userAvatarText = userProfile?.avatarText || userName[0] || '我';
   const userAvatarUrl = userProfile?.avatarUrl;
   const userAvatarColor = userProfile?.avatarColor || '#60a5fa';
+  const isNovelMode = group.chatDisplayMode === 'novel';
 
   const members: CharacterCard[] = React.useMemo(
     () =>
@@ -274,7 +277,7 @@ export const GroupChatScreen: React.FC<Props> = ({
     ): { msgs: Message[]; snippet: string; artifacts: WorkbenchItem[] } => {
       const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing } = parseCharacterRichActions(rawReply);
       const cleanText =
-        (member.roleplayStyle || 'natural') === 'natural'
+        !isNovelMode && (member.roleplayStyle || 'natural') === 'natural'
           ? stripBracketedDescriptions(parsedCleanText) || parsedCleanText
           : parsedCleanText;
       const now = Date.now();
@@ -418,7 +421,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         artifacts,
       };
     },
-    [group.id, state.customMemes]
+    [group.id, isNovelMode, state.customMemes]
   );
 
   // 多角色顺序接力回复
@@ -999,7 +1002,12 @@ export const GroupChatScreen: React.FC<Props> = ({
       const reply = await sendChatMessage(
         { ...state, messages: updatedSnapshot },
         `在群聊「${group.name}」中，玩家「${userName}」收下了你发的转账 ¥${(msg.transferAmount || 0).toFixed(2)}，请简单回应一句（12~40字）。`,
-        { overrideChar: senderChar, appendExtraUserPrompt: true, localFallbackText: '收下就好，客气什么~' }
+        {
+          overrideChar: senderChar,
+          appendExtraUserPrompt: true,
+          chatMode: isNovelMode ? 'novel' : 'wechat',
+          localFallbackText: '收下就好，客气什么~',
+        }
       );
       const { msgs, snippet } = buildMemberMessages(senderChar, reply.text, 'g_tfacc_', reply.thoughtContent);
       onUpdateMessages(prev => [...prev, ...msgs]);
@@ -1019,7 +1027,12 @@ export const GroupChatScreen: React.FC<Props> = ({
       const reply = await sendChatMessage(
         { ...state, messages: updatedSnapshot },
         `在群聊「${group.name}」中，玩家「${userName}」退回了你发的转账 ¥${(msg.transferAmount || 0).toFixed(2)}，请回应一句（12~40字）。`,
-        { overrideChar: senderChar, appendExtraUserPrompt: true, localFallbackText: '怎么还退回来了呀？' }
+        {
+          overrideChar: senderChar,
+          appendExtraUserPrompt: true,
+          chatMode: isNovelMode ? 'novel' : 'wechat',
+          localFallbackText: '怎么还退回来了呀？',
+        }
       );
       const { msgs, snippet } = buildMemberMessages(senderChar, reply.text, 'g_tfrej_', reply.thoughtContent);
       onUpdateMessages(prev => [...prev, ...msgs]);
@@ -1174,8 +1187,8 @@ export const GroupChatScreen: React.FC<Props> = ({
             style={{ color: theme.subtitleColor, fontSize: `${subtitleFontSize}px` }}
           >
             {typingMember
-              ? `${typingMember.name} 正在输入...`
-              : members.map(m => m.name).join(' · ') || '暂无成员'}
+              ? `${typingMember.name} ${isNovelMode ? '正在续写段落...' : '正在输入...'}`
+              : `${members.map(m => m.name).join(' · ') || '暂无成员'}${isNovelMode ? ' · 小说模式' : ''}`}
           </div>
         </button>
 
@@ -1227,7 +1240,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         className="flex-1 overflow-y-auto flex flex-col relative"
         style={{
           ...messageAreaStyle.boxStyle,
-          gap: `${messageGap}px`,
+          gap: `${isNovelMode ? Math.max(16, messageGap + 4) : messageGap}px`,
         }}
       >
         {groupMessages.length === 0 && (
@@ -1337,6 +1350,321 @@ export const GroupChatScreen: React.FC<Props> = ({
               ? sanitizeLeakedPromptTags(msg.content, true) || msg.content
               : msg.content;
           const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((cleanMsgContent || '').length / 4)));
+
+          const groupThoughtNode =
+            !isUser && senderChar?.showThoughtChain && msg.thoughtContent ? (
+              <div
+                onPointerDown={e => e.stopPropagation()}
+                onClick={e => {
+                  e.stopPropagation();
+                  setCollapsedThoughts(prev => ({ ...prev, [msg.id]: !prev[msg.id] }));
+                }}
+                className="mb-1.5 px-3 py-2 rounded-2xl border text-[11px] leading-relaxed cursor-pointer transition-all max-w-full"
+                style={{
+                  backgroundColor: hexToRgba(charBubbleHex, Math.min(0.45, Math.max(0.06, bubbleOpacity * 0.45))),
+                  borderColor: theme.bubbleBorderColor,
+                  color: theme.subtitleColor,
+                  ...bubbleFilterStyle,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2 font-semibold text-[10px]">
+                  <span className="flex items-center gap-1 opacity-90">
+                    <Brain className="w-3 h-3" />
+                    <span>{displayName} 的思考链</span>
+                  </span>
+                  {!collapsedThoughts[msg.id] ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                </div>
+                {!collapsedThoughts[msg.id] && (
+                  <div className="mt-1.5 whitespace-pre-wrap select-text opacity-85 text-[11px] leading-relaxed">
+                    {msg.thoughtContent}
+                  </div>
+                )}
+              </div>
+            ) : null;
+
+          // 群聊小说阅读模式正文排版（保留多角色名头、思考链、长按菜单、翻译与语音朗读）
+          if (isNovelMode && msg.type === 'text') {
+            const formattedText = applySillyTavernMacros(cleanMsgContent, displayName, userName);
+            return (
+              <React.Fragment key={msg.id}>
+                {timeDividerNode}
+                <div
+                  className={`relative w-full transition-colors ${isUser ? 'pl-6' : ''}`}
+                  onClick={e => {
+                    e.stopPropagation();
+                    if (activeMenuMsgId && activeMenuMsgId !== msg.id) {
+                      setActiveMenuMsgId(null);
+                    }
+                  }}
+                  onPointerDown={e => handleBubblePointerDown(msg.id, e)}
+                  onPointerMove={handleBubblePointerMove}
+                  onPointerUp={handleBubblePointerUp}
+                  onPointerCancel={handleBubblePointerUp}
+                  onContextMenu={e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setActiveMenuPlacement(computeMenuPlacement(e.currentTarget as HTMLElement));
+                    setActiveMenuMsgId(msg.id);
+                  }}
+                >
+                  {groupThoughtNode}
+
+                  {msg.quote && (
+                    <div
+                      className="mb-1.5 pl-2.5 border-l-2 text-[11px] opacity-80"
+                      style={{ borderColor: theme.quoteLineColor, color: theme.quoteTextColor }}
+                    >
+                      <span className="font-semibold" style={{ color: theme.quoteSenderColor }}>
+                        {msg.quote.senderName}：
+                      </span>
+                      {msg.quote.content}
+                    </div>
+                  )}
+
+                  {isUser ? (
+                    <div
+                      className="pl-3 py-1 border-l-2 select-text whitespace-pre-wrap"
+                      style={{
+                        borderColor: theme.userBubbleColor || theme.quoteLineColor,
+                        color: theme.titleColor,
+                        fontSize: `${Math.max(13, bubbleFontSize)}px`,
+                        lineHeight: Math.max(1.65, bubbleLineHeight),
+                      }}
+                    >
+                      <span className="text-[11px] opacity-65 mr-1.5">{userName}：</span>
+                      {formattedText}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5 mb-0.5">
+                        <div
+                          onClick={e => e.stopPropagation()}
+                          onPointerUp={e => handleAvatarPointerUp(e, isUser, senderChar)}
+                          className={`w-5 h-5 rounded-md flex items-center justify-center font-bold text-[10px] shrink-0 overflow-hidden text-white border border-white/50 cursor-pointer ${
+                            senderChar && pattedCharId === senderChar.id ? 'scale-110 ring-2 ring-pink-300' : ''
+                          }`}
+                          style={{ backgroundColor: avatarBg }}
+                          title={senderChar ? `点两下头像拍一拍 ${displayName}` : displayName}
+                        >
+                          {avatarImg ? (
+                            <img src={avatarImg} alt={displayName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
+                          ) : (
+                            avatarCharText
+                          )}
+                        </div>
+                        <span className="text-[11px] font-semibold opacity-80" style={{ color: theme.subtitleColor }}>
+                          {displayName}
+                        </span>
+                      </div>
+
+                      <div
+                        className="select-text whitespace-pre-wrap tracking-[0.015em]"
+                        style={{
+                          color: charTextColor,
+                          fontSize: `${Math.max(14, bubbleFontSize + 1)}px`,
+                          lineHeight: Math.max(1.78, bubbleLineHeight),
+                        }}
+                      >
+                        {formattedText
+                          .split(/(（[^）]+）|\([^\)]+\)|\*[^*]+\*)/g)
+                          .map((part, pIdx) => {
+                            if (/^(（|\(|\*)/.test(part)) {
+                              return (
+                                <span key={pIdx} className="opacity-75 italic">
+                                  {part}
+                                </span>
+                              );
+                            }
+                            return part;
+                          })}
+                      </div>
+
+                      {msg.memeTag && (
+                        <div className="pt-1" data-ui-component="chatMemeCard">
+                          <MemeStickerCard
+                            tag={msg.memeTag}
+                            imageUrl={msg.memeImageUrl}
+                            customMemes={state.customMemes}
+                            themeStyle={memeCardStyle}
+                            compact
+                          />
+                        </div>
+                      )}
+
+                      {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                        <div
+                          className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text"
+                          style={{
+                            borderColor: theme.bubbleBorderColor || 'rgba(255,255,255,0.45)',
+                            backgroundColor: hexToRgba(charBubbleHex, Math.max(0.18, bubbleOpacity * 0.7)),
+                            color: theme.subtitleColor,
+                            ...bubbleFilterStyle,
+                          }}
+                        >
+                          <div className="flex items-center gap-1 text-[9.5px] font-semibold opacity-75 mb-0.5">
+                            <Languages className="w-2.5 h-2.5" />
+                            <span>中文翻译</span>
+                          </div>
+                          <div>
+                            {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between pt-0.5 gap-2">
+                        <button
+                          type="button"
+                          onPointerDown={e => e.stopPropagation()}
+                          onClick={e => {
+                            e.stopPropagation();
+                            handlePlayVoice(msg, senderChar);
+                          }}
+                          className={`px-1.5 py-0.5 rounded-lg text-[9.5px] flex items-center gap-1 transition-opacity cursor-pointer ${
+                            playingVoiceId === msg.id ? 'opacity-100 font-semibold' : 'opacity-50 hover:opacity-100'
+                          }`}
+                          style={{ color: theme.subtitleColor }}
+                          title={`用 ${displayName} 的音色朗读此段`}
+                        >
+                          <Volume2 className={`w-2.5 h-2.5 ${playingVoiceId === msg.id ? 'animate-pulse text-sky-500' : ''}`} />
+                          <span>{playingVoiceId === msg.id ? '朗读中' : '听正文'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {showMenu && (
+                    <div
+                      onPointerDown={e => e.stopPropagation()}
+                      className={`mt-2 min-w-[232px] max-w-[264px] rounded-2xl border border-white/15 bg-slate-900/88 backdrop-blur-2xl shadow-[0_14px_38px_rgba(15,23,42,0.42)] p-1.5 text-white animate-fade-in z-30 grid grid-cols-4 gap-0.5 ${
+                        isUser ? 'ml-auto' : ''
+                      }`}
+                    >
+                      {!isSystem && isTranslatableForeignText(cleanMsgContent, senderChar?.voiceLanguage) && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            void handleToggleTranslateMessage(msg, senderChar?.voiceLanguage);
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-emerald-300 transition-colors cursor-pointer"
+                        >
+                          <Languages className="w-3.5 h-3.5" />
+                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏译文' : '翻译'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setQuoteTarget({
+                            id: msg.id,
+                            senderName: displayName,
+                            content: cleanMsgContent,
+                          });
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                      >
+                        <Reply className="w-3.5 h-3.5" />
+                        <span>引用</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          const targetCharId = senderChar?.id || members[0]?.id;
+                          if (targetCharId) {
+                            onAddMemoryForChar(targetCharId, `[群聊·${group.name}] ${cleanMsgContent}`, '重要事件');
+                          }
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
+                      >
+                        <Bookmark className="w-3.5 h-3.5" />
+                        <span>存记忆</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onAddFavorite(msg);
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-pink-300 transition-colors cursor-pointer"
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                        <span>收藏</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          const sel = window.getSelection()?.toString()?.trim();
+                          void copyTextToClipboard(sel || cleanMsgContent);
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>复制</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setSelectTextModalContent(cleanMsgContent);
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>选字</span>
+                      </button>
+                      {!isUser && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            handleRegenerateMemberMessage(msg);
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>重写</span>
+                        </button>
+                      )}
+                      {onTruncateAfterMessage && (
+                        <button
+                          type="button"
+                          onClick={e => {
+                            e.stopPropagation();
+                            onTruncateAfterMessage(msg.id);
+                            setActiveMenuMsgId(null);
+                          }}
+                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-violet-300 transition-colors cursor-pointer"
+                        >
+                          <History className="w-3.5 h-3.5" />
+                          <span>回溯</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          onUpdateMessages(prev => prev.filter(m => m.id !== msg.id));
+                          setActiveMenuMsgId(null);
+                        }}
+                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-rose-400 transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>删除</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </React.Fragment>
+            );
+          }
 
           return (
             <React.Fragment key={msg.id}>
@@ -2030,7 +2358,7 @@ export const GroupChatScreen: React.FC<Props> = ({
             </div>
             <div>
               <div className="text-[11px] font-medium mb-1" style={{ color: theme.subtitleColor }}>
-                {typingMember.name} 正在输入...
+                {typingMember.name} {isNovelMode ? '正在续写段落...' : '正在输入...'}
               </div>
               <div
                 className="flex items-center gap-1.5"
@@ -2045,8 +2373,36 @@ export const GroupChatScreen: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 底部极简无框悬浮输入区（参照参考图细长透明风格） */}
-      <div className="z-20 relative shrink-0 bg-transparent">
+      {/* 底部极简无框悬浮输入区（为底部悬浮导航胶囊预留安全空间） */}
+      <div className="z-20 relative shrink-0 bg-transparent pb-[58px]">
+        {/* SillyTavern 快捷回复条 (Quick Replies) */}
+        {!voiceModeOpen && (() => {
+          const enabledQRs = (state.apiConfig.quickReplies || []).filter(
+            q =>
+              q.enabled &&
+              (!q.modeScope || q.modeScope === 'all' || q.modeScope === (isNovelMode ? 'novel' : 'wechat'))
+          );
+          if (enabledQRs.length === 0) return null;
+          return (
+            <div className="px-3 pb-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+              {enabledQRs.map(qr => (
+                <button
+                  key={qr.id}
+                  type="button"
+                  onClick={() =>
+                    handleSendText(applySillyTavernMacros(qr.message, members[0]?.name || group.name, userName))
+                  }
+                  className="px-2.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85 active:scale-95"
+                  style={inputBarStyle.pillButtonStyle}
+                  title={qr.message}
+                >
+                  {qr.label}
+                </button>
+              ))}
+            </div>
+          );
+        })()}
+
         {/* @群成员快捷提及条 */}
         {members.length > 0 && !voiceModeOpen && (
           <div className="px-3 pb-1 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
@@ -2246,7 +2602,11 @@ export const GroupChatScreen: React.FC<Props> = ({
               onKeyDown={e => {
                 if (e.key === 'Enter') handleSendText();
               }}
-              placeholder={`在「${group.name}」发消息，可 @成员...`}
+              placeholder={
+                isNovelMode
+                  ? `在「${group.name}」续写群像剧情或对话，可 @成员...`
+                  : `在「${group.name}」发消息，可 @成员...`
+              }
               className="weimian-input flex-1 min-h-8 text-[13px] outline-none transition-all"
               style={{
                 ...inputBarStyle.boxStyle,
@@ -2502,6 +2862,33 @@ export const GroupChatScreen: React.FC<Props> = ({
                 <Wrench className="w-5 h-5" />
               </div>
               <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>库</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateGroup?.({
+                  ...group,
+                  chatDisplayMode: isNovelMode ? 'wechat' : 'novel',
+                });
+                setToolboxOpen(false);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs ${
+                  isNovelMode ? 'bg-slate-900 text-amber-300 border border-slate-800' : 'group-hover:opacity-90'
+                }`}
+                style={isNovelMode ? undefined : toolboxStyle.pillButtonStyle}
+              >
+                <BookOpen className="w-5 h-5" />
+              </div>
+              <span
+                className={`text-[11px] font-medium ${isNovelMode ? 'text-amber-600 font-bold' : ''}`}
+                style={isNovelMode ? undefined : { color: toolboxStyle.textColor }}
+              >
+                {isNovelMode ? '小说模式中' : '小说模式'}
+              </span>
             </button>
 
             <button

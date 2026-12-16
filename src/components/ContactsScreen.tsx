@@ -148,7 +148,7 @@ export const ContactsScreen: React.FC<Props> = ({
         </div>
 
         {/* 主页内容流 */}
-        <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+        <div className="flex-1 overflow-y-auto p-3.5 pb-20 space-y-3">
           {/* 顶部个人名片卡片 */}
           <div
             data-ui-component="contactsFriendCard"
@@ -387,7 +387,7 @@ export const ContactsScreen: React.FC<Props> = ({
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-3 pb-3 pt-1 space-y-3">
+      <div className="flex-1 overflow-y-auto px-3 pb-20 pt-1 space-y-3">
         {activeTab === 'contacts' ? (
           <>
             {/* 搜索框（独立组件：contactsSearchBox） */}

@@ -2986,7 +2986,7 @@ export const ChatScreen: React.FC<Props> = ({
       </div>
 
       {/* 底部极简无框悬浮输入区 */}
-      <div className="z-20 relative shrink-0 bg-transparent">
+      <div className="z-20 relative shrink-0 bg-transparent pb-[58px]">
         {/* SillyTavern 快捷回复条 (Quick Replies) */}
         {!voiceModeOpen && (() => {
           const enabledQRs = (state.apiConfig.quickReplies || []).filter(

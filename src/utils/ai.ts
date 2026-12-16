@@ -2938,17 +2938,27 @@ export async function generateGroupMemberReply(
   const lastCharMsg = [...groupMessages].reverse().find(m => m.sender === 'character' && m.senderCharacterId !== targetMember.id);
   const lastSpeakerName = lastCharMsg?.senderName || otherMembers[0]?.name || '大家';
 
-  // 本地模式自然群聊台词兜底（支持对前一位群友回话或单独回应玩家、含微信表情包）
+  const isNovelMode = group.chatDisplayMode === 'novel';
+
+  // 本地模式自然群聊台词兜底（区分微信群聊与群像小说模式）
   const isVoiceHint = /(语音|说句话|听声音)/.test(triggerInstruction);
-  const localPool = isVoiceHint
-    ? [`[VOICE] 喂喂，${nick}，在群里发个语音给你听，现在${period}可别偷懒呀。`]
-    : [
-        `（在群里冒了个泡）${nick}说得对呀，不过@${lastSpeakerName} 刚说那句我怎么有点不赞同哈哈 [MEME:尊嘟假嘟]`,
-        `哈哈，刚才我还正想@你们呢，${nick}这消息发得太巧了 [MEME:好耶]`,
-        `（悄悄附和）+1！算我一个，等会儿谁先去？[MEME:暗中观察]`,
-        lastCharMsg ? `@${lastSpeakerName} 别理他，${nick}快告诉我后来怎么样了？✨` : `刚忙完抬头看群消息，怎么聊这么热闹？[MEME:笑不活了]`,
-        `[VOICE] 你们聊什么呢这么开心，带上我一个呗。`,
-      ];
+  const localPool = isNovelMode
+    ? isVoiceHint
+      ? [`[VOICE] ${nick}，刚才那一幕真该让你亲眼看看，现在${period}风都静下来了。`]
+      : [
+          `空气里还留着刚才对话后的余温。${targetMember.name}微微偏过头，目光先掠过${lastSpeakerName}，随后又稳稳落回到${nick}身上，唇角带着一点若有似无的笑意。\n\n“既然你们都这么说，那这一场戏，算我一个也无妨。”他低声接过话头，指尖轻敲着桌面，像是顺手把众人的节奏重新拢在了一起。`,
+          `窗外的天色沉了半分，室内的光线却更显温和。${targetMember.name}听完众人的动静，不紧不慢地向前半步，语气里带着熟悉的从容。\n\n“${nick}刚才那句话倒是提醒我了，”他的视线在场间停驻片刻，“接下来怎么走，可别忘了把我算进去。”`,
+          `沉默只持续了短短两秒。${targetMember.name}轻笑一声，眼神里透出几分旁观后的兴味。\n\n“${lastSpeakerName}还真是半点不肯吃亏……不过${nick}，这件事我站在你这边。”`,
+        ]
+    : isVoiceHint
+      ? [`[VOICE] 喂喂，${nick}，在群里发个语音给你听，现在${period}可别偷懒呀。`]
+      : [
+          `（在群里冒了个泡）${nick}说得对呀，不过@${lastSpeakerName} 刚说那句我怎么有点不赞同哈哈 [MEME:尊嘟假嘟]`,
+          `哈哈，刚才我还正想@你们呢，${nick}这消息发得太巧了 [MEME:好耶]`,
+          `（悄悄附和）+1！算我一个，等会儿谁先去？[MEME:暗中观察]`,
+          lastCharMsg ? `@${lastSpeakerName} 别理他，${nick}快告诉我后来怎么样了？✨` : `刚忙完抬头看群消息，怎么聊这么热闹？[MEME:笑不活了]`,
+          `[VOICE] 你们聊什么呢这么开心，带上我一个呗。`,
+        ];
   const localBanter = localPool[Math.floor(Math.random() * localPool.length)];
 
   if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
@@ -2975,8 +2985,9 @@ export async function generateGroupMemberReply(
     .map(m => `- ${m.name}（${m.gender === 'female' ? '女' : m.gender === 'male' ? '男' : 'TA'}）：${(m.personality || '').slice(0, 40)}`)
     .join('\n');
 
-  const styleEnforcementLine =
-    (targetMember.roleplayStyle || 'natural') === 'natural'
+  const styleEnforcementLine = isNovelMode
+    ? '5. 当前处于【沉浸式群像小说模式】：请用细腻的小说文学笔触续写「' + targetMember.name + '」的视角段落（包含环境氛围、神态动作、微表情与人物对话，对话可用“...”引号标出，自然承接上文他人的动作与言辞，约 90~260 字），切勿退化成简短微信聊天气泡，也不要替其他角色抢戏写完整台词。'
+    : (targetMember.roleplayStyle || 'natural') === 'natural'
       ? '5. 严格遵守纯微信纯聊：禁止任何中文括号（...）、英文括号汉字(...)或星号*...*动作神态描写，直接发真实口语。'
       : '5. 可自然穿插简短微信神态括号（不超过10字）。';
 
@@ -2986,7 +2997,26 @@ export async function generateGroupMemberReply(
       ? `\n6. 该角色指定交流语种为 ${targetMember.voiceLanguage}，请保持该语种表达习惯。`
       : '';
 
-  const groupPrompt = `【真人微信群聊氛围 · 请严格只扮演「${targetMember.name}」一人】
+  const groupPrompt = isNovelMode
+    ? `【沉浸式群像小说模式 · 请严格只以「${targetMember.name}」的视角续写一段场景】
+剧情群组：${group.name}（在场人物共 ${members.length + 1} 人，含主角「${userName}」）
+在场人物：
+- ${userName}（主角，你私下称呼TA为「${nick}」）
+${memberIntro}
+当前时间背景：${getRealTimeContextString()}
+
+近期剧情段落记录：
+${recentTranscript || '（场景刚刚拉开序幕）'}
+
+当前触发情境：${triggerInstruction}
+
+群像小说写作法则：
+1. 严格只从「${targetMember.name}」本人视角续写此刻的反应、动作、神态与台词，严禁替其他角色或主角代写台词和内心戏，也不要在段落最开头加「${targetMember.name}:」前缀。
+2. 你可以自然与「${userName}」或刚出场的同伴（如 ${otherMembers.map(o => o.name).join('、') || '同伴'}）产生视线交汇、肢体细节或言语接锋，也可以安静站在一旁观察局势再开口。
+3. 若当前剧情节奏恰好不适合由「${targetMember.name}」发言或接戏，请只输出一个词：[SKIP]。
+4. 仅当场景要求发出语音台词时，在最开头加上 [VOICE]，随后写纯口语台词。
+${styleEnforcementLine}${grpLangPrompt}`
+    : `【真人微信群聊氛围 · 请严格只扮演「${targetMember.name}」一人】
 群名称：${group.name}（共 ${members.length + 1} 人，含玩家「${userName}」）
 群成员列表：
 - ${userName}（玩家，你私下称呼TA为「${nick}」）
@@ -3010,7 +3040,7 @@ ${styleEnforcementLine}${grpLangPrompt}`;
     appendExtraUserPrompt: true,
     localFallbackText: localBanter,
     purpose: 'chat',
-    chatMode: 'wechat',
+    chatMode: isNovelMode ? 'novel' : 'wechat',
     includeThoughtChain: Boolean(targetMember.showThoughtChain),
   });
 
@@ -3019,16 +3049,15 @@ ${styleEnforcementLine}${grpLangPrompt}`;
     return { text: '', skipped: true, source: res.source };
   }
 
-  // 防止模型偶尔自带 "角色名：" 前缀，并在纯聊风格下过滤动作括号
+  // 防止模型偶尔自带 "角色名：" 前缀；仅在非小说纯聊风格下过滤动作括号
   const rawStripped = res.text.replace(new RegExp(`^${targetMember.name}[：:]\\s*`), '').trim();
-  const safeLocalFallback =
-    (targetMember.roleplayStyle || 'natural') === 'natural'
-      ? stripBracketedDescriptions(localBanter) || localBanter
-      : localBanter;
-  const finalGroupText =
-    (targetMember.roleplayStyle || 'natural') === 'natural'
-      ? stripBracketedDescriptions(rawStripped) || rawStripped
-      : rawStripped;
+  const shouldStripBrackets = !isNovelMode && (targetMember.roleplayStyle || 'natural') === 'natural';
+  const safeLocalFallback = shouldStripBrackets
+    ? stripBracketedDescriptions(localBanter) || localBanter
+    : localBanter;
+  const finalGroupText = shouldStripBrackets
+    ? stripBracketedDescriptions(rawStripped) || rawStripped
+    : rawStripped;
   return {
     ...res,
     text: finalGroupText || safeLocalFallback,
