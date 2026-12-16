@@ -220,7 +220,7 @@ export const CharacterCardView: React.FC<Props> = ({
       setIsTestingVoice(false);
       return;
     }
-    const langObj = VOICE_LANG_OPTIONS.find(l => l.id === (formData.voiceLanguage || 'auto')) || VOICE_LANG_OPTIONS[0];
+    const langObj = VOICE_LANG_OPTIONS.find(l => l.id === (formData.voiceLanguage || 'zh-CN')) || VOICE_LANG_OPTIONS[1];
     const resolvedConfig = resolveCharacterVoiceConfig(
       apiConfig || {
         mode: 'local',
@@ -897,6 +897,11 @@ export const CharacterCardView: React.FC<Props> = ({
                     </option>
                   ))}
                 </select>
+                {effectiveProvider === 'minimax' && formData.voiceLanguage === 'zh-HK' && (
+                  <p className="mt-1 text-[10px] text-sky-700 leading-snug">
+                    已开启 MiniMax 粤语发音增强（Chinese,Yue），复刻音色或自定义音色 ID 也会按粤语读音合成。
+                  </p>
+                )}
               </div>
 
               {/* 语言生成提示词与语气规则 */}

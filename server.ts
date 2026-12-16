@@ -432,6 +432,8 @@ const FALLBACK_MINIMAX_VOICES = [
 ];
 
 const MINIMAX_MODELS = [
+  { id: 'speech-2.8-hd', name: 'speech-2.8-hd (旗舰高音质)' },
+  { id: 'speech-2.8-turbo', name: 'speech-2.8-turbo (旗舰极速)' },
   { id: 'speech-2.6-hd', name: 'speech-2.6-hd (最新高音质)' },
   { id: 'speech-2.6-turbo', name: 'speech-2.6-turbo (最新极速)' },
   { id: 'speech-02-hd', name: 'speech-02-hd (高音质旗舰)' },
@@ -1147,6 +1149,49 @@ async function startServer() {
     }
   });
 
+function normalizeMinimaxLanguageBoost(raw?: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  const lower = val.toLowerCase();
+  const aliasMap: Record<string, string> = {
+    'zh-hk': 'Chinese,Yue',
+    'zh_hk': 'Chinese,Yue',
+    yue: 'Chinese,Yue',
+    cantonese: 'Chinese,Yue',
+    'chinese,yue': 'Chinese,Yue',
+    'chinese, yue': 'Chinese,Yue',
+    'zh-cn': 'Chinese',
+    'zh_cn': 'Chinese',
+    'zh-tw': 'Chinese',
+    'zh_tw': 'Chinese',
+    zh: 'Chinese',
+    chinese: 'Chinese',
+    'en-us': 'English',
+    en: 'English',
+    english: 'English',
+    'ja-jp': 'Japanese',
+    ja: 'Japanese',
+    japanese: 'Japanese',
+    'ko-kr': 'Korean',
+    ko: 'Korean',
+    korean: 'Korean',
+    'de-de': 'German',
+    de: 'German',
+    german: 'German',
+    'fr-fr': 'French',
+    fr: 'French',
+    french: 'French',
+    'es-es': 'Spanish',
+    es: 'Spanish',
+    spanish: 'Spanish',
+    'ru-ru': 'Russian',
+    ru: 'Russian',
+    russian: 'Russian',
+    auto: 'auto',
+  };
+  return aliasMap[lower] || val;
+}
+
   // 5. MiniMax 语音合成代理 (t2a_v2)
   app.post('/api/tts/minimax/synthesize', async (req, res) => {
     try {
@@ -1191,34 +1236,72 @@ async function startServer() {
           channel: 1,
         },
       };
-      if (languageBoost && String(languageBoost).trim() !== 'auto') {
-        payload.language_boost = String(languageBoost).trim();
+      let appliedBoost = normalizeMinimaxLanguageBoost(languageBoost);
+      if (appliedBoost) {
+        payload.language_boost = appliedBoost;
       }
 
-      const apiRes = await fetch(t2aUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${String(apiKey).trim()}`,
-        },
-        body: JSON.stringify(payload),
-      });
+      const invokeMinimax = async (reqPayload: Record<string, unknown>) => {
+        const apiRes = await fetch(t2aUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${String(apiKey).trim()}`,
+          },
+          body: JSON.stringify(reqPayload),
+        });
+        const rawText = await apiRes.text();
+        let data: Record<string, any> | null = null;
+        try {
+          data = JSON.parse(rawText);
+        } catch {
+          data = null;
+        }
+        return { apiRes, rawText, data };
+      };
 
-      const rawText = await apiRes.text();
-      let data: Record<string, any> = {};
-      try {
-        data = JSON.parse(rawText);
-      } catch {
-        return res.status(apiRes.ok ? 502 : apiRes.status).json({
-          error: `MiniMax 接口返回非 JSON (${apiRes.status}): ${rawText.slice(0, 120)}`,
+      let result = await invokeMinimax(payload);
+      if (!result.data) {
+        return res.status(result.apiRes.ok ? 502 : result.apiRes.status).json({
+          error: `MiniMax 接口返回非 JSON (${result.apiRes.status}): ${result.rawText.slice(0, 120)}`,
         });
       }
 
-      if (!apiRes.ok || (data.base_resp && data.base_resp.status_code !== 0)) {
-        const errMsg = data.base_resp?.status_msg || data.error?.message || `HTTP ${apiRes.status}`;
-        return res.status(apiRes.ok ? 400 : apiRes.status).json({ error: `MiniMax 语音合成失败: ${errMsg}` });
+      const isFailed = (r: typeof result) =>
+        !r.apiRes.ok || Boolean(r.data?.base_resp && r.data.base_resp.status_code !== 0);
+
+      // 若部分老旧模型或第三方中转不支持 language_boost，自动去掉该字段重发一次避免整条语音失败
+      if (isFailed(result) && payload.language_boost) {
+        const rawErr = String(
+          result.data?.base_resp?.status_msg || result.data?.error?.message || ''
+        ).toLowerCase();
+        if (
+          rawErr.includes('language_boost') ||
+          rawErr.includes('language') ||
+          rawErr.includes('invalid param') ||
+          rawErr.includes('unsupported')
+        ) {
+          const fallbackPayload = { ...payload };
+          delete fallbackPayload.language_boost;
+          const retryResult = await invokeMinimax(fallbackPayload);
+          if (retryResult.data && !isFailed(retryResult)) {
+            result = retryResult;
+            appliedBoost = 'fallback-omitted';
+          }
+        }
       }
 
+      if (!result.data || isFailed(result)) {
+        const errMsg =
+          result.data?.base_resp?.status_msg ||
+          result.data?.error?.message ||
+          `HTTP ${result.apiRes.status}`;
+        return res
+          .status(result.apiRes.ok ? 400 : result.apiRes.status)
+          .json({ error: `MiniMax 语音合成失败: ${errMsg}` });
+      }
+
+      const data = result.data;
       const audioVal =
         data.data?.audio ||
         data.data?.audio_file ||
@@ -1234,6 +1317,7 @@ async function startServer() {
         res.setHeader('Content-Type', audioFetch.headers.get('content-type') || 'audio/mpeg');
         res.setHeader('X-TTS-Engine', 'minimax-t2a');
         res.setHeader('X-TTS-Voice', encodeURIComponent(targetVoiceId));
+        res.setHeader('X-TTS-Lang-Boost', appliedBoost || 'none');
         res.setHeader('Cache-Control', 'no-store');
         return res.send(arr);
       }
@@ -1248,6 +1332,7 @@ async function startServer() {
       res.setHeader('Content-Type', 'audio/mpeg');
       res.setHeader('X-TTS-Engine', 'minimax-t2a');
       res.setHeader('X-TTS-Voice', encodeURIComponent(targetVoiceId));
+      res.setHeader('X-TTS-Lang-Boost', appliedBoost || 'none');
       res.setHeader('Cache-Control', 'no-store');
       return res.send(buf);
     } catch (err: unknown) {

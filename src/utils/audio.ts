@@ -97,6 +97,41 @@ export type ResolvedVoiceConfig = ApiConfig & {
   _voiceLanguage?: CharacterCard['voiceLanguage'];
 };
 
+const CANTONESE_TEXT_PATTERN =
+  /[咗啲咁冇喺嘅嘢乜佢]|唔[系係好得要洗駛知]|點解|邊[度個位]|傾偈|倾偈|做緊咩|做紧咩|有冇|系咪|係咪/;
+
+export function resolveMinimaxLanguageBoost(
+  explicitLang?: CharacterCard['voiceLanguage'],
+  text?: string
+): string {
+  switch (explicitLang) {
+    case 'zh-HK':
+      return 'Chinese,Yue';
+    case 'zh-CN':
+    case 'zh-TW':
+      return 'Chinese';
+    case 'en-US':
+      return 'English';
+    case 'ja-JP':
+      return 'Japanese';
+    case 'ko-KR':
+      return 'Korean';
+    case 'de-DE':
+      return 'German';
+    case 'fr-FR':
+      return 'French';
+    case 'es-ES':
+      return 'Spanish';
+    case 'ru-RU':
+      return 'Russian';
+    default:
+      if (text && CANTONESE_TEXT_PATTERN.test(text)) {
+        return 'Chinese,Yue';
+      }
+      return 'auto';
+  }
+}
+
 /**
  * 合并全局接口配置与单角色专属语音/音色/语种设置
  */
@@ -1029,6 +1064,7 @@ class SoundEffects {
         customVoiceId ||
         config?.minimaxVoiceId?.trim() ||
         'male-qn-qingse';
+      const languageBoost = resolveMinimaxLanguageBoost(explicitLang, cleanText);
       try {
         const res = await fetch('/api/tts/minimax/synthesize', {
           method: 'POST',
@@ -1044,15 +1080,22 @@ class SoundEffects {
             speed: config?.minimaxSpeed ?? 1.0,
             pitch: config?.minimaxPitch ?? 0,
             emotion: config?.minimaxEmotion || 'auto',
+            languageBoost,
           }),
         });
         if (!res.ok) {
           const errJson = await res.json().catch(() => ({}));
           throw new Error(errJson.error || `HTTP ${res.status}`);
         }
+        const usedBoost = res.headers.get('x-tts-lang-boost') || languageBoost;
         const blob = await res.blob();
         onEngineInfo?.({ engine: 'minimax-t2a', voice: targetMmVoice });
-        addLog('info', 'TTS', `MiniMax 语音合成成功 (${targetMmVoice})`, `字节: ${blob.size}`);
+        addLog(
+          'info',
+          'TTS',
+          `MiniMax 语音合成成功 (${targetMmVoice})`,
+          `语种增强: ${usedBoost} · 字节: ${blob.size}`
+        );
         await this.playAudioBlob(blob, callback, onError, 1.0, targetVolume);
         return;
       } catch (err: unknown) {
