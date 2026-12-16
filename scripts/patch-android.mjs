@@ -66,6 +66,7 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -157,6 +158,11 @@ public class MainActivity extends BridgeActivity {
   @Override
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
+    try {
+      if (getActionBar() != null) {
+        getActionBar().hide();
+      }
+    } catch (Throwable ignored) {}
     attachTtsBridge();
     registerWeimianBackCallback();
   }
@@ -220,6 +226,7 @@ public class MainActivity extends BridgeActivity {
     try {
       if (this.getBridge() != null && this.getBridge().getWebView() != null) {
         WebView wv = this.getBridge().getWebView();
+        wv.setBackgroundColor(Color.parseColor("#EEF6FF"));
         WebSettings ws = wv.getSettings();
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setDomStorageEnabled(true);
@@ -1026,7 +1033,15 @@ if (fs.existsSync(logoSrc) && fs.existsSync(resRoot)) {
   fs.copyFileSync(logoSrc, path.join(drawableDir, 'weimian_logo.png'));
   fs.writeFileSync(
     path.join(valuesDir, 'weimian_colors.xml'),
-    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="weimian_launcher_bg">#FFFFFF</color>\n</resources>\n'
+    '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="weimian_launcher_bg">#FFFFFF</color>\n    <color name="weimian_splash_bg">#EEF6FF</color>\n</resources>\n'
+  );
+  fs.writeFileSync(
+    path.join(drawableDir, 'weimian_transparent_icon.xml'),
+    '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <size android:width="24dp" android:height="24dp" />\n    <solid android:color="@android:color/transparent" />\n</shape>\n'
+  );
+  fs.writeFileSync(
+    path.join(drawableDir, 'splash.xml'),
+    '<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">\n    <gradient\n        android:angle="315"\n        android:startColor="#EEF6FF"\n        android:centerColor="#F5EEFF"\n        android:endColor="#E6EFFF"\n        android:type="linear" />\n</shape>\n'
   );
   fs.writeFileSync(
     path.join(drawableDir, 'ic_launcher_logo_inset.xml'),
@@ -1042,7 +1057,7 @@ if (fs.existsSync(logoSrc) && fs.existsSync(resRoot)) {
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher.xml'), adaptiveXml);
   fs.writeFileSync(path.join(anydpiDir, 'ic_launcher_round.xml'), adaptiveXml);
 
-  // 删除可能存在的旧 mipmap-anydpi-v26/*.webp 冲突文件并覆盖传统 mipmap PNG
+  // 删除 Capacitor 默认及旧版各分辨率 drawable*/splash.png（避免启动时弹出拉伸静态图与顶部栏）并同步桌面图标
   for (const entry of fs.readdirSync(resRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const subDir = path.join(resRoot, entry.name);
@@ -1055,11 +1070,61 @@ if (fs.existsSync(logoSrc) && fs.existsSync(resRoot)) {
       }
     }
     if (entry.name.startsWith('drawable')) {
-      const splashTarget = path.join(subDir, 'splash.png');
-      if (fs.existsSync(splashTarget)) {
-        fs.copyFileSync(logoSrc, splashTarget);
+      for (const f of ['splash.png', 'splash.webp', 'splash.jpg']) {
+        const splashTarget = path.join(subDir, f);
+        if (fs.existsSync(splashTarget)) {
+          fs.unlinkSync(splashTarget);
+        }
       }
     }
+  }
+
+  // 修复 styles.xml 中 AppTheme.NoActionBarLaunch 使用 android:background 导致全屏与标题栏拉伸的问题
+  const stylesPath = path.join(valuesDir, 'styles.xml');
+  if (fs.existsSync(stylesPath)) {
+    let stylesXml = fs.readFileSync(stylesPath, 'utf8');
+    const usesAndroidxSplash = stylesXml.includes('Theme.SplashScreen');
+    const cleanLaunchStyle = usesAndroidxSplash
+      ? [
+          '    <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">',
+          '        <item name="windowSplashScreenBackground">@color/weimian_splash_bg</item>',
+          '        <item name="windowSplashScreenAnimatedIcon">@drawable/weimian_transparent_icon</item>',
+          '        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>',
+          '        <item name="android:windowBackground">@drawable/splash</item>',
+          '        <item name="android:windowNoTitle">true</item>',
+          '        <item name="android:windowActionBar">false</item>',
+          '    </style>',
+        ].join('\n')
+      : [
+          '    <style name="AppTheme.NoActionBarLaunch" parent="Theme.AppCompat.Light.NoActionBar">',
+          '        <item name="android:windowBackground">@drawable/splash</item>',
+          '        <item name="android:windowNoTitle">true</item>',
+          '        <item name="android:windowActionBar">false</item>',
+          '    </style>',
+        ].join('\n');
+
+    if (/<style[^>]*name="AppTheme\.NoActionBarLaunch"[\s\S]*?<\/style>/.test(stylesXml)) {
+      stylesXml = stylesXml.replace(
+        /<style[^>]*name="AppTheme\.NoActionBarLaunch"[\s\S]*?<\/style>/,
+        cleanLaunchStyle
+      );
+    } else {
+      stylesXml = stylesXml.replace('</resources>', `${cleanLaunchStyle}\n</resources>`);
+    }
+
+    // 确保 AppTheme.NoActionBar 也有柔和背景且无标题栏
+    stylesXml = stylesXml.replace(
+      /(<style[^>]*name="AppTheme\.NoActionBar"[^>]*>)([\s\S]*?)(<\/style>)/,
+      (_, openTag, body, closeTag) => {
+        let nextBody = body;
+        if (!nextBody.includes('android:windowBackground')) {
+          nextBody += '\n        <item name="android:windowBackground">@drawable/splash</item>';
+        }
+        return `${openTag}${nextBody}${closeTag}`;
+      }
+    );
+
+    fs.writeFileSync(stylesPath, stylesXml);
   }
 }
 

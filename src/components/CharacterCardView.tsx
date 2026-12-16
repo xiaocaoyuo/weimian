@@ -3,7 +3,7 @@ import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, ThemeColors, TtsP
 import {
   ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
   Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
-  User, BookmarkPlus
+  User, BookmarkPlus, FileJson, Image as ImageIcon
 } from 'lucide-react';
 import {
   sounds,
@@ -16,6 +16,7 @@ import {
 } from '../utils/audio';
 import { compressImageFile } from '../utils/storage';
 import { saveExportFile } from '../utils/deviceTransfer';
+import { buildSillyTavernV2Payload, exportCharacterCardPngBlob } from '../utils/characterCard';
 import { saveRingtoneBlob } from '../utils/ringtoneStore';
 import { resolveThemeBars } from '../utils/themeStyle';
 import { useBackHandler } from '../utils/backNav';
@@ -142,11 +143,14 @@ export const CharacterCardView: React.FC<Props> = ({
   const [savedTip, setSavedTip] = React.useState(false);
   const [wbSyncTip, setWbSyncTip] = React.useState<string | null>(null);
   const [exportFeedback, setExportFeedback] = React.useState<{ ok: boolean; text: string } | null>(null);
+  const [exportModalOpen, setExportModalOpen] = React.useState(false);
+  const [exportingFormat, setExportingFormat] = React.useState<'json' | 'png' | null>(null);
   const [importModalOpen, setImportModalOpen] = React.useState(false);
   const [importText, setImportText] = React.useState('');
   const [importError, setImportError] = React.useState('');
   const [confirmDeleteOpen, setConfirmDeleteOpen] = React.useState(false);
 
+  useBackHandler(exportModalOpen, () => setExportModalOpen(false), 100);
   useBackHandler(importModalOpen, () => setImportModalOpen(false), 100);
   useBackHandler(confirmDeleteOpen, () => setConfirmDeleteOpen(false), 100);
   const [edgeVoices, setEdgeVoices] = React.useState<EdgeVoiceItem[]>([]);
@@ -275,51 +279,42 @@ export const CharacterCardView: React.FC<Props> = ({
 
   // 导出角色卡 JSON (兼容 SillyTavern V2/V3 标准字段与内嵌世界书)
   const handleExportJson = async () => {
-    const embeddedEntries = (formData.embeddedWorldBook || []).map((e, idx) => ({
-      id: idx,
-      keys: e.keywords || [],
-      secondary_keys: e.secondaryKeys || [],
-      comment: e.title || `条目 ${idx + 1}`,
-      content: e.content || '',
-      constant: Boolean(e.isConstant),
-      enabled: e.enabled !== false,
-      insertion_order: e.order ?? 100,
-      position: e.position === 'before_char' ? 'before_char' : 'after_char',
-      extensions: {
-        depth: e.depth ?? 4,
-        probability: e.probability ?? 100,
-      },
-    }));
+    setExportingFormat('json');
+    try {
+      const exportPayload = buildSillyTavernV2Payload(formData);
+      const safeName = (formData.name || 'unnamed').replace(/[\\/:*?"<>|\r\n]/g, '_');
+      const res = await saveExportFile({
+        filename: `character_card_${safeName}.json`,
+        content: JSON.stringify(exportPayload, null, 2),
+        mimeType: 'application/json',
+      });
+      setExportFeedback({ ok: res.ok, text: res.detail });
+      setExportModalOpen(false);
+    } finally {
+      setExportingFormat(null);
+    }
+  };
 
-    const exportPayload = {
-      ...formData,
-      spec: 'chara_card_v2',
-      spec_version: '2.0',
-      data: {
-        name: formData.name,
-        description: formData.personality,
-        personality: formData.personality,
-        scenario: formData.scenario || formData.additionalNotes,
-        first_mes: formData.greeting,
-        alternate_greetings: (formData.alternateGreetings || []).filter(g => g.trim()),
-        mes_example: formData.mesExample || '',
-        system_prompt: formData.systemPromptOverride || '',
-        post_history_instructions: formData.postHistoryInstructions || '',
-        creator_notes: formData.creatorNotes || '',
-        tags: formData.tags || [],
-        avatar: formData.avatarUrl || '',
-        user_nickname: formData.userNickname,
-        catchphrase: formData.catchphrase,
-        taboos: formData.taboos,
-        character_book: embeddedEntries.length > 0 ? { name: `${formData.name || '角色'}专属世界书`, entries: embeddedEntries } : undefined,
-      },
-    };
-    const res = await saveExportFile({
-      filename: `character_card_${formData.name || 'unnamed'}.json`,
-      content: JSON.stringify(exportPayload, null, 2),
-      mimeType: 'application/json',
-    });
-    setExportFeedback({ ok: res.ok, text: res.detail });
+  // 导出角色卡 PNG (与酒馆 SillyTavern 完全兼容，tEXt chara 块嵌入标准 V2 数据)
+  const handleExportPng = async () => {
+    setExportingFormat('png');
+    try {
+      const pngBlob = await exportCharacterCardPngBlob(formData);
+      const safeName = (formData.name || 'unnamed').replace(/[\\/:*?"<>|\r\n]/g, '_');
+      const res = await saveExportFile({
+        filename: `character_card_${safeName}.png`,
+        blob: pngBlob,
+        mimeType: 'image/png',
+      });
+      setExportFeedback({ ok: res.ok, text: res.detail });
+      setExportModalOpen(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '生成 PNG 角色卡失败';
+      setExportFeedback({ ok: false, text: msg });
+      setExportModalOpen(false);
+    } finally {
+      setExportingFormat(null);
+    }
   };
 
   // 从 PNG 图片提取 SillyTavern tEXt "chara" 角色卡数据
@@ -348,9 +343,9 @@ export const CharacterCardView: React.FC<Props> = ({
         const chunkData = bytes.slice(dataStart, dataEnd);
         const nullIdx = chunkData.indexOf(0);
         if (nullIdx > 0) {
-          const keyword = decoder.decode(chunkData.slice(0, nullIdx));
+          const keyword = decoder.decode(chunkData.slice(0, nullIdx)).trim().toLowerCase();
           if (keyword === 'chara' || keyword === 'ccv3') {
-            const b64 = decoder.decode(chunkData.slice(nullIdx + 1));
+            const b64 = decoder.decode(chunkData.slice(nullIdx + 1)).replace(/\s+/g, '');
             const binStr = atob(b64);
             const utf8Bytes = new Uint8Array(binStr.length);
             for (let i = 0; i < binStr.length; i++) {
@@ -412,14 +407,24 @@ export const CharacterCardView: React.FC<Props> = ({
           });
         }
 
+        const wm = (data.extensions?.weimian || {}) as Record<string, unknown>;
+        const importedAvatar =
+          pngPreviewBase64 ||
+          (data.avatar && data.avatar !== 'none' ? data.avatar : '') ||
+          (json.avatar && json.avatar !== 'none' ? json.avatar : '') ||
+          formData.avatarUrl ||
+          '';
+
         const imported: CharacterCard = {
           ...formData,
           id: targetCharId,
           name: data.name || json.name || formData.name,
-          avatarText: (data.name || json.name || 'TA').slice(0, 2),
-          avatarUrl: pngPreviewBase64 || data.avatar || json.avatar || formData.avatarUrl || '',
-          avatarColor: formData.avatarColor || '#5B8DEF',
-          userNickname: data.user_nickname || json.userNickname || formData.userNickname || '你',
+          avatarText: String(wm.avatarText || json.avatarText || data.name || json.name || 'TA').slice(0, 2),
+          avatarUrl: importedAvatar,
+          avatarColor: String(wm.avatarColor || json.avatarColor || formData.avatarColor || '#5B8DEF'),
+          userNickname: String(wm.userNickname || data.user_nickname || json.userNickname || formData.userNickname || '你'),
+          gender: (wm.gender || json.gender || formData.gender || 'male') as CharacterCard['gender'],
+          appearance: String(wm.appearance ?? json.appearance ?? formData.appearance ?? ''),
           description: '',
           personality: (() => {
             const d = String(data.description || json.description || '').trim();
@@ -428,10 +433,10 @@ export const CharacterCardView: React.FC<Props> = ({
             return p || d;
           })(),
           scenario: data.scenario || json.scenario || '',
-          catchphrase: data.catchphrase || json.catchphrase || '',
-          taboos: data.taboos || json.taboos || '',
+          catchphrase: String(wm.catchphrase || data.catchphrase || json.catchphrase || ''),
+          taboos: String(wm.taboos || data.taboos || json.taboos || ''),
           greeting: data.first_mes || json.greeting || data.greeting || formData.greeting,
-          additionalNotes: json.additionalNotes || '',
+          additionalNotes: String(wm.additionalNotes || json.additionalNotes || ''),
           mesExample: data.mes_example || json.mesExample || '',
           systemPromptOverride: data.system_prompt || json.systemPromptOverride || '',
           postHistoryInstructions: data.post_history_instructions || json.postHistoryInstructions || '',
@@ -439,8 +444,18 @@ export const CharacterCardView: React.FC<Props> = ({
           creatorNotes: data.creator_notes || json.creatorNotes || '',
           tags: Array.isArray(data.tags) ? data.tags.map((t: unknown) => String(t)) : undefined,
           embeddedWorldBook: parsedBookEntries.length > 0 ? parsedBookEntries : formData.embeddedWorldBook,
-          statusText: formData.statusText || '在线',
-          roleplayStyle: formData.roleplayStyle || 'action_brackets',
+          statusText: String(wm.statusText || json.statusText || formData.statusText || '在线'),
+          roleplayStyle: (wm.roleplayStyle || json.roleplayStyle || formData.roleplayStyle || 'action_brackets') as CharacterCard['roleplayStyle'],
+          voiceLanguage: (wm.voiceLanguage || json.voiceLanguage || formData.voiceLanguage) as CharacterCard['voiceLanguage'],
+          languagePrompt: typeof wm.languagePrompt === 'string' ? wm.languagePrompt : typeof json.languagePrompt === 'string' ? json.languagePrompt : formData.languagePrompt,
+          ttsProvider: ((wm.ttsProvider || json.ttsProvider || formData.ttsProvider || '') || undefined) as CharacterCard['ttsProvider'],
+          voiceId: typeof wm.voiceId === 'string' ? wm.voiceId : typeof json.voiceId === 'string' ? json.voiceId : formData.voiceId,
+          customVoiceId: typeof wm.customVoiceId === 'string' ? wm.customVoiceId : typeof json.customVoiceId === 'string' ? json.customVoiceId : formData.customVoiceId,
+          voiceRate: typeof wm.voiceRate === 'string' ? wm.voiceRate : typeof json.voiceRate === 'string' ? json.voiceRate : formData.voiceRate,
+          voicePitch: typeof wm.voicePitch === 'string' ? wm.voicePitch : typeof json.voicePitch === 'string' ? json.voicePitch : formData.voicePitch,
+          voiceVolume: typeof wm.voiceVolume === 'number' ? wm.voiceVolume : typeof json.voiceVolume === 'number' ? json.voiceVolume : formData.voiceVolume,
+          chatDisplayMode: (wm.chatDisplayMode || json.chatDisplayMode || formData.chatDisplayMode) as CharacterCard['chatDisplayMode'],
+          showThoughtChain: typeof wm.showThoughtChain === 'boolean' ? wm.showThoughtChain : typeof json.showThoughtChain === 'boolean' ? json.showThoughtChain : formData.showThoughtChain,
         };
 
         setFormData(imported);
@@ -556,7 +571,8 @@ export const CharacterCardView: React.FC<Props> = ({
             <span>导入</span>
           </button>
           <button
-            onClick={handleExportJson}
+            type="button"
+            onClick={() => setExportModalOpen(true)}
             className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-xs font-medium hover:opacity-85 transition-all cursor-pointer"
             style={bars.inputStyle}
           >
@@ -1650,6 +1666,86 @@ export const CharacterCardView: React.FC<Props> = ({
                 className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold cursor-pointer"
               >
                 确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* 导出角色卡格式选择弹窗（.png 酒馆图片卡 / .json 数据卡） */}
+      {exportModalOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !exportingFormat && setExportModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-white rounded-3xl p-5 shadow-2xl space-y-4"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-800 flex items-center gap-1.5">
+                <Download className="w-4 h-4 text-sky-600" />
+                <span>选择角色卡导出格式</span>
+              </h3>
+              <button
+                type="button"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => setExportModalOpen(false)}
+                className="p-1 rounded-full text-slate-400 hover:text-slate-600 cursor-pointer disabled:opacity-40"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              均遵循 SillyTavern (酒馆) V2 标准格式，含完整人设、对话示例、开场白与角色专属内嵌世界书，可直接导入酒馆或其他兼容端。
+            </p>
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => void handleExportPng()}
+                className="w-full p-3.5 rounded-2xl border border-sky-200 bg-sky-50/70 hover:bg-sky-100/75 text-left transition-all flex items-center gap-3 cursor-pointer disabled:opacity-60"
+              >
+                <div className="w-11 h-11 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-xs overflow-hidden">
+                  {exportingFormat === 'png' ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : formData.avatarUrl ? (
+                    <img src={formData.avatarUrl} alt={formData.name} className="w-full h-full object-cover" />
+                  ) : (
+                    <ImageIcon className="w-5 h-5" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <span>导出 .PNG 角色卡图片</span>
+                    <span className="text-[10px] font-medium px-1.5 py-0.5 rounded bg-sky-600 text-white">酒馆推荐</span>
+                  </div>
+                  <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                    自动将人设写入 PNG 图片 metadata (chara) 块，未设头像时自动生成精美立绘卡面
+                  </p>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(exportingFormat)}
+                onClick={() => void handleExportJson()}
+                className="w-full p-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-left transition-all flex items-center gap-3 cursor-pointer disabled:opacity-60"
+              >
+                <div className="w-11 h-11 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                  {exportingFormat === 'json' ? (
+                    <Loader2 className="w-5 h-5 animate-spin text-sky-600" />
+                  ) : (
+                    <FileJson className="w-5 h-5 text-indigo-600" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-bold text-slate-800">导出 .JSON 角色卡文件</div>
+                  <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                    SillyTavern V2 纯文本结构化 JSON，方便在文本编辑器查看与备份
+                  </p>
+                </div>
               </button>
             </div>
           </div>
