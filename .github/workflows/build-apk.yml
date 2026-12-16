@@ -59,7 +59,7 @@ jobs:
           npm run build
 
       - name: Restore persistent APK signing keystore
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.android/debug.keystore
           key: weimian-debug-keystore-v1
@@ -108,8 +108,26 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug
 
+      - name: Verify APK output
+        shell: bash
+        run: |
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK_PATH" ]; then
+            echo "❌ 未找到生成的 APK 文件: $APK_PATH"
+            find android/app/build/outputs -maxdepth 4 2>/dev/null || true
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+          {
+            echo "### 未眠 APK 构建完成"
+            echo "- 构建文件: \`app-debug.apk\`"
+            echo "- 制品名称: \`weimian-apk\`（请在下方 **Artifacts** 区域点击下载并解压安装）"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload 未眠 APK
         uses: actions/upload-artifact@v6
         with:
           name: weimian-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 30
