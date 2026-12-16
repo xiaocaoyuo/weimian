@@ -14,6 +14,7 @@ import {
 } from '../utils/storage';
 import { copyTextToClipboard } from '../utils/deviceTransfer';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { useBackHandler } from '../utils/backNav';
 
 function formatCapacity(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '10+ GB';
@@ -41,6 +42,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   } | null>(null);
   const [includeApiConfig, setIncludeApiConfig] = React.useState(true);
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
+  useBackHandler(clearConfirmOpen !== 'none', () => setClearConfirmOpen('none'), 100);
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [lastExportResult, setLastExportResult] = React.useState<string>('');

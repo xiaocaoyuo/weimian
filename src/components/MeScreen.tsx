@@ -3,7 +3,8 @@ import { ApiConfig, AppState, UserProfile } from '../types';
 import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
 import { compressImageFile } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { resolveComponentStyle } from '../utils/themeStyle';
+import { useBackHandler } from '../utils/backNav';
 
 interface Props {
   state: AppState;
@@ -18,6 +19,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
   const [editUserOpen, setEditUserOpen] = React.useState(false);
   const [draftUser, setDraftUser] = React.useState<UserProfile>({ ...userProfile });
+  useBackHandler(editUserOpen, () => setEditUserOpen(false), 100);
   const [logStats, setLogStats] = React.useState(() => {
     const all = getLogs();
     return { total: all.length, errors: all.filter(l => l.level === 'error').length };
@@ -57,15 +59,26 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
     setEditUserOpen(false);
   };
 
-  const bars = resolveThemeBars(theme);
-  const glassCardStyle = bars.glassCardStyle;
+  const profileHeaderStyle = resolveComponentStyle(theme, 'meProfileHeader');
+  const walletItemStyle = resolveComponentStyle(theme, 'meWalletItem');
+  const favoritesItemStyle = resolveComponentStyle(theme, 'meFavoritesItem');
+  const themeItemStyle = resolveComponentStyle(theme, 'meThemeItem');
+  const bootSplashItemStyle = resolveComponentStyle(theme, 'meBootSplashItem');
+  const libraryItemStyle = resolveComponentStyle(theme, 'meLibraryItem');
+  const memoryItemStyle = resolveComponentStyle(theme, 'meMemoryItem');
+  const worldBookItemStyle = resolveComponentStyle(theme, 'meWorldBookItem');
+  const apiVoiceItemStyle = resolveComponentStyle(theme, 'meApiVoiceItem');
+  const logsItemStyle = resolveComponentStyle(theme, 'meLogsItem');
+  const otherItemStyle = resolveComponentStyle(theme, 'meOtherItem');
 
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-y-auto relative">
-      {/* 居中极简个人名片头（保留用户主题背景，参考极简留白排版） */}
+      {/* 居中极简个人名片头（独立组件：meProfileHeader） */}
       <div
+        data-ui-component="meProfileHeader"
         onClick={() => setEditUserOpen(true)}
-        className="pt-8 pb-5 px-6 flex flex-col items-center text-center cursor-pointer group transition-opacity hover:opacity-90"
+        className="mx-4 mt-3 mb-2 flex flex-col items-center text-center cursor-pointer group transition-opacity hover:opacity-90"
+        style={profileHeaderStyle.boxStyle}
         title="点击编辑我的个人资料"
       >
         <div
@@ -79,7 +92,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
           )}
         </div>
 
-        <div className="mt-3 font-bold text-[17px] tracking-tight" style={{ color: theme.titleColor }}>
+        <div className="mt-3 font-bold text-[17px] tracking-tight" style={{ color: profileHeaderStyle.textColor }}>
           {userProfile.name || '我'}
         </div>
         <div className="mt-0.5 text-xs font-mono opacity-75" style={{ color: theme.subtitleColor }}>
@@ -93,40 +106,42 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
       </div>
 
       <div className="px-4 pb-5 space-y-3">
-        {/* 服务与钱包 */}
-        <div className="rounded-3xl border shadow-2xs overflow-hidden" style={glassCardStyle}>
-          <button
-            type="button"
-            onClick={() => onOpenSettingsTab('wallet')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center">
-                <CreditCard className="w-4 h-4" />
-              </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
-                服务与未眠钱包
-              </span>
+        {/* 钱包条目框（独立组件：meWalletItem） */}
+        <button
+          type="button"
+          data-ui-component="meWalletItem"
+          onClick={() => onOpenSettingsTab('wallet')}
+          className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+          style={walletItemStyle.boxStyle}
+        >
+          <div className="flex items-center gap-3">
+            <div className="w-7 h-7 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center">
+              <CreditCard className="w-4 h-4" />
             </div>
-            <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: theme.subtitleColor }}>
-              <span className="font-semibold text-emerald-600 tabular-nums">¥ {walletBalance.toFixed(2)}</span>
-              <ChevronRight className="w-4 h-4 opacity-50" />
-            </div>
-          </button>
-        </div>
+            <span className="text-[13px] font-medium" style={{ color: walletItemStyle.textColor }}>
+              服务与未眠钱包
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: theme.subtitleColor }}>
+            <span className="font-semibold text-emerald-600 tabular-nums">¥ {walletBalance.toFixed(2)}</span>
+            <ChevronRight className="w-4 h-4 opacity-50" />
+          </div>
+        </button>
 
-        {/* 收藏、美化、库 */}
-        <div className="rounded-3xl border shadow-2xs overflow-hidden divide-y divide-black/[0.04]" style={glassCardStyle}>
+        {/* 收藏、外观、开机动画、库 —— 各自独立成框，绝不串台 */}
+        <div className="space-y-2">
           <button
             type="button"
+            data-ui-component="meFavoritesItem"
             onClick={() => onOpenSettingsTab('favorites')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={favoritesItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-amber-500/12 text-amber-600 flex items-center justify-center">
                 <Star className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: favoritesItemStyle.textColor }}>
                 我的未眠收藏
               </span>
             </div>
@@ -138,14 +153,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meThemeItem"
             onClick={() => onOpenSettingsTab('theme')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={themeItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-pink-500/12 text-pink-600 flex items-center justify-center">
                 <Palette className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: themeItemStyle.textColor }}>
                 外观与纯透明美化
               </span>
             </div>
@@ -154,14 +171,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meBootSplashItem"
             onClick={() => onOpenSettingsTab('boot_splash')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={bootSplashItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-indigo-500/12 text-indigo-600 flex items-center justify-center">
                 <Activity className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: bootSplashItemStyle.textColor }}>
                 开机动画设置
               </span>
             </div>
@@ -175,14 +194,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meLibraryItem"
             onClick={() => onOpenSettingsTab('workbench')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={libraryItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-violet-500/12 text-violet-600 flex items-center justify-center">
                 <Wrench className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: libraryItemStyle.textColor }}>
                 库
               </span>
             </div>
@@ -193,18 +214,20 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
           </button>
         </div>
 
-        {/* 核心设定与后台运行日志 */}
-        <div className="rounded-3xl border shadow-2xs overflow-hidden divide-y divide-black/[0.04]" style={glassCardStyle}>
+        {/* 记忆、世界书、接口与语音、后台日志、采样/备份 —— 各自独立成框 */}
+        <div className="space-y-2">
           <button
             type="button"
+            data-ui-component="meMemoryItem"
             onClick={() => onOpenSettingsTab('memory')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={memoryItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-indigo-500/12 text-indigo-600 flex items-center justify-center">
                 <Bookmark className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: memoryItemStyle.textColor }}>
                 长期记忆系统
               </span>
             </div>
@@ -216,14 +239,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meWorldBookItem"
             onClick={() => onOpenSettingsTab('worldbook')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={worldBookItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-amber-500/12 text-amber-600 flex items-center justify-center">
                 <BookOpen className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: worldBookItemStyle.textColor }}>
                 世界书
               </span>
             </div>
@@ -235,15 +260,17 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meApiVoiceItem"
             onClick={() => onOpenSettingsTab('api')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={apiVoiceItemStyle.boxStyle}
           >
-            <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-xl bg-blue-500/12 text-blue-600 flex items-center justify-center">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-7 h-7 rounded-xl bg-blue-500/12 text-blue-600 flex items-center justify-center shrink-0">
                 <Cpu className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <span className="text-[13px] font-medium block" style={{ color: theme.titleColor }}>
+                <span className="text-[13px] font-medium block" style={{ color: apiVoiceItemStyle.textColor }}>
                   接口与语音配置
                 </span>
                 <span className="text-[10px] opacity-70 truncate block" style={{ color: theme.subtitleColor }}>
@@ -258,14 +285,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meLogsItem"
             onClick={() => onOpenSettingsTab('console')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={logsItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-slate-800/10 text-slate-700 flex items-center justify-center">
                 <Terminal className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: logsItemStyle.textColor }}>
                 后台运行日志
               </span>
             </div>
@@ -283,14 +312,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meOtherItem"
             onClick={() => onOpenSettingsTab('sampling')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={otherItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-teal-500/12 text-teal-600 flex items-center justify-center">
                 <Sliders className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: otherItemStyle.textColor }}>
                 采样预设与破限
               </span>
             </div>
@@ -299,14 +330,16 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
           <button
             type="button"
+            data-ui-component="meOtherItem"
             onClick={() => onOpenSettingsTab('backup')}
-            className="w-full min-h-[50px] px-4 py-3 flex items-center justify-between hover:bg-white/35 transition-colors text-left cursor-pointer"
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={otherItemStyle.boxStyle}
           >
             <div className="flex items-center gap-3">
               <div className="w-7 h-7 rounded-xl bg-purple-500/12 text-purple-600 flex items-center justify-center">
                 <Database className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium" style={{ color: otherItemStyle.textColor }}>
                 备份与导出
               </span>
             </div>
@@ -315,13 +348,17 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
         </div>
 
         {/* 功能开关：功能测试小助手 & 不定时主动发消息 */}
-        <div className="rounded-3xl border shadow-2xs overflow-hidden divide-y divide-black/[0.04]" style={glassCardStyle}>
-          <div className="min-h-[50px] px-4 py-3 flex items-center justify-between gap-3">
+        <div className="space-y-2">
+          <div
+            data-ui-component="meOtherItem"
+            className="min-h-[50px] flex items-center justify-between gap-3"
+            style={otherItemStyle.boxStyle}
+          >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-7 h-7 rounded-xl bg-sky-500/12 text-sky-600 flex items-center justify-center shrink-0">
                 <Bot className="w-4 h-4" />
               </div>
-              <span className="text-[13px] font-medium truncate" style={{ color: theme.titleColor }}>
+              <span className="text-[13px] font-medium truncate" style={{ color: otherItemStyle.textColor }}>
                 功能测试小助手
               </span>
             </div>
@@ -341,13 +378,17 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
             </button>
           </div>
 
-          <div className="px-4 py-3 space-y-2.5">
+          <div
+            data-ui-component="meOtherItem"
+            className="space-y-2.5"
+            style={otherItemStyle.boxStyle}
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
                 <div className="w-7 h-7 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
                   <BellRing className="w-4 h-4" />
                 </div>
-                <span className="text-[13px] font-medium truncate" style={{ color: theme.titleColor }}>
+                <span className="text-[13px] font-medium truncate" style={{ color: otherItemStyle.textColor }}>
                   不定时主动发消息
                 </span>
               </div>

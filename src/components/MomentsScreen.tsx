@@ -4,7 +4,8 @@ import { Heart, MessageSquare, Camera, Feather, X, Plus, Trash2, Loader2 } from 
 import { sounds } from '../utils/audio';
 import { generateMomentReaction, generateMutualMomentInteractions } from '../utils/ai';
 import { compressImageFile, TEST_ASSISTANT_ID } from '../utils/storage';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { resolveComponentStyle } from '../utils/themeStyle';
+import { useBackHandler } from '../utils/backNav';
 
 interface Props {
   state: AppState;
@@ -57,11 +58,12 @@ export const MomentsScreen: React.FC<Props> = ({
   );
   const momentsRef = React.useRef(moments);
   momentsRef.current = moments;
-  const bars = resolveThemeBars(theme);
-  const glassOpacity = bars.glassOpacity;
-  const glassBlur = bars.glassBlur;
-  const navTextColor = bars.navTextColor;
-  const headerGlassStyle = bars.topNavStyle;
+  const topBarStyle = resolveComponentStyle(theme, 'momentsTopBar');
+  const coverStyle = resolveComponentStyle(theme, 'momentsCoverArea');
+  const emptyBoxStyle = resolveComponentStyle(theme, 'momentsEmptyBox');
+  const postCardStyle = resolveComponentStyle(theme, 'momentsPostCard');
+  const imageFrameStyle = resolveComponentStyle(theme, 'momentsImageFrame');
+  const commentBoxStyle = resolveComponentStyle(theme, 'momentsCommentBox');
 
   const [activeMenuPostId, setActiveMenuPostId] = React.useState<string | null>(null);
   const [commentingPostId, setCommentingPostId] = React.useState<string | null>(null);
@@ -73,6 +75,12 @@ export const MomentsScreen: React.FC<Props> = ({
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = React.useState(false);
   const [postNotice, setPostNotice] = React.useState<string | null>(null);
+
+  useBackHandler(createModalOpen, () => setCreateModalOpen(false), 100);
+  useBackHandler(Boolean(confirmDeleteId), () => setConfirmDeleteId(null), 100);
+  useBackHandler(confirmClearAll, () => setConfirmClearAll(false), 100);
+  useBackHandler(Boolean(commentingPostId), () => setCommentingPostId(null), 85);
+  useBackHandler(Boolean(activeMenuPostId), () => setActiveMenuPostId(null), 80);
 
   const handleToggleLike = (post: MomentPost) => {
     sounds.playSend();
@@ -296,12 +304,13 @@ export const MomentsScreen: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-hidden">
-      {/* 极简无框顶栏 */}
+      {/* 极简顶栏（独立组件：momentsTopBar） */}
       <div
-        className="h-12 px-4 flex items-center justify-between sticky top-0 z-20 shrink-0 transition-colors"
-        style={headerGlassStyle}
+        data-ui-component="momentsTopBar"
+        className="min-h-[48px] flex items-center justify-between sticky top-0 z-20 shrink-0 transition-colors"
+        style={topBarStyle.boxStyle}
       >
-        <span className="font-semibold text-[16px]" style={{ color: navTextColor }}>
+        <span className="font-semibold text-[16px]" style={{ color: topBarStyle.textColor }}>
           朋友圈
         </span>
         <div className="flex items-center gap-1.5">
@@ -318,8 +327,8 @@ export const MomentsScreen: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setConfirmClearAll(false)}
-                  className="h-8 px-2.5 rounded-full border text-[11px] cursor-pointer"
-                  style={bars.inputStyle}
+                  className="h-8 px-2.5 rounded-full text-[11px] cursor-pointer"
+                  style={topBarStyle.pillButtonStyle}
                 >
                   取消
                 </button>
@@ -328,9 +337,9 @@ export const MomentsScreen: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => setConfirmClearAll(true)}
-                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium text-rose-500 border cursor-pointer transition-colors"
+                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium cursor-pointer transition-colors"
                 style={{
-                  ...bars.inputStyle,
+                  ...topBarStyle.pillButtonStyle,
                   color: '#f43f5e',
                 }}
                 title="一键清空朋友圈"
@@ -344,11 +353,8 @@ export const MomentsScreen: React.FC<Props> = ({
             type="button"
             onClick={handleCharacterPostClick}
             disabled={isGeneratingPost}
-            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors border cursor-pointer disabled:opacity-60"
-            style={{
-              ...bars.inputStyle,
-              color: navTextColor,
-            }}
+            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60"
+            style={topBarStyle.pillButtonStyle}
             title="让随机角色发一条动态"
           >
             {isGeneratingPost ? (
@@ -361,11 +367,8 @@ export const MomentsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => setCreateModalOpen(true)}
-            className="w-8 h-8 rounded-full border flex items-center justify-center transition-colors cursor-pointer"
-            style={{
-              ...bars.inputStyle,
-              color: navTextColor,
-            }}
+            className="w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer"
+            style={topBarStyle.pillButtonStyle}
             title="发动态"
           >
             <Camera className="w-4 h-4" />
@@ -374,19 +377,11 @@ export const MomentsScreen: React.FC<Props> = ({
       </div>
 
       <div className="flex-1 overflow-y-auto">
-        {/* 顶部封面 */}
+        {/* 顶部封面（独立组件：momentsCoverArea，空与有动态共用） */}
         <div
-          className="relative h-48 overflow-hidden border-b group"
-          style={{
-            borderColor: theme.bubbleBorderColor || 'rgba(255,255,255,0.4)',
-            background: state.momentsCoverImage
-              ? undefined
-              : glassOpacity > 0
-                ? `linear-gradient(135deg, rgba(125,211,252,${Math.min(0.45, glassOpacity)}), rgba(244,114,182,${Math.min(0.38, glassOpacity)}), rgba(129,140,248,${Math.min(0.45, glassOpacity)}))`
-                : 'transparent',
-            backdropFilter: !state.momentsCoverImage && glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-            WebkitBackdropFilter: !state.momentsCoverImage && glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-          }}
+          data-ui-component="momentsCoverArea"
+          className="relative h-48 overflow-hidden group"
+          style={coverStyle.surfaceStyle}
         >
           {state.momentsCoverImage && (
             <img
@@ -457,11 +452,12 @@ export const MomentsScreen: React.FC<Props> = ({
           )}
           {moments.length === 0 ? (
             <div
-              className="text-center py-12 text-xs rounded-3xl border border-dashed"
+              data-ui-component="momentsEmptyBox"
+              className="text-center text-xs"
               style={{
-                color: theme.subtitleColor,
-                backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                borderColor: theme.bubbleBorderColor,
+                ...emptyBoxStyle.boxStyle,
+                borderStyle: emptyBoxStyle.config.borderOpacity > 0.005 ? 'dashed' : 'none',
+                color: emptyBoxStyle.config.textColor || theme.subtitleColor,
               }}
             >
               暂无动态
@@ -485,13 +481,9 @@ export const MomentsScreen: React.FC<Props> = ({
               return (
                 <div
                   key={post.id}
-                  className="p-4 rounded-3xl border flex items-start gap-3 shadow-xs group"
-                  style={{
-                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                    borderColor: theme.bubbleBorderColor,
-                  }}
+                  data-ui-component="momentsPostCard"
+                  className="flex items-start gap-3 group"
+                  style={postCardStyle.boxStyle}
                 >
                   <div
                     className="w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white text-xs shrink-0 overflow-hidden shadow-sm border border-white/60"
@@ -536,19 +528,26 @@ export const MomentsScreen: React.FC<Props> = ({
                       )}
                     </div>
 
-                    <p className="text-xs leading-relaxed font-normal whitespace-pre-wrap" style={{ color: theme.titleColor }}>
+                    <p className="text-xs leading-relaxed font-normal whitespace-pre-wrap" style={{ color: postCardStyle.textColor }}>
                       {post.content}
                     </p>
 
                     {post.images && post.images.length > 0 && (
                       <div className={post.images.length === 1 ? 'max-w-[210px] pt-1' : 'grid grid-cols-2 gap-1.5 max-w-[240px] pt-1'}>
                         {post.images.map((img, i) => (
-                          <img
+                          <div
                             key={i}
-                            src={img}
-                            alt="Moment"
-                            className={`${post.images!.length === 1 ? 'w-full max-h-56' : 'w-full h-28'} object-cover rounded-xl border border-white/70 shadow-sm`}
-                          />
+                            data-ui-component="momentsImageFrame"
+                            className="overflow-hidden"
+                            style={imageFrameStyle.boxStyle}
+                          >
+                            <img
+                              src={img}
+                              alt="Moment"
+                              className={`${post.images!.length === 1 ? 'w-full max-h-56' : 'w-full h-28'} object-cover block`}
+                              style={{ borderRadius: `${Math.max(0, (imageFrameStyle.config.radiusPx ?? 14) - 2)}px` }}
+                            />
+                          </div>
                         ))}
                       </div>
                     )}
@@ -561,8 +560,8 @@ export const MomentsScreen: React.FC<Props> = ({
                       <div className="relative">
                         <button
                           onClick={() => setActiveMenuPostId(isMenuOpen ? null : post.id)}
-                          className="px-2 py-1 rounded-lg border transition-colors flex items-center gap-0.5 cursor-pointer"
-                          style={bars.inputStyle}
+                          className="px-2 py-1 rounded-lg transition-colors flex items-center gap-0.5 cursor-pointer"
+                          style={postCardStyle.pillButtonStyle}
                         >
                           <span className="w-1 h-1 rounded-full bg-current" />
                           <span className="w-1 h-1 rounded-full bg-current" />
@@ -603,21 +602,19 @@ export const MomentsScreen: React.FC<Props> = ({
 
                     {(post.likes.length > 0 || post.comments.length > 0) && (
                       <div
-                        className="rounded-xl p-2.5 space-y-1.5 text-xs border"
+                        data-ui-component="momentsCommentBox"
+                        className="space-y-1.5 text-xs"
                         style={{
-                          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                          borderColor: theme.bubbleBorderColor,
-                          color: theme.titleColor,
-                          backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                          WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+                          ...commentBoxStyle.boxStyle,
+                          color: commentBoxStyle.textColor,
                         }}
                       >
                         {post.likes.length > 0 && (
                           <div
                             className="flex items-center gap-1.5 text-[11px] pb-1 border-b"
                             style={{
-                              color: theme.userBubbleColor || theme.titleColor,
-                              borderColor: theme.bubbleBorderColor,
+                              color: theme.userBubbleColor || commentBoxStyle.textColor,
+                              borderColor: commentBoxStyle.config.borderColor || theme.bubbleBorderColor,
                             }}
                           >
                             <Heart className="w-3.5 h-3.5 fill-rose-500 text-rose-500 shrink-0" />
@@ -629,8 +626,8 @@ export const MomentsScreen: React.FC<Props> = ({
                           <div className="space-y-1 pt-0.5">
                             {post.comments.map(c => (
                               <div key={c.id} className="leading-snug">
-                                <span className="font-semibold" style={{ color: theme.userBubbleColor || theme.titleColor }}>{c.author}: </span>
-                                <span style={{ color: theme.titleColor }}>{c.content}</span>
+                                <span className="font-semibold" style={{ color: theme.userBubbleColor || commentBoxStyle.textColor }}>{c.author}: </span>
+                                <span style={{ color: commentBoxStyle.textColor }}>{c.content}</span>
                               </div>
                             ))}
                           </div>
@@ -649,8 +646,8 @@ export const MomentsScreen: React.FC<Props> = ({
                             if (e.key === 'Enter') handleSendComment(post.id);
                           }}
                           placeholder="说点什么..."
-                          className="weimian-input flex-1 px-3 py-1.5 rounded-full border text-xs outline-none"
-                          style={bars.inputStyle}
+                          className="weimian-input flex-1 px-3 py-1.5 rounded-full text-xs outline-none"
+                          style={commentBoxStyle.pillButtonStyle}
                         />
                         <button
                           onClick={() => handleSendComment(post.id)}

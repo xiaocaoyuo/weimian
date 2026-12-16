@@ -4,7 +4,7 @@ import {
   Plus, Search, Pin, MoreVertical, Trash2,
   MessageSquareOff, UserPlus, X, AlertTriangle, Users
 } from 'lucide-react';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { resolveComponentStyle } from '../utils/themeStyle';
 
 interface Props {
   characters: CharacterCard[];
@@ -67,11 +67,9 @@ export const CharacterListView: React.FC<Props> = ({
   const pressTimerRef = React.useRef<number | null>(null);
   const longPressTriggeredRef = React.useRef(false);
 
-  const bars = resolveThemeBars(theme);
-  const glassOpacity = bars.glassOpacity;
-  const glassBlur = bars.glassBlur;
-  const navTextColor = bars.navTextColor;
-  const inputTextColor = bars.inputTextColor;
+  const topBarStyle = resolveComponentStyle(theme, 'homeTopBar');
+  const searchBoxStyle = resolveComponentStyle(theme, 'homeSearchBox');
+  const sessionCardStyle = resolveComponentStyle(theme, 'homeSessionCard');
 
   const sortedItems = React.useMemo<UnifiedChatItem[]>(() => {
     const combined: UnifiedChatItem[] = [
@@ -205,8 +203,8 @@ export const CharacterListView: React.FC<Props> = ({
       <div
         className={`${sizeClass} border p-0.5 grid grid-cols-2 gap-0.5 overflow-hidden shrink-0`}
         style={{
-          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-          borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.75)',
+          backgroundColor: sessionCardStyle.boxStyle.backgroundColor,
+          borderColor: sessionCardStyle.config.borderColor || 'rgba(255, 255, 255, 0.75)',
         }}
       >
         {members.length === 0 ? (
@@ -234,16 +232,17 @@ export const CharacterListView: React.FC<Props> = ({
 
   return (
     <div ref={containerRef} className="flex flex-col h-full select-none overflow-hidden relative bg-transparent">
-      {/* 极简顶栏（严格同步导航栏透明度、模糊度与导航文字色） */}
+      {/* 极简顶栏（独立组件：homeTopBar） */}
       <div
-        className="h-12 px-4 flex items-center justify-between z-20 shrink-0 transition-colors"
-        style={bars.topNavStyle}
+        data-ui-component="homeTopBar"
+        className="min-h-[48px] flex items-center justify-between z-20 shrink-0 transition-colors"
+        style={topBarStyle.boxStyle}
       >
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="font-semibold text-[16px] tracking-tight whitespace-nowrap" style={{ color: navTextColor }}>
+          <span className="font-semibold text-[16px] tracking-tight whitespace-nowrap" style={{ color: topBarStyle.textColor }}>
             未眠
           </span>
-          <span className="text-[11px] font-medium tabular-nums opacity-70" style={{ color: navTextColor }}>
+          <span className="text-[11px] font-medium tabular-nums opacity-70" style={{ color: topBarStyle.textColor }}>
             ({characters.length + groups.length})
           </span>
         </div>
@@ -257,8 +256,8 @@ export const CharacterListView: React.FC<Props> = ({
                 e.stopPropagation();
                 onCreateGroup();
               }}
-              className="h-8 flex items-center gap-1 px-2.5 rounded-full text-xs font-medium active:scale-95 transition-all cursor-pointer border whitespace-nowrap hover:opacity-85"
-              style={bars.inputStyle}
+              className="h-8 flex items-center gap-1 px-2.5 rounded-full text-xs font-medium active:scale-95 transition-all cursor-pointer whitespace-nowrap hover:opacity-85"
+              style={topBarStyle.pillButtonStyle}
               title="发起多角色群聊"
             >
               <Users className="w-3.5 h-3.5 text-sky-600" />
@@ -283,35 +282,32 @@ export const CharacterListView: React.FC<Props> = ({
         </div>
       </div>
 
-      {/* 细长悬浮搜索条（遵循输入框通透度、模糊度与纯透明设置） */}
+      {/* 细长悬浮搜索框（独立组件：homeSearchBox） */}
       <div className="px-3.5 pb-2 pt-1 shrink-0 bg-transparent">
         <div
-          className="h-8 flex items-center gap-2 px-3 rounded-full border text-xs"
-          style={bars.inputStyle}
+          data-ui-component="homeSearchBox"
+          className="min-h-[32px] flex items-center gap-2 text-xs"
+          style={searchBoxStyle.boxStyle}
         >
-          <Search className="w-3.5 h-3.5 opacity-55 shrink-0" />
+          <Search className="w-3.5 h-3.5 opacity-55 shrink-0" style={{ color: searchBoxStyle.textColor }} />
           <input
             type="text"
             value={searchQuery}
             onChange={e => setSearchQuery(e.target.value)}
             placeholder="搜索角色、群聊或聊天记录"
             className="weimian-input w-full bg-transparent outline-none text-xs"
-            style={{ color: inputTextColor }}
+            style={{ color: searchBoxStyle.textColor }}
           />
         </div>
       </div>
 
-      {/* 会话列表区域（透明毛玻璃透出底层背景） */}
+      {/* 会话列表区域（独立组件：homeSessionCard） */}
       <div className="flex-1 overflow-y-auto px-2.5 py-1.5 space-y-1.5">
         {filteredItems.length === 0 ? (
           <div
-            className="flex flex-col items-center justify-center py-16 px-6 text-center space-y-4 rounded-3xl border mt-4 mx-1"
-            style={{
-              backgroundColor: `rgba(255, 255, 255, ${Math.min(0.6, glassOpacity)})`,
-              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-              WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-              borderColor: theme.bubbleBorderColor,
-            }}
+            data-ui-component="homeSessionCard"
+            className="flex flex-col items-center justify-center py-16 px-6 text-center space-y-4 mt-4 mx-1"
+            style={sessionCardStyle.boxStyle}
           >
             <div className="w-16 h-16 rounded-full bg-white/60 text-sky-500 flex items-center justify-center shadow-inner border border-white/70">
               <UserPlus className="w-8 h-8" />
@@ -340,6 +336,7 @@ export const CharacterListView: React.FC<Props> = ({
               return (
                 <div
                   key={group.id}
+                  data-ui-component="homeSessionCard"
                   onMouseDown={e => handlePressStart(item, e.currentTarget)}
                   onMouseUp={handlePressEnd}
                   onMouseLeave={handlePressEnd}
@@ -352,17 +349,12 @@ export const CharacterListView: React.FC<Props> = ({
                     openAnchoredPopover(item, e.currentTarget);
                   }}
                   onClick={() => handleRowClick(item)}
-                  className="flex items-center gap-3 px-3.5 py-3 rounded-2xl transition-all cursor-pointer relative group border active:scale-[0.985]"
+                  className="flex items-center gap-3 transition-all cursor-pointer relative group active:scale-[0.985]"
                   style={{
-                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                    WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                    borderColor: isSelected
-                      ? theme.userBubbleColor || theme.bubbleBorderColor
-                      : theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.48)',
-                    boxShadow: glassOpacity > 0.05
-                      ? '0 2px 10px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.55)'
-                      : 'none',
+                    ...sessionCardStyle.boxStyle,
+                    ...(isSelected && theme.userBubbleColor
+                      ? { borderColor: theme.userBubbleColor }
+                      : {}),
                   }}
                 >
                   {renderGroupMosaic(group)}
@@ -415,6 +407,7 @@ export const CharacterListView: React.FC<Props> = ({
             return (
               <div
                 key={char.id}
+                data-ui-component="homeSessionCard"
                 onMouseDown={e => handlePressStart(item, e.currentTarget)}
                 onMouseUp={handlePressEnd}
                 onMouseLeave={handlePressEnd}
@@ -427,17 +420,12 @@ export const CharacterListView: React.FC<Props> = ({
                   openAnchoredPopover(item, e.currentTarget);
                 }}
                 onClick={() => handleRowClick(item)}
-                className="flex items-center gap-3 px-3.5 py-3 rounded-2xl transition-all cursor-pointer relative group border active:scale-[0.985]"
+                className="flex items-center gap-3 transition-all cursor-pointer relative group active:scale-[0.985]"
                 style={{
-                  backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                  backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                  WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                  borderColor: isSelected
-                    ? theme.userBubbleColor || theme.bubbleBorderColor
-                    : theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.48)',
-                  boxShadow: glassOpacity > 0.05
-                    ? '0 2px 10px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.55)'
-                    : 'none',
+                  ...sessionCardStyle.boxStyle,
+                  ...(isSelected && theme.userBubbleColor
+                    ? { borderColor: theme.userBubbleColor }
+                    : {}),
                 }}
               >
                 {/* 头像 */}

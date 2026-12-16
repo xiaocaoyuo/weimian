@@ -5,7 +5,8 @@ import {
   Clock, Trash2, Edit3, Plus, AlertTriangle, ChevronLeft,
   Search, ChevronRight, Volume2, User, Users
 } from 'lucide-react';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { resolveComponentStyle } from '../utils/themeStyle';
+import { useBackHandler } from '../utils/backNav';
 
 interface Props {
   character: CharacterCard;
@@ -58,12 +59,14 @@ export const ContactsScreen: React.FC<Props> = ({
   const [confirmDeleteChar, setConfirmDeleteChar] = React.useState<CharacterCard | null>(null);
   const [confirmClearCalls, setConfirmClearCalls] = React.useState(false);
 
-  const bars = resolveThemeBars(theme);
-  const glassOpacity = bars.glassOpacity;
-  const navTextColor = bars.navTextColor;
-  const glassCardStyle = bars.glassCardStyle;
-  const glassBtnStyle = bars.inputStyle;
-  const headerNavStyle = bars.topNavStyle;
+  useBackHandler(Boolean(confirmDeleteChar), () => setConfirmDeleteChar(null), 100);
+  useBackHandler(confirmClearCalls, () => setConfirmClearCalls(false), 100);
+  useBackHandler(Boolean(selectedProfileId), () => setSelectedProfileId(null), 30);
+
+  const topBarStyle = resolveComponentStyle(theme, 'contactsTopBar');
+  const searchBoxStyle = resolveComponentStyle(theme, 'contactsSearchBox');
+  const groupCardStyle = resolveComponentStyle(theme, 'contactsGroupCard');
+  const friendCardStyle = resolveComponentStyle(theme, 'contactsFriendCard');
   const charList = characters !== undefined ? characters : [character];
 
   const profileChar = selectedProfileId
@@ -101,20 +104,24 @@ export const ContactsScreen: React.FC<Props> = ({
     const charMemoryCount = memories.filter(m => m.characterId === profileChar.id).length;
 
     return (
-      <div className="flex flex-col h-full bg-transparent select-none overflow-hidden relative animate-page-enter">
+      <div className="flex flex-col h-full bg-transparent select-none overflow-hidden relative">
         {/* 极简无框顶栏 */}
-        <div className="h-12 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0" style={headerNavStyle}>
+        <div
+          data-ui-component="contactsTopBar"
+          className="min-h-[48px] flex items-center justify-between sticky top-0 z-10 shrink-0"
+          style={topBarStyle.boxStyle}
+        >
           <button
             type="button"
             onClick={() => setSelectedProfileId(null)}
             className="min-h-[36px] px-1.5 -ml-1 flex items-center gap-0.5 hover:opacity-75 active:scale-95 transition-all cursor-pointer"
-            style={{ color: navTextColor }}
+            style={{ color: topBarStyle.textColor }}
           >
             <ChevronLeft className="w-5 h-5 stroke-[2]" />
             <span className="text-[13px] font-medium">通讯录</span>
           </button>
 
-          <span className="font-semibold text-[15px] truncate" style={{ color: navTextColor }}>
+          <span className="font-semibold text-[15px] truncate" style={{ color: topBarStyle.textColor }}>
             角色主页
           </span>
 
@@ -122,8 +129,8 @@ export const ContactsScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => onEditCharacter(profileChar)}
-              className="w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer transition-all"
-              style={glassBtnStyle}
+              className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-all"
+              style={topBarStyle.pillButtonStyle}
               title="编辑人设与音色"
             >
               <Edit3 className="w-3.5 h-3.5" />
@@ -131,8 +138,8 @@ export const ContactsScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => setConfirmDeleteChar(profileChar)}
-              className="w-8 h-8 rounded-full border text-rose-500 flex items-center justify-center cursor-pointer transition-all"
-              style={{ ...glassBtnStyle, color: '#e11d48' }}
+              className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer transition-all"
+              style={{ ...topBarStyle.pillButtonStyle, color: '#e11d48' }}
               title="删除角色"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -144,8 +151,9 @@ export const ContactsScreen: React.FC<Props> = ({
         <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
           {/* 顶部个人名片卡片 */}
           <div
-            className="p-4 rounded-3xl border relative overflow-hidden"
-            style={glassCardStyle}
+            data-ui-component="contactsFriendCard"
+            className="relative overflow-hidden"
+            style={friendCardStyle.boxStyle}
           >
             <div
               className="absolute -top-12 -right-12 w-36 h-36 rounded-full opacity-20 blur-2xl pointer-events-none"
@@ -191,8 +199,8 @@ export const ContactsScreen: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onStartCall('voice', profileChar)}
-                className="min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                style={glassBtnStyle}
+                className="min-h-[44px] rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                style={friendCardStyle.pillButtonStyle}
               >
                 <Phone className="w-4 h-4 text-emerald-500" />
                 <span>语音通话</span>
@@ -200,8 +208,8 @@ export const ContactsScreen: React.FC<Props> = ({
               <button
                 type="button"
                 onClick={() => onStartCall('video', profileChar)}
-                className="min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
-                style={glassBtnStyle}
+                className="min-h-[44px] rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 active:scale-95 transition-all cursor-pointer"
+                style={friendCardStyle.pillButtonStyle}
               >
                 <Video className="w-4 h-4 text-sky-500" />
                 <span>视频通话</span>
@@ -211,8 +219,9 @@ export const ContactsScreen: React.FC<Props> = ({
 
           {/* 详细档案区块 */}
           <div
-            className="p-4 rounded-3xl border space-y-3.5"
-            style={glassCardStyle}
+            data-ui-component="contactsFriendCard"
+            className="space-y-3.5"
+            style={friendCardStyle.boxStyle}
           >
             <div>
               <div className="text-[11px] font-semibold mb-1 flex items-center gap-1 opacity-80" style={{ color: theme.subtitleColor }}>
@@ -271,8 +280,8 @@ export const ContactsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onEditCharacter(profileChar)}
-            className="w-full min-h-[44px] rounded-2xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
-            style={glassBtnStyle}
+            className="w-full min-h-[44px] rounded-2xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+            style={friendCardStyle.pillButtonStyle}
           >
             <Edit3 className="w-3.5 h-3.5" />
             <span>编辑 TA 的资料、人设与专属音色</span>
@@ -326,16 +335,20 @@ export const ContactsScreen: React.FC<Props> = ({
   // ==================== 通讯录主列表视图 ====================
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-hidden relative">
-      {/* 极简无框顶栏 */}
-      <div className="h-12 px-4 flex items-center justify-between sticky top-0 z-10 shrink-0" style={headerNavStyle}>
+      {/* 顶部标签栏（独立组件：contactsTopBar） */}
+      <div
+        data-ui-component="contactsTopBar"
+        className="min-h-[48px] flex items-center justify-between sticky top-0 z-10 shrink-0"
+        style={topBarStyle.boxStyle}
+      >
         <div className="flex items-center gap-2">
-          <span className="font-semibold text-[16px]" style={{ color: navTextColor }}>
+          <span className="font-semibold text-[16px]" style={{ color: topBarStyle.textColor }}>
             通讯录
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-0.5 p-0.5 rounded-full border text-[11px]" style={glassBtnStyle}>
+          <div className="flex items-center gap-0.5 p-0.5 rounded-full text-[11px]" style={topBarStyle.pillButtonStyle}>
             <button
               type="button"
               onClick={() => setActiveTab('contacts')}
@@ -343,7 +356,7 @@ export const ContactsScreen: React.FC<Props> = ({
               style={
                 activeTab === 'contacts'
                   ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
-                  : { color: navTextColor }
+                  : { color: topBarStyle.textColor }
               }
             >
               好友 ({charList.length})
@@ -355,7 +368,7 @@ export const ContactsScreen: React.FC<Props> = ({
               style={
                 activeTab === 'calls'
                   ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
-                  : { color: navTextColor }
+                  : { color: topBarStyle.textColor }
               }
             >
               通话 ({callRecords.length})
@@ -365,8 +378,8 @@ export const ContactsScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={onAddNewCharacter}
-            className="w-8 h-8 rounded-full border flex items-center justify-center active:scale-95 transition-all cursor-pointer"
-            style={glassBtnStyle}
+            className="w-8 h-8 rounded-full flex items-center justify-center active:scale-95 transition-all cursor-pointer"
+            style={topBarStyle.pillButtonStyle}
             title="新建人物角色卡"
           >
             <Plus className="w-4 h-4" />
@@ -377,27 +390,32 @@ export const ContactsScreen: React.FC<Props> = ({
       <div className="flex-1 overflow-y-auto px-3 pb-3 pt-1 space-y-3">
         {activeTab === 'contacts' ? (
           <>
-            {/* 极简细长搜索胶囊 */}
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 opacity-55 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" style={{ color: theme.inputTextColor || theme.titleColor }} />
+            {/* 搜索框（独立组件：contactsSearchBox） */}
+            <div
+              data-ui-component="contactsSearchBox"
+              className="min-h-[32px] flex items-center gap-2 text-xs"
+              style={searchBoxStyle.boxStyle}
+            >
+              <Search className="w-3.5 h-3.5 opacity-55 shrink-0" style={{ color: searchBoxStyle.textColor }} />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
                 placeholder="搜索联系人"
-                className="weimian-input w-full h-8 pl-9 pr-3 rounded-full border text-xs outline-none"
-                style={bars.inputStyle}
+                className="weimian-input w-full bg-transparent text-xs outline-none"
+                style={{ color: searchBoxStyle.textColor }}
               />
             </div>
 
-            {/* 群聊快捷入口与已建群聊 */}
+            {/* 群聊条目框（独立组件：contactsGroupCard） */}
             {(onCreateGroup || groups.length > 0) && !searchQuery.trim() && (
               <div
-                className="rounded-3xl border overflow-hidden"
-                style={glassCardStyle}
+                data-ui-component="contactsGroupCard"
+                className="overflow-hidden"
+                style={groupCardStyle.boxStyle}
               >
-                <div className="px-4 py-2.5 flex items-center justify-between border-b border-black/[0.04]">
-                  <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: theme.titleColor }}>
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: groupCardStyle.textColor }}>
                     <Users className="w-4 h-4 text-sky-600" />
                     <span>群聊 ({groups.length})</span>
                   </div>
@@ -405,8 +423,8 @@ export const ContactsScreen: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={onCreateGroup}
-                      className="min-h-[34px] px-2.5 py-1 rounded-full text-[11px] font-medium border flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
-                      style={glassBtnStyle}
+                      className="min-h-[32px] px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1 cursor-pointer active:scale-95 transition-all"
+                      style={groupCardStyle.pillButtonStyle}
                     >
                       <Plus className="w-3.5 h-3.5" />
                       <span>发起群聊</span>
@@ -415,7 +433,7 @@ export const ContactsScreen: React.FC<Props> = ({
                 </div>
 
                 {groups.length > 0 && (
-                  <div className="divide-y divide-black/[0.04]">
+                  <div className="mt-2.5 pt-2 border-t border-black/[0.04] divide-y divide-black/[0.04]">
                     {groups.map(g => {
                       const members = g.memberIds
                         .map(id => charList.find(c => c.id === id))
@@ -425,13 +443,13 @@ export const ContactsScreen: React.FC<Props> = ({
                           key={g.id}
                           type="button"
                           onClick={() => onSelectGroup?.(g.id)}
-                          className="w-full min-h-[54px] px-4 py-2.5 flex items-center gap-3 hover:bg-white/20 transition-colors text-left cursor-pointer"
+                          className="w-full min-h-[50px] py-2 flex items-center gap-3 hover:bg-white/20 transition-colors text-left cursor-pointer"
                         >
                           <div
                             className="w-10 h-10 rounded-xl border p-0.5 grid grid-cols-2 gap-0.5 shrink-0 overflow-hidden"
                             style={{
-                              backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                              borderColor: theme.bubbleBorderColor,
+                              backgroundColor: groupCardStyle.boxStyle.backgroundColor,
+                              borderColor: groupCardStyle.config.borderColor || 'rgba(255,255,255,0.5)',
                             }}
                           >
                             {members.slice(0, 4).map(m => (
@@ -449,7 +467,7 @@ export const ContactsScreen: React.FC<Props> = ({
                             ))}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="text-[13px] font-semibold truncate" style={{ color: theme.titleColor }}>
+                            <div className="text-[13px] font-semibold truncate" style={{ color: groupCardStyle.textColor }}>
                               {g.name}
                             </div>
                             <div className="text-[11px] truncate opacity-75" style={{ color: theme.subtitleColor }}>
@@ -467,8 +485,12 @@ export const ContactsScreen: React.FC<Props> = ({
 
             {filteredChars.length === 0 ? (
               <div
-                className="text-center py-12 px-4 rounded-3xl border border-dashed space-y-3"
-                style={glassCardStyle}
+                data-ui-component="contactsFriendCard"
+                className="text-center py-12 px-4 space-y-3"
+                style={{
+                  ...friendCardStyle.boxStyle,
+                  borderStyle: friendCardStyle.config.borderOpacity > 0.005 ? 'dashed' : 'none',
+                }}
               >
                 <p className="text-xs" style={{ color: theme.subtitleColor }}>
                   {searchQuery ? '没有找到匹配的角色' : '暂无联系人'}
@@ -486,8 +508,9 @@ export const ContactsScreen: React.FC<Props> = ({
               </div>
             ) : (
               <div
-                className="rounded-3xl border overflow-hidden divide-y divide-black/[0.04]"
-                style={glassCardStyle}
+                data-ui-component="contactsFriendCard"
+                className="overflow-hidden divide-y divide-black/[0.04]"
+                style={friendCardStyle.boxStyle}
               >
                 {filteredChars.map(c => {
                   const genderStr = c.gender === 'female' ? '女' : c.gender === 'male' ? '男' : '';
@@ -497,7 +520,7 @@ export const ContactsScreen: React.FC<Props> = ({
                     <div
                       key={c.id}
                       onClick={() => setSelectedProfileId(c.id)}
-                      className="px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-white/45 transition-colors cursor-pointer group"
+                      className="py-2.5 flex items-center justify-between gap-2.5 hover:bg-white/25 transition-colors cursor-pointer group first:pt-0 last:pb-0"
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
                         <div
@@ -513,7 +536,7 @@ export const ContactsScreen: React.FC<Props> = ({
 
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-semibold text-[13px] truncate" style={{ color: theme.titleColor }}>
+                            <span className="font-semibold text-[13px] truncate" style={{ color: friendCardStyle.textColor }}>
                               {c.name || '未命名角色'}
                             </span>
                             {genderStr && (
@@ -528,7 +551,7 @@ export const ContactsScreen: React.FC<Props> = ({
                         </div>
                       </div>
 
-                      {/* 极简圆润操作按钮：聊天 / 语音 / 视频 */}
+                      {/* 极简圆润操作按钮：聊天 / 语音 / 视频（归属 contactsFriendCard） */}
                       <div
                         onClick={e => e.stopPropagation()}
                         className="flex items-center gap-1.5 shrink-0"
@@ -536,8 +559,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartChat(c.id)}
-                          className="w-9 h-9 rounded-full border flex items-center justify-center text-sky-500 active:scale-95 transition-all cursor-pointer"
-                          style={glassBtnStyle}
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-sky-500 active:scale-95 transition-all cursor-pointer"
+                          style={friendCardStyle.pillButtonStyle}
                           title="发消息"
                         >
                           <MessageCircle className="w-4 h-4" />
@@ -545,8 +568,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartCall('voice', c)}
-                          className="w-9 h-9 rounded-full border flex items-center justify-center text-emerald-500 active:scale-95 transition-all cursor-pointer"
-                          style={glassBtnStyle}
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-emerald-500 active:scale-95 transition-all cursor-pointer"
+                          style={friendCardStyle.pillButtonStyle}
                           title="语音通话"
                         >
                           <Phone className="w-4 h-4" />
@@ -554,8 +577,8 @@ export const ContactsScreen: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => onStartCall('video', c)}
-                          className="w-9 h-9 rounded-full border flex items-center justify-center text-indigo-500 active:scale-95 transition-all cursor-pointer"
-                          style={glassBtnStyle}
+                          className="w-9 h-9 rounded-full flex items-center justify-center text-indigo-500 active:scale-95 transition-all cursor-pointer"
+                          style={friendCardStyle.pillButtonStyle}
                           title="视频通话"
                         >
                           <Video className="w-4 h-4" />
@@ -611,9 +634,11 @@ export const ContactsScreen: React.FC<Props> = ({
 
             {callRecords.length === 0 ? (
               <div
-                className="text-center py-12 text-xs rounded-3xl border border-dashed"
+                data-ui-component="contactsFriendCard"
+                className="text-center py-12 text-xs"
                 style={{
-                  ...glassCardStyle,
+                  ...friendCardStyle.boxStyle,
+                  borderStyle: friendCardStyle.config.borderOpacity > 0.005 ? 'dashed' : 'none',
                   color: theme.subtitleColor,
                 }}
               >
@@ -629,9 +654,10 @@ export const ContactsScreen: React.FC<Props> = ({
                 return (
                   <div
                     key={call.id}
+                    data-ui-component="contactsFriendCard"
                     onClick={() => callTarget && setSelectedProfileId(callTarget.id)}
-                    className="p-3.5 rounded-2xl border flex items-center justify-between gap-2 cursor-pointer hover:bg-white/25 transition-colors"
-                    style={glassCardStyle}
+                    className="flex items-center justify-between gap-2 cursor-pointer hover:bg-white/25 transition-colors"
+                    style={friendCardStyle.boxStyle}
                   >
                     <div className="flex items-center gap-3 min-w-0 flex-1">
                       <div

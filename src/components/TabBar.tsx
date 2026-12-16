@@ -2,7 +2,7 @@ import React from 'react';
 import { MessageCircle, Users, Compass, User } from 'lucide-react';
 import { ThemeColors } from '../types';
 
-import { resolveThemeBars } from '../utils/themeStyle';
+import { resolveComponentStyle } from '../utils/themeStyle';
 
 interface Props {
   activeTab: 'chat' | 'contacts' | 'discover' | 'me';
@@ -27,14 +27,15 @@ export const TabBar: React.FC<Props> = ({
   ];
 
   const accentColor = theme.userBubbleColor || '#5B8DEF';
-  const bars = resolveThemeBars(theme);
-  const navTextColor = bars.navTextColor;
+  const navStyle = resolveComponentStyle(theme, 'bottomNav');
+  const navTextColor = navStyle.textColor;
 
   return (
     <div className="px-5 pb-2.5 pt-0.5 shrink-0 z-30 select-none pointer-events-none bg-transparent">
       <div
-        className="pointer-events-auto h-11 rounded-full grid grid-cols-4 items-center px-2 border transition-all"
-        style={bars.bottomNavStyle}
+        data-ui-component="bottomNav"
+        className="pointer-events-auto min-h-[44px] grid grid-cols-4 items-center transition-all"
+        style={navStyle.boxStyle}
       >
         {tabs.map(tab => {
           const Icon = tab.icon;
@@ -47,7 +48,7 @@ export const TabBar: React.FC<Props> = ({
               onClick={() => onTabChange(tab.id)}
               aria-label={tab.label}
               title={tab.label}
-              className="flex flex-col items-center justify-center h-full relative group cursor-pointer active:scale-95 transition-transform"
+              className="flex flex-col items-center justify-center h-full py-1 relative group cursor-pointer active:scale-95 transition-transform"
               style={{
                 color: isActive ? accentColor : navTextColor,
               }}

@@ -8,6 +8,7 @@ import {
   readBootSplashFastCache,
   resolveBootSplashBgCss,
 } from '../utils/storage';
+import { useBackHandler } from '../utils/backNav';
 
 interface Props {
   config?: BootSplashConfig;
@@ -59,19 +60,41 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
   });
 
   const fadeInMs = Math.max(200, Math.min(3500, cfg.fadeInMs || 900));
-  const fadeOutMs = Math.max(200, Math.min(1800, cfg.fadeOutMs || 520));
+  // 旧默认 520ms 配合 expo 曲线会在前 100ms 瞬间消失，改为柔和舒缓的渐隐时长与正弦缓动曲线
+  const rawFadeOut = cfg.fadeOutMs || 960;
+  const fadeOutMs = Math.max(400, Math.min(2600, rawFadeOut === 520 ? 960 : rawFadeOut));
   const holdMs = Math.max(400, Math.min(8000, cfg.holdMs || 2400));
+
+  const unmountTimerRef = React.useRef<number | null>(null);
+
+  const finalizeExit = React.useCallback(() => {
+    if (unmountTimerRef.current) {
+      window.clearTimeout(unmountTimerRef.current);
+      unmountTimerRef.current = null;
+    }
+    setUnmounted(true);
+    onComplete?.();
+  }, [onComplete]);
 
   const triggerExit = React.useCallback(() => {
     if (doneRef.current) return;
     doneRef.current = true;
     sounds.unlockAudio();
-    setFadingOut(true);
-    window.setTimeout(() => {
-      setUnmounted(true);
-      onComplete?.();
-    }, fadeOutMs);
-  }, [fadeOutMs, onComplete]);
+    window.requestAnimationFrame(() => {
+      setFadingOut(true);
+    });
+    unmountTimerRef.current = window.setTimeout(() => {
+      finalizeExit();
+    }, fadeOutMs + 90);
+  }, [fadeOutMs, finalizeExit]);
+
+  React.useEffect(() => {
+    return () => {
+      if (unmountTimerRef.current) {
+        window.clearTimeout(unmountTimerRef.current);
+      }
+    };
+  }, []);
 
   React.useEffect(() => {
     if (unmounted || !cfg.autoDismiss) return;
@@ -92,6 +115,8 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
     [triggerExit]
   );
 
+  useBackHandler(!unmounted, triggerExit, 120);
+
   if (unmounted) return null;
 
   const accent = cfg.accentColor || '#5b7cfa';
@@ -111,16 +136,23 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
     <div
       onClick={triggerExit}
       onKeyDown={handleKeyDown}
+      onTransitionEnd={e => {
+        if (fadingOut && e.target === e.currentTarget && e.propertyName === 'opacity') {
+          finalizeExit();
+        }
+      }}
       role="button"
       tabIndex={0}
       aria-label={`${cfg.brandTitle || '未眠'}开机动画，点击进入`}
-      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-[opacity,transform] cursor-pointer px-6 sm:px-10 outline-none ${
-        fadingOut ? 'opacity-0 scale-[1.02] pointer-events-none' : 'opacity-100 scale-100'
+      className={`fixed inset-0 z-[120] w-screen h-[100dvh] flex flex-col items-center justify-between select-none overflow-hidden transition-opacity cursor-pointer px-6 sm:px-10 outline-none ${
+        fadingOut ? 'opacity-0 pointer-events-none' : 'opacity-100'
       }`}
       style={{
         ...cssVars,
+        willChange: 'opacity',
+        transitionProperty: 'opacity',
         transitionDuration: `${fadeOutMs}ms`,
-        transitionTimingFunction: cfg.easeCurve || 'cubic-bezier(0.16, 1, 0.3, 1)',
+        transitionTimingFunction: 'cubic-bezier(0.37, 0, 0.63, 1)',
         paddingTop: 'max(28px, env(safe-area-inset-top, 28px))',
         paddingBottom: 'max(28px, env(safe-area-inset-bottom, 28px))',
         background: hasBgImage ? `url(${cfg.bgImageUrl}) center/cover no-repeat` : bgCss,

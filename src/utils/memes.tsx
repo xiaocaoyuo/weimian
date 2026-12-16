@@ -1,5 +1,6 @@
 import React from 'react';
 import { CustomMemeSticker } from '../types';
+import { ResolvedComponentStyle } from './themeStyle';
 
 export interface MemeStickerDef {
   id: string;
@@ -490,22 +491,30 @@ export const MemeStickerCard: React.FC<{
   customMemes?: CustomMemeSticker[];
   compact?: boolean;
   onClick?: () => void;
-}> = ({ tag, imageUrl, customMemes, compact = false, onClick }) => {
+  themeStyle?: ResolvedComponentStyle;
+}> = ({ tag, imageUrl, customMemes, compact = false, onClick, themeStyle }) => {
   const def = findMemeSticker(tag, customMemes);
   const resolvedImageUrl = imageUrl || def.imageUrl;
+  const radiusPx = themeStyle?.config.radiusPx ?? 16;
 
   if (resolvedImageUrl) {
     return (
       <div
+        data-ui-component="chatMemeCard"
         onClick={onClick}
-        className={`inline-flex flex-col items-center justify-center rounded-2xl overflow-hidden select-none transition-transform active:scale-95 ${
+        className={`inline-flex flex-col items-center justify-center overflow-hidden select-none transition-transform active:scale-95 ${
           compact ? 'w-[84px] h-[84px]' : 'w-[120px] h-[120px]'
         } ${onClick ? 'cursor-pointer' : ''}`}
+        style={{
+          ...(themeStyle ? themeStyle.surfaceStyle : {}),
+          borderRadius: `${radiusPx}px`,
+        }}
       >
         <img
           src={resolvedImageUrl}
           alt={tag || '微信表情包'}
-          className="w-full h-full object-contain rounded-2xl"
+          className="w-full h-full object-contain"
+          style={{ borderRadius: `${radiusPx}px` }}
         />
       </div>
     );
@@ -513,15 +522,22 @@ export const MemeStickerCard: React.FC<{
 
   return (
     <div
+      data-ui-component="chatMemeCard"
       onClick={onClick}
-      className={`inline-flex flex-col items-center justify-center rounded-2xl select-none transition-transform active:scale-95 ${
-        compact ? 'px-2 py-1.5 w-[88px]' : 'px-3 py-2 w-[114px]'
+      className={`inline-flex flex-col items-center justify-center select-none transition-transform active:scale-95 ${
+        compact ? 'w-[88px]' : 'w-[114px]'
       } ${onClick ? 'cursor-pointer' : ''}`}
-      style={{
-        backgroundColor: 'rgba(255, 255, 255, 0.86)',
-        border: '1px solid rgba(255, 255, 255, 0.9)',
-        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.06)',
-      }}
+      style={
+        themeStyle
+          ? themeStyle.boxStyle
+          : {
+              backgroundColor: 'rgba(255, 255, 255, 0.86)',
+              border: '1px solid rgba(255, 255, 255, 0.9)',
+              borderRadius: '16px',
+              padding: compact ? '6px 8px' : '8px 12px',
+              boxShadow: '0 2px 10px rgba(15, 23, 42, 0.06)',
+            }
+      }
     >
       <svg
         viewBox="0 0 84 74"
@@ -534,7 +550,7 @@ export const MemeStickerCard: React.FC<{
         className={`mt-0.5 font-semibold text-center leading-tight line-clamp-1 ${
           compact ? 'text-[10px]' : 'text-[11px]'
         }`}
-        style={{ color: def.accentColor }}
+        style={{ color: themeStyle?.config.textColor || def.accentColor }}
       >
         {def.caption}
       </span>

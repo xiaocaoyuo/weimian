@@ -163,12 +163,17 @@ async function saveViaNativeAndroid(filename: string, mimeType: string, blob: Bl
       (async () => {
         try {
           bridge.beginSaveFile!(reqId, filename, mimeType);
-          // 必须为 3 的倍数（384 KB），保证每个分片 Base64 无中间 "=" 填充
-          const CHUNK_BYTES = 384 * 1024;
+          // 必须为 3 的倍数（96 KB），既保证 Base64 无中间 "=" 填充，又远低于 Android Binder IPC 单次上限
+          const CHUNK_BYTES = 96 * 1024;
+          let chunkIdx = 0;
           for (let offset = 0; offset < blob.size; offset += CHUNK_BYTES) {
             const sliceBuf = await blob.slice(offset, Math.min(blob.size, offset + CHUNK_BYTES)).arrayBuffer();
             const chunkB64 = uint8ToBase64(new Uint8Array(sliceBuf));
             bridge.appendSaveFileChunk!(reqId, chunkB64);
+            chunkIdx++;
+            if (chunkIdx % 4 === 0) {
+              await new Promise<void>(r => window.setTimeout(r, 0));
+            }
           }
           bridge.finishSaveFile!(reqId);
         } catch (err) {
@@ -248,9 +253,13 @@ export async function saveExportFile(options: {
   }
 
   const resolvedMime = blob.type || mimeType;
+  const hasNativeBridge =
+    typeof window !== 'undefined' &&
+    Boolean(window.WeimianNativeFiles?.beginSaveFile || window.WeimianNativeFiles?.saveFile);
 
   // 1. Android APK 原生直存手机 Download/weimian 文件夹
-  if (typeof window !== 'undefined' && (window.WeimianNativeFiles?.beginSaveFile || window.WeimianNativeFiles?.saveFile)) {
+  if (hasNativeBridge) {
+    let nativeErrDetail = '';
     try {
       const res = await saveViaNativeAndroid(filename, resolvedMime, blob);
       const savedPath = res.path || filename;
@@ -269,13 +278,29 @@ export async function saveExportFile(options: {
           showAppToast(msg);
           return { ok: true, detail: msg };
         }
-        const msg = `未能直接写入公共 Download/weimian（请允许存储权限后重试），临时存放在：${savedPath}`;
+        const msg = `未能写入公共 Download/weimian（${res.error || '请允许存储权限后重试'}），已暂存在：${savedPath}`;
         showAppToast(msg);
         return { ok: false, detail: msg };
       }
-    } catch {
-      // 若旧版 APK 原生写入失败，再尝试系统分享，不再假装下载成功
+
+      nativeErrDetail = res.error || '原生写入未返回成功状态';
+    } catch (err) {
+      nativeErrDetail = err instanceof Error ? err.message : String(err);
     }
+
+    const shareStatus = await trySystemShareSave(blob, filename, resolvedMime);
+    if (shareStatus === 'shared') {
+      const msg = `已调起系统保存：${filename}`;
+      showAppToast(msg);
+      return { ok: true, detail: msg };
+    }
+    if (shareStatus === 'cancelled') {
+      return { ok: false, detail: '已取消导出' };
+    }
+
+    const failMsg = `手机端保存失败：${nativeErrDetail || '存储写入异常'}`;
+    showAppToast(failMsg);
+    return { ok: false, detail: failMsg };
   }
 
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
@@ -284,7 +309,7 @@ export async function saveExportFile(options: {
   const isAndroidWebView =
     isAndroid && (/;\s*wv\b/i.test(ua) || Boolean(typeof window !== 'undefined' && window.Capacitor));
 
-  // 2. iOS 或无原生桥接的 Android WebView：优先调起系统“存储到文件 / 分享”
+  // 2. iOS 或无原生文件桥接的旧版 Android APK：优先调起系统“存储到文件 / 分享”
   if (isIOS || isAndroidWebView) {
     const shareStatus = await trySystemShareSave(blob, filename, resolvedMime);
     if (shareStatus === 'shared') {
@@ -296,7 +321,8 @@ export async function saveExportFile(options: {
       return { ok: false, detail: '已取消导出' };
     }
     if (isAndroidWebView) {
-      const msg = '当前客户端暂不支持直接写入手机 Download/weimian，请重新打包安装新版 APK，或在手机浏览器中打开导出。';
+      const msg =
+        '你手机当前安装的还是旧版 APP 安装包（未内置文件直存通道），请用新版 APK 覆盖安装即可直接在 APP 内导出到 Download/weimian；若暂时不换包，全量备份可用下方「6 位转移码」迁移。';
       showAppToast(msg);
       return { ok: false, detail: msg };
     }
@@ -313,7 +339,7 @@ export async function saveExportFile(options: {
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 4000);
     const msg = isAndroid
-      ? `已通过浏览器下载到手机「Download」目录：${filename}（手机浏览器安全限制无法自动新建 weimian 子文件夹，请使用未眠 APK 客户端即可自动存至 Download/weimian）`
+      ? `已通过浏览器下载到手机「Download」目录：${filename}`
       : `已导出：${filename}`;
     showAppToast(msg);
     return { ok: true, detail: msg };

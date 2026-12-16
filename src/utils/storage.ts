@@ -8,6 +8,7 @@ import {
   DEFAULT_QUICK_REPLIES,
 } from './stDefaults';
 import { saveExportFile } from './deviceTransfer';
+import { materializeThemeComponents } from './themeStyle';
 
 const STORAGE_KEY = 'wechat_arp_phone_state_v1';
 const IDB_DB_NAME = 'weimian_local_db';
@@ -280,8 +281,20 @@ export const defaultTheme: ThemeColors = {
   redPacketBgColor: '#fa9d3b',
   redPacketAccentColor: '#f44b42',
   redPacketTextColor: '#ffffff',
+  redPacketBorderColor: '#ffffff',
+  redPacketBorderOpacity: 0.35,
   redPacketGlassOpacity: 1,
   redPacketBlurPx: 0,
+  redPacketRadiusPx: 20,
+  transferMode: 'classic',
+  transferBgColor: '#fa9d3b',
+  transferAccentColor: '#f59e0b',
+  transferTextColor: '#ffffff',
+  transferBorderColor: '#ffffff',
+  transferBorderOpacity: 0.35,
+  transferGlassOpacity: 1,
+  transferBlurPx: 0,
+  transferRadiusPx: 20,
 };
 
 export const BOOT_SPLASH_PRESETS: Record<
@@ -374,7 +387,7 @@ export const defaultBootSplashConfig: BootSplashConfig = {
   subtitleColor: '#64748b',
   accentColor: '#5b7cfa',
   fadeInMs: 900,
-  fadeOutMs: 520,
+  fadeOutMs: 960,
   easeCurve: 'cubic-bezier(0.16, 1, 0.3, 1)',
   autoDismiss: false,
   holdMs: 2400,
@@ -452,12 +465,55 @@ export function syncBootSplashFastCache(cfg?: BootSplashConfig): void {
   }
 }
 
+export const THEME_CACHE_KEY = 'weimian_theme_cfg_v1';
+
+export function readThemeFastCache(): ThemeColors | null {
+  try {
+    const raw = localStorage.getItem(THEME_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return materializeThemeComponents({
+      ...defaultTheme,
+      ...(parsed as Partial<ThemeColors>),
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function syncThemeFastCache(theme?: ThemeColors): void {
+  try {
+    if (!theme) return;
+    const normalized = materializeThemeComponents({
+      ...defaultTheme,
+      ...theme,
+    });
+    const payload: ThemeColors = {
+      ...normalized,
+      updatedAt: normalized.updatedAt || Date.now(),
+    };
+    let json = JSON.stringify(payload);
+    if (json.length > 1_500_000) {
+      const compact: ThemeColors = {
+        ...payload,
+        backgroundImage: (payload.backgroundImage?.length || 0) > 600_000 ? '' : payload.backgroundImage,
+      };
+      json = JSON.stringify(compact);
+    }
+    localStorage.setItem(THEME_CACHE_KEY, json);
+  } catch {
+    // ignore
+  }
+}
+
 export const defaultMoments: MomentPost[] = [];
 
 export const defaultInitialMessages: Message[] = [];
 
 export function getDefaultState(): AppState {
   const cachedBootSplash = readBootSplashFastCache();
+  const cachedTheme = readThemeFastCache();
   return {
     userProfile: { ...defaultUserProfile },
     characters: [],
@@ -478,7 +534,7 @@ export function getDefaultState(): AppState {
     kugouAuth: undefined,
     musicPlayerPos: undefined,
     apiConfig: { ...defaultApiConfig },
-    theme: { ...defaultTheme },
+    theme: cachedTheme || materializeThemeComponents({ ...defaultTheme }),
     bootSplash: cachedBootSplash || { ...defaultBootSplashConfig },
     walletBalance: 888.88,
     walletTransactions: [
@@ -772,10 +828,21 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       }
       return merged;
     })(),
-    theme: {
-      ...defaultTheme,
-      ...(parsed.theme && typeof parsed.theme === 'object' ? (parsed.theme as Partial<ThemeColors>) : {}),
-    },
+    theme: (() => {
+      const normalized = materializeThemeComponents({
+        ...defaultTheme,
+        ...(parsed.theme && typeof parsed.theme === 'object' ? (parsed.theme as Partial<ThemeColors>) : {}),
+      });
+      const cached = readThemeFastCache();
+      if (cached && (cached.updatedAt || 0) > (normalized.updatedAt || 0)) {
+        return materializeThemeComponents({
+          ...normalized,
+          ...cached,
+          backgroundImage: cached.backgroundImage || normalized.backgroundImage,
+        });
+      }
+      return normalized;
+    })(),
     bootSplash: (() => {
       const normalized = normalizeBootSplashConfig(
         parsed.bootSplash && typeof parsed.bootSplash === 'object'
@@ -932,6 +999,7 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
     if (idbRaw && idbRaw.__idbOnly !== true) {
       const normalized = normalizeLoadedState(idbRaw);
       syncBootSplashFastCache(normalized.bootSplash);
+      syncThemeFastCache(normalized.theme);
       return normalized;
     }
     // 若 IndexedDB 为空，尝试迁移 localStorage 里的旧聊天记录
@@ -941,6 +1009,7 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
       if (parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).__idbOnly !== true) {
         const normalized = normalizeLoadedState(parsed as Record<string, unknown>);
         syncBootSplashFastCache(normalized.bootSplash);
+        syncThemeFastCache(normalized.theme);
         await writeIdbState(normalized);
         return normalized;
       }
@@ -954,6 +1023,7 @@ export async function hydrateAppStateFromIdb(): Promise<AppState | null> {
 
 export async function saveAppStateAsync(state: AppState): Promise<boolean> {
   syncBootSplashFastCache(state.bootSplash);
+  syncThemeFastCache(state.theme);
   let idbOk = false;
   try {
     await writeIdbState(state);
@@ -988,6 +1058,7 @@ export async function saveAppStateAsync(state: AppState): Promise<boolean> {
 
 export function saveAppState(state: AppState): boolean {
   syncBootSplashFastCache(state.bootSplash);
+  syncThemeFastCache(state.theme);
   void saveAppStateAsync(state);
   try {
     const jsonStr = JSON.stringify(state);
@@ -1263,7 +1334,7 @@ export function importBackupFromData(rawParsed: unknown): AppState {
           : DEFAULT_NOVEL_CORE_RULES,
       },
     },
-    theme: { ...defaultTheme, ...parsedTheme },
+    theme: materializeThemeComponents({ ...defaultTheme, ...parsedTheme }),
     bootSplash: normalizeBootSplashConfig(parsed.bootSplash as Partial<BootSplashConfig> | undefined),
   };
   return state;

@@ -19,8 +19,14 @@ import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { selectBrainMemoriesForPrompt } from '../utils/memory';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
-import { resolveThemeBars } from '../utils/themeStyle';
+import {
+  colorWithAlpha,
+  resolveComponentStyle,
+  resolveRedPacketCardStyle,
+  resolveTransferCardStyle,
+} from '../utils/themeStyle';
 import { copyTextToClipboard, showAppToast } from '../utils/deviceTransfer';
+import { useBackHandler } from '../utils/backNav';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -164,8 +170,6 @@ export const ChatScreen: React.FC<Props> = ({
   const userAvatarText = userProfile?.avatarText || userName[0] || '我';
   const userAvatarUrl = userProfile?.avatarUrl;
   const userAvatarColor = userProfile?.avatarColor || '#60a5fa';
-  const glassOpacity = theme.glassOpacity ?? 0;
-  const glassBlur = theme.glassBlurPx ?? 0;
   const character: CharacterCard =
     characters?.find(c => c.id === activeCharacterId) ||
     state.character ||
@@ -235,6 +239,18 @@ export const ChatScreen: React.FC<Props> = ({
     draftText: string;
     notice: string;
   } | null>(null);
+
+  useBackHandler(Boolean(previewImage), () => setPreviewImage(null), 105);
+  useBackHandler(Boolean(selectTextModalContent), () => setSelectTextModalContent(null), 100);
+  useBackHandler(Boolean(imagePromptModal), () => setImagePromptModal(null), 100);
+  useBackHandler(Boolean(pendingTransferModalMsg), () => setPendingTransferModalMsg(null), 100);
+  useBackHandler(Boolean(pendingVoiceDraft), () => setPendingVoiceDraft(null), 95);
+  useBackHandler(voiceModeOpen, () => setVoiceModeOpen(false), 90);
+  useBackHandler(Boolean(activeMenuMsgId), () => setActiveMenuMsgId(null), 85);
+  useBackHandler(toolboxOpen || emojiDrawerOpen, () => {
+    setToolboxOpen(false);
+    setEmojiDrawerOpen(false);
+  }, 80);
 
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -1662,73 +1678,63 @@ export const ChatScreen: React.FC<Props> = ({
 
   const quickEmojis = ['🥺', '👉👈', '🤣', '🌹', '🍺', '🫂', '❤️', '👀', '✨', '☕', '🐱', '🌙', '💤', '🎂', '🥳'];
 
-  const bubbleRadius = theme.bubbleBorderRadius ?? 18;
-  const pillRadius = Math.min(24, Math.max(8, bubbleRadius));
-  const bubbleOpacity = theme.bubbleGlassOpacity ?? 0;
-  const bubbleBlur = theme.bubbleBlurPx ?? 0;
   const bubbleFontSize = theme.bubbleFontSizePx ?? 13;
   const bubbleLineHeight = theme.bubbleLineHeight ?? 1.45;
-  const bubblePadX = theme.bubblePaddingX ?? 14;
-  const bubblePadY = theme.bubblePaddingY ?? 7;
   const messageGap = theme.messageGapPx ?? 14;
-  const contentPadX = theme.appContentPaddingPx ?? 14;
   const titleFontSize = theme.titleFontSizePx ?? 15;
   const subtitleFontSize = theme.subtitleFontSizePx ?? 10;
-  const userTextColor = theme.bubbleTextColor || theme.titleColor || '#1e293b';
-  const charTextColor = theme.charBubbleTextColor || theme.titleColor || '#1e293b';
-  const charBubbleHex = theme.charBubbleColor || '#ffffff';
-  const bars = resolveThemeBars(theme);
-  const inputBorderColor = bars.inputBorderColor;
+
+  const headerStyle = resolveComponentStyle(theme, 'chatHeaderBar');
+  const messageAreaStyle = resolveComponentStyle(theme, 'chatMessageArea');
+  const userBubbleStyleObj = resolveComponentStyle(theme, 'chatUserBubble');
+  const charBubbleStyleObj = resolveComponentStyle(theme, 'chatCharBubble');
+  const voiceBarStyle = resolveComponentStyle(theme, 'chatVoiceBar');
+  const memeCardStyle = resolveComponentStyle(theme, 'chatMemeCard');
+  const inputBarStyle = resolveComponentStyle(theme, 'chatInputBar');
+  const toolboxStyle = resolveComponentStyle(theme, 'chatToolboxPanel');
+
+  const bubbleRadius = charBubbleStyleObj.config.radiusPx ?? theme.bubbleBorderRadius ?? 18;
+  const pillRadius = Math.min(32, Math.max(4, bubbleRadius));
+  const bubbleOpacity = charBubbleStyleObj.config.bgOpacity;
+  const bubbleBlur = charBubbleStyleObj.config.blurPx;
+  const userTextColor = userBubbleStyleObj.textColor;
+  const charTextColor = charBubbleStyleObj.textColor;
+  const charBubbleHex = charBubbleStyleObj.config.bgColor || theme.charBubbleColor || '#ffffff';
+  const glassOpacity = charBubbleStyleObj.config.bgOpacity;
+  const glassBlur = charBubbleStyleObj.config.blurPx;
+  const inputBorderColor = inputBarStyle.boxStyle.borderColor as string;
 
   const bubbleFilterStyle: React.CSSProperties = bubbleBlur > 0
-    ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` }
-    : {};
+    ? { backdropFilter: `blur(${bubbleBlur}px) saturate(150%)`, WebkitBackdropFilter: `blur(${bubbleBlur}px) saturate(150%)` }
+    : { backdropFilter: 'none', WebkitBackdropFilter: 'none' };
 
   const userBubbleStyle: React.CSSProperties = {
-    borderTopLeftRadius: `${pillRadius}px`,
-    borderTopRightRadius: `${pillRadius}px`,
-    borderBottomRightRadius: `${pillRadius}px`,
-    borderBottomLeftRadius: `${pillRadius}px`,
-    backgroundColor: hexToRgba(theme.userBubbleColor, bubbleOpacity),
+    ...userBubbleStyleObj.boxStyle,
     color: userTextColor,
-    border: `1px solid ${theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.45)'}`,
-    paddingLeft: `${bubblePadX}px`,
-    paddingRight: `${bubblePadX}px`,
-    paddingTop: `${bubblePadY}px`,
-    paddingBottom: `${bubblePadY}px`,
     fontSize: `${bubbleFontSize}px`,
     lineHeight: bubbleLineHeight,
-    boxShadow: bubbleOpacity > 0.05 ? '0 2px 8px rgba(15, 23, 42, 0.05)' : 'none',
-    ...bubbleFilterStyle,
   };
 
   const charBubbleStyle: React.CSSProperties = {
-    borderTopLeftRadius: `${pillRadius}px`,
-    borderTopRightRadius: `${pillRadius}px`,
-    borderBottomRightRadius: `${pillRadius}px`,
-    borderBottomLeftRadius: `${pillRadius}px`,
-    backgroundColor: hexToRgba(charBubbleHex, bubbleOpacity),
+    ...charBubbleStyleObj.boxStyle,
     color: charTextColor,
-    border: `1px solid ${theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.55)'}`,
-    paddingLeft: `${bubblePadX}px`,
-    paddingRight: `${bubblePadX}px`,
-    paddingTop: `${bubblePadY}px`,
-    paddingBottom: `${bubblePadY}px`,
     fontSize: `${bubbleFontSize}px`,
     lineHeight: bubbleLineHeight,
-    boxShadow: bubbleOpacity > 0.05 ? '0 2px 8px rgba(15, 23, 42, 0.04)' : 'none',
-    ...bubbleFilterStyle,
   };
 
-  const glassBtnStyle = bars.inputStyle;
-  const navTextColor = bars.navTextColor;
+  const navTextColor = headerStyle.textColor;
 
   return (
     <div className="flex flex-col h-full relative select-none overflow-hidden">
-      {/* 极简顶栏（遵循导航栏不透明度、模糊度、导航底色与文字色设置） */}
+      {/* 极简顶栏（独立受 chatHeaderBar 控制） */}
       <div
-        className="wechat-chat-header h-12 px-3 flex items-center justify-between z-20 shrink-0 transition-colors"
-        style={bars.topNavStyle}
+        data-ui-component="chatHeaderBar"
+        className="wechat-chat-header min-h-12 flex items-center justify-between z-20 shrink-0 transition-colors"
+        style={{
+          ...headerStyle.boxStyle,
+          borderTopLeftRadius: 0,
+          borderTopRightRadius: 0,
+        }}
       >
         <div className="flex items-center">
           <button
@@ -1746,7 +1752,7 @@ export const ChatScreen: React.FC<Props> = ({
         <div className="flex flex-col items-center max-w-[56%] min-w-0">
           <div
             className="font-semibold leading-tight truncate flex items-center gap-1"
-            style={{ color: theme.titleColor, fontSize: `${titleFontSize}px` }}
+            style={{ color: headerStyle.textColor || theme.titleColor, fontSize: `${titleFontSize}px` }}
           >
             <span className="truncate">{character.name || '未命名伴侣'}</span>
           </div>
@@ -1778,8 +1784,8 @@ export const ChatScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => handlePromptProactive(false)}
-            className="w-8 h-8 rounded-full border transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
-            style={glassBtnStyle}
+            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
+            style={headerStyle.pillButtonStyle}
             title="让 TA 主动发消息"
           >
             <MessageSquarePlus className="w-4 h-4 stroke-[1.8]" />
@@ -1787,8 +1793,8 @@ export const ChatScreen: React.FC<Props> = ({
           <button
             type="button"
             onClick={() => onOpenSettings?.()}
-            className="w-8 h-8 rounded-full border transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
-            style={glassBtnStyle}
+            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
+            style={headerStyle.pillButtonStyle}
             title="打开角色人设卡"
           >
             <MoreHorizontal className="w-4 h-4 stroke-[1.8]" />
@@ -1815,9 +1821,10 @@ export const ChatScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 消息流主体 */}
+      {/* 消息流主体（独立受 chatMessageArea 控制） */}
       <div
         ref={scrollRef}
+        data-ui-component="chatMessageArea"
         onClick={() => {
           setActiveMenuMsgId(null);
           setEmojiDrawerOpen(false);
@@ -1825,10 +1832,7 @@ export const ChatScreen: React.FC<Props> = ({
         }}
         className="flex-1 overflow-y-auto flex flex-col relative"
         style={{
-          paddingLeft: `${contentPadX}px`,
-          paddingRight: `${contentPadX}px`,
-          paddingTop: '12px',
-          paddingBottom: '12px',
+          ...messageAreaStyle.boxStyle,
           gap: `${isNovelMode ? Math.max(16, messageGap + 4) : messageGap}px`,
         }}
       >
@@ -1840,8 +1844,8 @@ export const ChatScreen: React.FC<Props> = ({
                 e.stopPropagation();
                 setVisibleMsgLimit(prev => prev + 60);
               }}
-              className="px-3 py-1 rounded-full border text-[11px] font-medium hover:opacity-85 active:scale-95 transition-all cursor-pointer"
-              style={glassBtnStyle}
+              className="px-3 py-1 rounded-full text-[11px] font-medium hover:opacity-85 active:scale-95 transition-all cursor-pointer"
+              style={messageAreaStyle.pillButtonStyle}
             >
               查看更早消息（还有 {hiddenOlderCount} 条）
             </button>
@@ -2307,6 +2311,7 @@ export const ChatScreen: React.FC<Props> = ({
                 {msg.type === 'text' && (
                   <>
                     <div
+                      data-ui-component={isUser ? 'chatUserBubble' : 'chatCharBubble'}
                       className={`min-h-[30px] relative flex items-center ${isUser ? 'wechat-msg-user' : 'wechat-msg-char'}`}
                       style={isUser ? userBubbleStyle : charBubbleStyle}
                     >
@@ -2350,11 +2355,12 @@ export const ChatScreen: React.FC<Props> = ({
 
                 {/* 若该消息附带微信表情包 */}
                 {msg.type === 'text' && msg.memeTag && (
-                  <div className="mt-1.5">
+                  <div className="mt-1.5" data-ui-component="chatMemeCard">
                     <MemeStickerCard
                       tag={msg.memeTag}
                       imageUrl={msg.memeImageUrl}
                       customMemes={state.customMemes}
+                      themeStyle={memeCardStyle}
                       compact
                     />
                   </div>
@@ -2362,11 +2368,14 @@ export const ChatScreen: React.FC<Props> = ({
 
                 {/* 独立微信表情包消息 */}
                 {msg.type === 'meme' && (
-                  <MemeStickerCard
-                    tag={msg.memeTag || msg.content.replace(/^\[表情包:\s*|\]$/g, '')}
-                    imageUrl={msg.memeImageUrl}
-                    customMemes={state.customMemes}
-                  />
+                  <div data-ui-component="chatMemeCard">
+                    <MemeStickerCard
+                      tag={msg.memeTag || msg.content.replace(/^\[表情包:\s*|\]$/g, '')}
+                      imageUrl={msg.memeImageUrl}
+                      customMemes={state.customMemes}
+                      themeStyle={memeCardStyle}
+                    />
+                  </div>
                 )}
 
                 {/* MiniMax 唱歌卡片 */}
@@ -2430,18 +2439,21 @@ export const ChatScreen: React.FC<Props> = ({
                     {msg.type === 'text' && (
                       <button
                         type="button"
+                        data-ui-component="chatVoiceBar"
                         onPointerDown={e => e.stopPropagation()}
                         onClick={e => {
                           e.stopPropagation();
                           handlePlayVoice(msg);
                         }}
-                        className={`px-1.5 py-0.5 rounded-lg text-[9.5px] flex items-center gap-1 transition-all cursor-pointer ${
-                          playingVoiceId === msg.id
-                            ? 'bg-white/35 text-slate-900 font-semibold opacity-100 border border-white/60'
-                            : 'opacity-55 hover:opacity-100'
+                        className={`text-[10px] flex items-center gap-1 transition-all cursor-pointer ${
+                          playingVoiceId === msg.id ? 'font-semibold opacity-100' : 'opacity-85 hover:opacity-100'
                         }`}
                         style={{
-                          color: playingVoiceId === msg.id ? undefined : theme.subtitleColor,
+                          ...voiceBarStyle.boxStyle,
+                          color: playingVoiceId === msg.id ? '#0f172a' : voiceBarStyle.textColor,
+                          ...(playingVoiceId === msg.id
+                            ? { borderColor: 'rgba(56, 189, 248, 0.7)' }
+                            : {}),
                         }}
                       >
                         <Volume2 className={`w-2.5 h-2.5 ${playingVoiceId === msg.id ? 'animate-pulse text-sky-600' : ''}`} />
@@ -2573,10 +2585,11 @@ export const ChatScreen: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* 语音条消息（长按可“转文字”查看语音内容） */}
+                {/* 语音条消息（独立受 chatVoiceBar 控制，长按可“转文字”查看语音内容） */}
                 {msg.type === 'voice' && (
                   <div className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}>
                     <div
+                      data-ui-component="chatVoiceBar"
                       onClick={e => {
                         e.stopPropagation();
                         if (longPressedMsgIdRef.current === msg.id) {
@@ -2585,10 +2598,21 @@ export const ChatScreen: React.FC<Props> = ({
                         }
                         handlePlayVoice(msg);
                       }}
-                      className={`min-h-[30px] flex items-center gap-2.5 cursor-pointer select-none min-w-[128px] ${
-                        isUser ? 'flex-row-reverse wechat-msg-user' : 'wechat-msg-char'
+                      className={`min-h-[30px] flex items-center gap-2.5 cursor-pointer select-none min-w-[128px] text-[12px] ${
+                        isUser ? 'flex-row-reverse' : ''
                       }`}
-                      style={isUser ? userBubbleStyle : charBubbleStyle}
+                      style={{
+                        ...voiceBarStyle.boxStyle,
+                        color: voiceBarStyle.textColor,
+                        ...(isUser
+                          ? {
+                              backgroundColor: colorWithAlpha(
+                                userBubbleStyleObj.config.bgColor || theme.userBubbleColor || '#6384f7',
+                                voiceBarStyle.config.bgOpacity
+                              ),
+                            }
+                          : {}),
+                      }}
                     >
                       <Volume2 className={`w-3.5 h-3.5 shrink-0 ${playingVoiceId === msg.id ? 'animate-bounce text-amber-300' : ''}`} />
                       <div className="flex items-center gap-1.5 font-mono">
@@ -2643,40 +2667,12 @@ export const ChatScreen: React.FC<Props> = ({
                   </div>
                 )}
 
-                {/* 微信红包卡片（宽屏比例，支持经典 / 纯透明 / 自定义配色） */}
+                {/* 微信红包卡片（与外观预览共享 resolveRedPacketCardStyle） */}
                 {msg.type === 'red_packet' && (() => {
-                  const rpMode = theme.redPacketMode || 'classic';
-                  const isMuted = msg.redPacketStatus === 'opened' || msg.redPacketStatus === 'rejected';
-                  const rpBg =
-                    rpMode === 'classic'
-                      ? msg.redPacketStatus === 'rejected'
-                        ? '#d89894'
-                        : msg.redPacketStatus === 'opened'
-                        ? '#f6bf80'
-                        : '#fa9d3b'
-                      : theme.redPacketBgColor || '#fa9d3b';
-                  const rpAccent =
-                    rpMode === 'classic'
-                      ? msg.redPacketStatus === 'rejected'
-                        ? '#991b1b'
-                        : msg.redPacketStatus === 'opened'
-                        ? '#eb6e67'
-                        : '#f44b42'
-                      : theme.redPacketAccentColor || '#f44b42';
-                  const rpBaseOpacity = theme.redPacketGlassOpacity ?? (rpMode === 'transparent' ? 0 : rpMode === 'custom' ? 0.92 : 1);
-                  const rpOpacity =
-                    rpMode === 'transparent'
-                      ? isMuted
-                        ? rpBaseOpacity * 0.65
-                        : rpBaseOpacity
-                      : isMuted
-                      ? Math.max(0.22, rpBaseOpacity * 0.82)
-                      : rpBaseOpacity;
-                  const rpBlur = theme.redPacketBlurPx ?? 0;
-                  const rpText =
-                    rpMode === 'classic'
-                      ? '#ffffff'
-                      : theme.redPacketTextColor || (rpMode === 'transparent' ? theme.titleColor || '#1e293b' : '#ffffff');
+                  const rpResolved = resolveRedPacketCardStyle(
+                    theme,
+                    msg.redPacketStatus || 'unread'
+                  );
 
                   return (
                     <div
@@ -2688,32 +2684,16 @@ export const ChatScreen: React.FC<Props> = ({
                         }
                         onOpenRedPacket(msg);
                       }}
-                      className="w-[56%] min-w-[172px] max-w-[206px] px-3 py-2 shadow-md cursor-pointer transition-all border"
-                      style={{
-                        borderTopLeftRadius: `${bubbleRadius}px`,
-                        borderTopRightRadius: `${bubbleRadius}px`,
-                        borderBottomRightRadius: `${bubbleRadius}px`,
-                        borderBottomLeftRadius: `${bubbleRadius}px`,
-                        backgroundColor: hexToRgba(rpBg, rpOpacity),
-                        color: rpText,
-                        borderColor: theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.35)',
-                        ...(rpBlur > 0 ? { backdropFilter: `blur(${rpBlur}px)`, WebkitBackdropFilter: `blur(${rpBlur}px)` } : {}),
-                      }}
+                      className="w-[56%] min-w-[172px] max-w-[206px] px-3 py-2 cursor-pointer transition-all"
+                      style={rpResolved.cardStyle}
                     >
                       <div className="flex items-center gap-2">
                         <div
-                          className={`w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shadow-sm shrink-0 ${
-                            rpMode === 'transparent' ? 'border border-white/30' : ''
-                          }`}
-                          style={{
-                            backgroundColor:
-                              rpMode === 'transparent'
-                                ? hexToRgba(rpAccent, rpOpacity > 0 ? Math.min(0.42, rpOpacity + 0.1) : 0.12)
-                                : hexToRgba(rpAccent, isMuted ? 0.65 : 1),
-                          }}
+                          className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shadow-sm shrink-0"
+                          style={{ ...rpResolved.iconBoxStyle, color: rpResolved.iconTextColor }}
                         >
                           {msg.redPacketStatus === 'rejected' ? (
-                            <RotateCcw className="w-4 h-4 text-white" />
+                            <RotateCcw className="w-4 h-4" />
                           ) : (
                             '🧧'
                           )}
@@ -2754,72 +2734,71 @@ export const ChatScreen: React.FC<Props> = ({
                   );
                 })()}
 
-                {/* 微信转账卡片（自适应宽度，已收款/已退回亦可点击查看详情与关闭） */}
-                {msg.type === 'transfer' && (
-                  <div
-                    onClick={e => {
-                      e.stopPropagation();
-                      if (longPressedMsgIdRef.current === msg.id) {
-                        longPressedMsgIdRef.current = null;
-                        return;
-                      }
-                      setPendingTransferModalMsg(msg);
-                    }}
-                    className={`w-fit min-w-[188px] max-w-[232px] px-3 py-2.5 text-white shadow-md transition-all border border-white/30 cursor-pointer ${
-                      msg.transferStatus === 'rejected'
-                        ? 'bg-[#c99397]/90 hover:bg-[#be868a]'
-                        : msg.transferStatus === 'received'
-                        ? 'bg-[#f5bf82]/90 hover:bg-[#eeb472]'
-                        : 'bg-[#fa9d3b] hover:bg-[#f3932e]'
-                    }`}
-                    style={{
-                      borderTopLeftRadius: `${bubbleRadius}px`,
-                      borderTopRightRadius: `${bubbleRadius}px`,
-                      borderBottomRightRadius: `${bubbleRadius}px`,
-                      borderBottomLeftRadius: `${bubbleRadius}px`,
-                    }}
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-8 h-8 rounded-full bg-white/20 flex items-center justify-center font-bold text-base shrink-0">
-                        {msg.transferStatus === 'rejected' ? (
-                          <RotateCcw className="w-4 h-4" />
-                        ) : msg.transferStatus === 'received' ? (
-                          <CheckCircle2 className="w-4 h-4" />
-                        ) : (
-                          '¥'
-                        )}
+                {/* 微信转账卡片（与外观预览共享 resolveTransferCardStyle） */}
+                {msg.type === 'transfer' && (() => {
+                  const tfResolved = resolveTransferCardStyle(
+                    theme,
+                    msg.transferStatus || 'pending'
+                  );
+
+                  return (
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        if (longPressedMsgIdRef.current === msg.id) {
+                          longPressedMsgIdRef.current = null;
+                          return;
+                        }
+                        setPendingTransferModalMsg(msg);
+                      }}
+                      className="w-fit min-w-[188px] max-w-[232px] px-3 py-2.5 transition-all cursor-pointer"
+                      style={tfResolved.cardStyle}
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div
+                          className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-base shrink-0"
+                          style={{ ...tfResolved.iconBoxStyle, color: tfResolved.iconTextColor }}
+                        >
+                          {msg.transferStatus === 'rejected' ? (
+                            <RotateCcw className="w-4 h-4" />
+                          ) : msg.transferStatus === 'received' ? (
+                            <CheckCircle2 className="w-4 h-4" />
+                          ) : (
+                            '¥'
+                          )}
+                        </div>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-bold font-mono tabular-nums">
+                            ¥ {(msg.transferAmount || 0).toFixed(2)}
+                          </div>
+                          <div className="text-[10px] opacity-90 truncate">
+                            {msg.transferStatus === 'rejected'
+                              ? isUser
+                                ? '对方已退回 · 已退零钱'
+                                : '你已退回该笔转账'
+                              : msg.transferStatus === 'received'
+                              ? isUser
+                                ? '对方已收款'
+                                : '已存入你的零钱'
+                              : msg.transferRemark || '微信转账'}
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="text-sm font-bold font-mono tabular-nums">
-                          ¥ {(msg.transferAmount || 0).toFixed(2)}
-                        </div>
-                        <div className="text-[10px] text-white/90 truncate">
-                          {msg.transferStatus === 'rejected'
-                            ? isUser
-                              ? '对方已退回 · 已退零钱'
-                              : '你已退回该笔转账'
-                            : msg.transferStatus === 'received'
-                            ? isUser
-                              ? '对方已收款'
-                              : '已存入你的零钱'
-                            : msg.transferRemark || '微信转账'}
-                        </div>
+                      <div className="mt-2 pt-1.5 border-t border-current/15 flex items-center justify-between text-[10px] opacity-85">
+                        <span>微信转账</span>
+                        <span>
+                          {msg.transferStatus === 'received'
+                            ? '已收款'
+                            : msg.transferStatus === 'rejected'
+                            ? '已退回'
+                            : isUser
+                            ? '待对方确认'
+                            : '点击收款'}
+                        </span>
                       </div>
                     </div>
-                    <div className="mt-2 pt-1.5 border-t border-white/20 flex items-center justify-between text-[10px] text-white/85">
-                      <span>微信转账</span>
-                      <span>
-                        {msg.transferStatus === 'received'
-                          ? '已收款'
-                          : msg.transferStatus === 'rejected'
-                          ? '已退回'
-                          : isUser
-                          ? '待对方确认'
-                          : '点击收款'}
-                      </span>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {/* 长按弹出的自适应毛玻璃四宫格悬浮菜单 */}
                 {showMenu && (
@@ -3025,8 +3004,8 @@ export const ChatScreen: React.FC<Props> = ({
                   onClick={() =>
                     handleSendText(applySillyTavernMacros(qr.message, character.name || 'TA', userName))
                   }
-                  className="px-2.5 py-0.5 rounded-full text-[10.5px] font-medium border shrink-0 cursor-pointer transition-opacity hover:opacity-85 active:scale-95"
-                  style={glassBtnStyle}
+                  className="px-2.5 py-0.5 rounded-full text-[10.5px] font-medium shrink-0 cursor-pointer transition-opacity hover:opacity-85 active:scale-95"
+                  style={inputBarStyle.pillButtonStyle}
                   title={qr.message}
                 >
                   {qr.label}
@@ -3037,8 +3016,8 @@ export const ChatScreen: React.FC<Props> = ({
         })()}
 
         {quotedWorkbenchItem && (
-          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs" style={bars.actionBarStyle}>
-            <div className="flex items-center gap-1.5 truncate">
+          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full flex items-center justify-between text-xs" style={inputBarStyle.surfaceStyle}>
+            <div className="flex items-center gap-1.5 truncate" style={{ color: inputBarStyle.textColor }}>
               <Paperclip className="w-3.5 h-3.5 opacity-70 shrink-0" />
               <span className="font-semibold text-[11px] shrink-0">引用材料:</span>
               <span className="truncate opacity-80">{quotedWorkbenchItem.title}</span>
@@ -3054,8 +3033,8 @@ export const ChatScreen: React.FC<Props> = ({
         )}
 
         {quoteTarget && (
-          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full border flex items-center justify-between text-xs" style={bars.actionBarStyle}>
-            <div className="flex items-center gap-1.5 truncate">
+          <div className="mx-3 mb-1.5 px-3 py-1 rounded-full flex items-center justify-between text-xs" style={inputBarStyle.surfaceStyle}>
+            <div className="flex items-center gap-1.5 truncate" style={{ color: inputBarStyle.textColor }}>
               <Reply className="w-3.5 h-3.5 opacity-70 shrink-0" />
               <span className="font-semibold text-[11px]">{quoteTarget.senderName}:</span>
               <span className="truncate opacity-80">{quoteTarget.content}</span>
@@ -3069,8 +3048,8 @@ export const ChatScreen: React.FC<Props> = ({
         {/* 语音文字兜底卡片 */}
         {pendingVoiceDraft && (
           <div
-            className="mx-3 mb-2 p-3 rounded-2xl border shadow-md space-y-2 animate-fade-in"
-            style={bars.actionBarStyle}
+            className="mx-3 mb-2 p-3 rounded-2xl shadow-md space-y-2 animate-fade-in"
+            style={toolboxStyle.surfaceStyle}
           >
             <div className="flex items-start justify-between gap-2 text-[11px] text-amber-700">
               <span>{pendingVoiceDraft.notice}</span>
@@ -3099,8 +3078,8 @@ export const ChatScreen: React.FC<Props> = ({
                   }
                 }}
                 placeholder="输入语音文字后发送..."
-                className="weimian-input flex-1 px-3 py-1.5 rounded-full border text-xs outline-none"
-                style={bars.inputStyle}
+                className="weimian-input flex-1 px-3 py-1.5 rounded-full text-xs outline-none"
+                style={{ ...inputBarStyle.surfaceStyle, color: inputBarStyle.textColor }}
                 autoFocus
               />
               <button
@@ -3113,8 +3092,8 @@ export const ChatScreen: React.FC<Props> = ({
                     pendingVoiceDraft.audioUrl
                   )
                 }
-                className="px-3 py-1.5 rounded-full border text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
-                style={bars.inputStyle}
+                className="px-3 py-1.5 rounded-full text-xs font-medium disabled:opacity-45 cursor-pointer shrink-0"
+                style={inputBarStyle.pillButtonStyle}
               >
                 发送语音
               </button>
@@ -3122,9 +3101,9 @@ export const ChatScreen: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 语音录制条 vs 细长无框透明输入条 */}
+        {/* 语音录制条 vs 细长无框透明输入条（独立受 chatInputBar 控制） */}
         {voiceModeOpen ? (
-          <div className="px-3 pb-3 pt-1.5 space-y-2">
+          <div data-ui-component="chatInputBar" className="px-3 pb-3 pt-1.5 space-y-2">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -3132,14 +3111,14 @@ export const ChatScreen: React.FC<Props> = ({
                   if (isRecording) handleStopRecording(true);
                   setVoiceModeOpen(false);
                 }}
-                className="h-8 px-3 rounded-full border text-xs font-medium cursor-pointer shrink-0"
-                style={glassBtnStyle}
+                className="h-8 px-3 rounded-full text-xs font-medium cursor-pointer shrink-0"
+                style={inputBarStyle.pillButtonStyle}
               >
                 键盘
               </button>
 
               {isTranscribing ? (
-                <div className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2" style={glassBtnStyle}>
+                <div className="flex-1 h-8 px-4 rounded-full text-xs font-medium flex items-center justify-center gap-2" style={inputBarStyle.pillButtonStyle}>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>正在识别语音...</span>
                 </div>
@@ -3148,16 +3127,16 @@ export const ChatScreen: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => handleStopRecording(true)}
-                    className="h-8 px-3 rounded-full border text-xs cursor-pointer shrink-0"
-                    style={glassBtnStyle}
+                    className="h-8 px-3 rounded-full text-xs cursor-pointer shrink-0"
+                    style={inputBarStyle.pillButtonStyle}
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     onClick={() => handleStopRecording(false)}
-                    className="flex-1 h-8 px-4 rounded-full border text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                    style={glassBtnStyle}
+                    className="flex-1 h-8 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                    style={inputBarStyle.pillButtonStyle}
                   >
                     <Square className="w-3 h-3 fill-current" />
                     <span>录音中 {recordSeconds}s · 点击发送</span>
@@ -3167,8 +3146,8 @@ export const ChatScreen: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleStartRecording}
-                  className="flex-1 h-8 px-4 rounded-full border text-xs font-medium flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
-                  style={glassBtnStyle}
+                  className="flex-1 h-8 px-4 rounded-full text-xs font-medium flex items-center justify-center gap-2 active:scale-[0.99] cursor-pointer"
+                  style={inputBarStyle.pillButtonStyle}
                 >
                   <Mic className="w-3.5 h-3.5 opacity-80" />
                   <span>点击开始说话</span>
@@ -3177,13 +3156,13 @@ export const ChatScreen: React.FC<Props> = ({
             </div>
 
             {isRecording && liveTranscript && (
-              <div className="px-3 py-1.5 rounded-2xl border text-[11px]" style={glassBtnStyle}>
+              <div className="px-3 py-1.5 rounded-2xl text-[11px]" style={inputBarStyle.pillButtonStyle}>
                 {liveTranscript}
               </div>
             )}
           </div>
         ) : (
-          <div className="wechat-input-bar px-3 pb-3 pt-1.5 flex items-center gap-2">
+          <div data-ui-component="chatInputBar" className="wechat-input-bar px-3 pb-3 pt-1.5 flex items-center gap-2">
             <button
               type="button"
               onClick={() => {
@@ -3191,8 +3170,8 @@ export const ChatScreen: React.FC<Props> = ({
                 setEmojiDrawerOpen(false);
                 setToolboxOpen(false);
               }}
-              className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
-              style={glassBtnStyle}
+              className="w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+              style={inputBarStyle.pillButtonStyle}
               title="语音输入"
             >
               <Mic className="w-4 h-4 stroke-[1.8]" />
@@ -3214,8 +3193,11 @@ export const ChatScreen: React.FC<Props> = ({
                 if (e.key === 'Enter') handleSendText();
               }}
               placeholder={isNovelMode ? '续写动作或对话...' : '发消息...'}
-              className="weimian-input flex-1 h-8 px-3.5 rounded-full text-[13px] outline-none border transition-all"
-              style={glassBtnStyle}
+              className="weimian-input flex-1 min-h-8 text-[13px] outline-none transition-all"
+              style={{
+                ...inputBarStyle.boxStyle,
+                color: inputBarStyle.textColor,
+              }}
             />
 
             <button
@@ -3224,8 +3206,8 @@ export const ChatScreen: React.FC<Props> = ({
                 setEmojiDrawerOpen(!emojiDrawerOpen);
                 setToolboxOpen(false);
               }}
-              className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
-              style={glassBtnStyle}
+              className="w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+              style={inputBarStyle.pillButtonStyle}
               title="表情与热梗"
             >
               <Smile className="w-4 h-4 stroke-[1.8]" />
@@ -3237,10 +3219,11 @@ export const ChatScreen: React.FC<Props> = ({
                 onClick={() => handleSendText()}
                 className="h-8 px-3 rounded-full border font-medium text-xs active:scale-95 transition-all flex items-center gap-1 shrink-0 cursor-pointer"
                 style={{
-                  backgroundColor: hexToRgba(theme.userBubbleColor || '#6384f7', bubbleOpacity),
+                  backgroundColor: colorWithAlpha(theme.userBubbleColor || '#6384f7', Math.max(0.25, inputBarStyle.config.bgOpacity)),
                   borderColor: inputBorderColor,
                   color: userTextColor,
-                  ...(bubbleBlur > 0 ? { backdropFilter: `blur(${bubbleBlur}px)`, WebkitBackdropFilter: `blur(${bubbleBlur}px)` } : {}),
+                  backdropFilter: inputBarStyle.config.blurPx > 0 ? `blur(${inputBarStyle.config.blurPx}px)` : undefined,
+                  WebkitBackdropFilter: inputBarStyle.config.blurPx > 0 ? `blur(${inputBarStyle.config.blurPx}px)` : undefined,
                 }}
               >
                 <span>发送</span>
@@ -3253,8 +3236,8 @@ export const ChatScreen: React.FC<Props> = ({
                   setToolboxOpen(!toolboxOpen);
                   setEmojiDrawerOpen(false);
                 }}
-                className="w-8 h-8 rounded-full border flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
-                style={glassBtnStyle}
+                className="w-8 h-8 rounded-full flex items-center justify-center transition-all shrink-0 cursor-pointer active:scale-95 hover:opacity-80"
+                style={inputBarStyle.pillButtonStyle}
                 title="更多"
               >
                 <Plus className="w-4 h-4 stroke-[1.8]" />
@@ -3265,8 +3248,12 @@ export const ChatScreen: React.FC<Props> = ({
 
         {emojiDrawerOpen && (
           <div
-            className="mx-3 mb-2.5 p-3 rounded-2xl border shadow-lg space-y-2.5 animate-fade-in"
-            style={bars.toolbarStyle}
+            data-ui-component="chatToolboxPanel"
+            className="mx-3 mb-2.5 shadow-lg space-y-2.5 animate-fade-in"
+            style={{
+              ...toolboxStyle.boxStyle,
+              color: toolboxStyle.textColor,
+            }}
           >
             <div className="flex items-center gap-1 border-b border-slate-200/70 pb-1.5 text-[11px] font-medium">
               {([
@@ -3278,8 +3265,9 @@ export const ChatScreen: React.FC<Props> = ({
                   type="button"
                   onClick={() => setEmojiTab(t.id)}
                   className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${
-                    emojiTab === t.id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:bg-slate-100'
+                    emojiTab === t.id ? 'bg-slate-900 text-white' : 'hover:opacity-80'
                   }`}
+                  style={emojiTab === t.id ? undefined : { color: toolboxStyle.textColor }}
                 >
                   {t.label}
                 </button>
@@ -3293,7 +3281,7 @@ export const ChatScreen: React.FC<Props> = ({
                     key={emo}
                     type="button"
                     onClick={() => setInputText(prev => prev + emo)}
-                    className="p-2 rounded-xl text-lg hover:bg-white active:scale-95 transition-transform cursor-pointer"
+                    className="p-2 rounded-xl text-lg hover:bg-white/60 active:scale-95 transition-transform cursor-pointer"
                   >
                     {emo}
                   </button>
@@ -3350,10 +3338,11 @@ export const ChatScreen: React.FC<Props> = ({
                       <MemeStickerCard
                         tag={cm.keyword}
                         imageUrl={cm.imageUrl}
+                        themeStyle={memeCardStyle}
                         compact
                         onClick={() => handleSendMeme(cm.keyword, cm.imageUrl)}
                       />
-                      <span className="text-[9.5px] text-slate-600 truncate max-w-[82px] mt-0.5">{cm.keyword}</span>
+                      <span className="text-[9.5px] truncate max-w-[82px] mt-0.5" style={{ color: toolboxStyle.textColor }}>{cm.keyword}</span>
                       {onDeleteCustomMeme && (
                         <button
                           type="button"
@@ -3373,6 +3362,7 @@ export const ChatScreen: React.FC<Props> = ({
                     <div key={st.id} className="flex justify-center">
                       <MemeStickerCard
                         tag={st.tag}
+                        themeStyle={memeCardStyle}
                         compact
                         onClick={() => handleSendMeme(st.tag)}
                       />
@@ -3384,11 +3374,15 @@ export const ChatScreen: React.FC<Props> = ({
           </div>
         )}
 
-        {/* 微信功能工具箱抽屉（新增小说模式 & 当前角色思考链开关） */}
+        {/* 微信功能工具箱抽屉（独立受 chatToolboxPanel 控制） */}
         {toolboxOpen && (
           <div
-            className="mx-3 mb-2.5 p-4 rounded-2xl border shadow-lg grid grid-cols-4 gap-3.5 animate-fade-in select-none"
-            style={bars.toolbarStyle}
+            data-ui-component="chatToolboxPanel"
+            className="mx-3 mb-2.5 shadow-lg grid grid-cols-4 gap-3.5 animate-fade-in select-none"
+            style={{
+              ...toolboxStyle.boxStyle,
+              color: toolboxStyle.textColor,
+            }}
           >
             <label className="flex flex-col items-center gap-1.5 cursor-pointer group">
               <input
@@ -3398,10 +3392,10 @@ export const ChatScreen: React.FC<Props> = ({
                 onChange={handleImageUpload}
                 className="hidden"
               />
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <ImageIcon className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">照片</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>照片</span>
             </label>
 
             <button
@@ -3409,38 +3403,38 @@ export const ChatScreen: React.FC<Props> = ({
               onClick={() => handlePromptProactive(true)}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <Volume2 className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">要TA发语音</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>要TA发语音</span>
             </button>
 
             <button type="button" onClick={() => onStartCall('voice')} className="flex flex-col items-center gap-1.5 group cursor-pointer">
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <Phone className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">语音通话</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>语音通话</span>
             </button>
 
             <button type="button" onClick={() => onStartCall('video')} className="flex flex-col items-center gap-1.5 group cursor-pointer">
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <Video className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">视频通话</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>视频通话</span>
             </button>
 
             <button type="button" onClick={onSendRedPacketDialog} className="flex flex-col items-center gap-1.5 group cursor-pointer">
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-amber-50 text-slate-700 group-hover:text-amber-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <span className="text-xl">🧧</span>
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">红包</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>红包</span>
             </button>
 
             <button type="button" onClick={onOpenTransfer} className="flex flex-col items-center gap-1.5 group cursor-pointer">
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-white text-slate-700 group-hover:text-slate-900 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <span className="text-lg font-bold font-mono">¥</span>
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">转账</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>转账</span>
             </button>
 
             <button
@@ -3451,10 +3445,10 @@ export const ChatScreen: React.FC<Props> = ({
               }}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-rose-50 text-slate-700 group-hover:text-rose-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <Music className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">一起听音乐</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>一起听音乐</span>
             </button>
 
             <button
@@ -3465,10 +3459,10 @@ export const ChatScreen: React.FC<Props> = ({
               }}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
-              <div className="w-12 h-12 rounded-2xl bg-white/85 group-hover:bg-violet-50 text-slate-700 group-hover:text-violet-600 flex items-center justify-center transition-colors shadow-2xs border border-white">
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
                 <Wrench className="w-5 h-5" />
               </div>
-              <span className="text-[11px] text-slate-600 font-medium">库</span>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>库</span>
             </button>
 
             <button
@@ -3483,15 +3477,17 @@ export const ChatScreen: React.FC<Props> = ({
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
               <div
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors shadow-2xs border ${
-                  isNovelMode
-                    ? 'bg-slate-900 text-amber-300 border-slate-800'
-                    : 'bg-white/85 group-hover:bg-amber-50 text-slate-700 group-hover:text-amber-700 border-white'
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs ${
+                  isNovelMode ? 'bg-slate-900 text-amber-300 border border-slate-800' : 'group-hover:opacity-90'
                 }`}
+                style={isNovelMode ? undefined : toolboxStyle.pillButtonStyle}
               >
                 <BookOpen className="w-5 h-5" />
               </div>
-              <span className={`text-[11px] font-medium ${isNovelMode ? 'text-amber-700 font-bold' : 'text-slate-600'}`}>
+              <span
+                className={`text-[11px] font-medium ${isNovelMode ? 'text-amber-600 font-bold' : ''}`}
+                style={isNovelMode ? undefined : { color: toolboxStyle.textColor }}
+              >
                 {isNovelMode ? '小说模式中' : '小说模式'}
               </span>
             </button>
@@ -3508,15 +3504,17 @@ export const ChatScreen: React.FC<Props> = ({
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
               <div
-                className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-colors shadow-2xs border ${
-                  showThoughtChain
-                    ? 'bg-slate-900 text-cyan-300 border-slate-800'
-                    : 'bg-white/85 group-hover:bg-cyan-50 text-slate-700 group-hover:text-cyan-700 border-white'
+                className={`w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs ${
+                  showThoughtChain ? 'bg-slate-900 text-cyan-300 border border-slate-800' : 'group-hover:opacity-90'
                 }`}
+                style={showThoughtChain ? undefined : toolboxStyle.pillButtonStyle}
               >
                 <Brain className="w-5 h-5" />
               </div>
-              <span className={`text-[11px] font-medium ${showThoughtChain ? 'text-cyan-700 font-bold' : 'text-slate-600'}`}>
+              <span
+                className={`text-[11px] font-medium ${showThoughtChain ? 'text-cyan-600 font-bold' : ''}`}
+                style={showThoughtChain ? undefined : { color: toolboxStyle.textColor }}
+              >
                 {showThoughtChain ? '思考链已开' : '打开思考链'}
               </span>
             </button>

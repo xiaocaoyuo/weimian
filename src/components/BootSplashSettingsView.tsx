@@ -854,13 +854,13 @@ export const BootSplashSettingsView: React.FC<Props> = ({
 
           <div>
             <div className="flex justify-between text-[11px] mb-1" style={{ color: theme.subtitleColor }}>
-              <span>退场淡出时长</span>
+              <span>退场淡出时长（柔和渐隐）</span>
               <span className="font-mono tabular-nums">{current.fadeOutMs} ms</span>
             </div>
             <input
               type="range"
-              min={200}
-              max={1500}
+              min={400}
+              max={2400}
               step={40}
               value={current.fadeOutMs}
               onChange={e => patchConfig({ fadeOutMs: Number(e.target.value) })}

@@ -13,6 +13,7 @@ import { WorkbenchView } from './WorkbenchView';
 import { SamplingPresetView } from './SamplingPresetView';
 import { ConsoleLogView } from './ConsoleLogView';
 import { EdgeSwipeBack } from './EdgeSwipeBack';
+import { dispatchBackStepOnly } from '../utils/backNav';
 
 export type SettingsTab =
   | 'character'
@@ -100,7 +101,6 @@ export const SettingsModal: React.FC<Props> = ({
 
   const isExistingChar = state.characters.some(c => c.id === activeChar.id);
   const { theme } = state;
-  const glassBlur = theme.glassBlurPx ?? 0;
   const overlayOpacity = theme.wallpaperOverlayOpacity ?? 0;
 
   return (
@@ -114,28 +114,34 @@ export const SettingsModal: React.FC<Props> = ({
       >
         {/* 透出用户主题的背景层 */}
         <div
-          className="absolute inset-0 pointer-events-none"
+          className="absolute inset-0 z-0 pointer-events-none"
           style={{
             background:
               theme.backgroundMode === 'image' && theme.backgroundImage
                 ? `url(${theme.backgroundImage}) center/cover no-repeat`
                 : theme.backgroundColor,
             filter: (theme.wallpaperBlurPx ?? 0) > 0 ? `blur(${theme.wallpaperBlurPx}px)` : undefined,
+            transform: (theme.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
           }}
         />
-        {(overlayOpacity > 0 || glassBlur > 0) && (
+        {overlayOpacity > 0 && (
           <div
-            className="absolute inset-0 pointer-events-none"
+            className="absolute inset-0 z-0 pointer-events-none"
             style={{
-              backgroundColor: overlayOpacity > 0 ? `rgba(255, 255, 255, ${overlayOpacity})` : undefined,
-              backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-              WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
+              backgroundColor: `rgba(255, 255, 255, ${overlayOpacity})`,
             }}
           />
         )}
 
         <div className="relative z-10 flex-1 flex flex-col h-full overflow-hidden">
-          <EdgeSwipeBack enabled onBack={onClose}>
+          <EdgeSwipeBack
+            enabled
+            onBack={() => {
+              if (!dispatchBackStepOnly()) {
+                onClose();
+              }
+            }}
+          >
             {tab === 'character' && (
               <CharacterCardView
                 character={activeChar}

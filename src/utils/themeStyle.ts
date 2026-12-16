@@ -1,6 +1,1120 @@
 import React from 'react';
-import { ThemeColors } from '../types';
-import { defaultTheme, hexToRgba } from './storage';
+import { ComponentBoxStyle, ThemeColors, ThemeComponentId } from '../types';
+
+export function colorWithAlpha(color: string | undefined, alpha: number): string {
+  const safeAlpha = Math.max(0, Math.min(1, Number.isFinite(alpha) ? alpha : 0));
+  if (!color) return `rgba(255, 255, 255, ${safeAlpha})`;
+  const trimmed = color.trim();
+  if (trimmed.startsWith('rgba(')) {
+    return trimmed.replace(/rgba\(([^,]+),([^,]+),([^,]+),[^)]+\)/, `rgba($1,$2,$3,${safeAlpha})`);
+  }
+  if (trimmed.startsWith('rgb(')) {
+    return trimmed.replace(/rgb\(([^)]+)\)/, `rgba($1, ${safeAlpha})`);
+  }
+  const hex = trimmed.replace('#', '');
+  if (hex.length === 3 && /^[0-9a-fA-F]{3}$/.test(hex)) {
+    const r = parseInt(hex[0] + hex[0], 16);
+    const g = parseInt(hex[1] + hex[1], 16);
+    const b = parseInt(hex[2] + hex[2], 16);
+    return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
+  }
+  if ((hex.length === 6 || hex.length === 8) && /^[0-9a-fA-F]{6,8}$/.test(hex)) {
+    const r = parseInt(hex.slice(0, 2), 16);
+    const g = parseInt(hex.slice(2, 4), 16);
+    const b = parseInt(hex.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${safeAlpha})`;
+  }
+  return trimmed;
+}
+
+export function parseColorAndAlpha(
+  colorStr: string | undefined,
+  fallbackHex: string,
+  fallbackAlpha: number
+): { hex: string; alpha: number } {
+  if (!colorStr || !colorStr.trim()) {
+    return { hex: fallbackHex, alpha: fallbackAlpha };
+  }
+  const trimmed = colorStr.trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
+    return { hex: trimmed, alpha: fallbackAlpha };
+  }
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    const r = trimmed[1] + trimmed[1];
+    const g = trimmed[2] + trimmed[2];
+    const b = trimmed[3] + trimmed[3];
+    return { hex: `#${r}${g}${b}`, alpha: fallbackAlpha };
+  }
+  const rgbaMatch = trimmed.match(
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i
+  );
+  if (rgbaMatch) {
+    const r = Math.max(0, Math.min(255, Number(rgbaMatch[1]))).toString(16).padStart(2, '0');
+    const g = Math.max(0, Math.min(255, Number(rgbaMatch[2]))).toString(16).padStart(2, '0');
+    const b = Math.max(0, Math.min(255, Number(rgbaMatch[3]))).toString(16).padStart(2, '0');
+    const a = rgbaMatch[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaMatch[4]))) : fallbackAlpha;
+    return { hex: `#${r}${g}${b}`, alpha: Number.isFinite(a) ? a : fallbackAlpha };
+  }
+  return { hex: fallbackHex, alpha: fallbackAlpha };
+}
+
+export type ThemeComponentGroup = 'global' | 'home' | 'contacts' | 'moments' | 'me' | 'chat';
+
+export interface ThemeComponentMeta {
+  id: ThemeComponentId;
+  group: ThemeComponentGroup;
+  label: string;
+  desc: string;
+  supportsRadius: boolean;
+  maxRadius: number;
+  supportsPadding: boolean;
+  maxPaddingX: number;
+  maxPaddingY: number;
+  defaultBgColor: string;
+  defaultBorderColor: string;
+}
+
+export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; previewTab: 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' }[] = [
+  { id: 'global', label: '全局导航', previewTab: 'list' },
+  { id: 'home', label: '未眠首页', previewTab: 'list' },
+  { id: 'contacts', label: '通讯录页', previewTab: 'contacts' },
+  { id: 'moments', label: '发现页', previewTab: 'moments' },
+  { id: 'me', label: '我的页面', previewTab: 'me' },
+  { id: 'chat', label: '聊天详情页', previewTab: 'chat' },
+];
+
+export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
+  // 全局共享组件
+  {
+    id: 'bottomNav',
+    group: 'global',
+    label: '全局底部导航栏',
+    desc: '未眠 / 通讯录 / 发现 / 我 所在底部胶囊栏',
+    supportsRadius: true,
+    maxRadius: 48,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 10,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  // 第1张：未眠首页
+  {
+    id: 'homeTopBar',
+    group: 'home',
+    label: '首页 · 顶部标题区',
+    desc: '“未眠”与“群聊”“新建”按钮所在顶部栏',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'homeSearchBox',
+    group: 'home',
+    label: '首页 · 搜索框',
+    desc: '“搜索角色、群聊或聊天记录”圆角输入框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 14,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'homeSessionCard',
+    group: 'home',
+    label: '首页 · 会话卡片',
+    desc: '角色/群聊会话整条卡片（头像、名字、最新消息）',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 20,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  // 第2张：通讯录页
+  {
+    id: 'contactsTopBar',
+    group: 'contacts',
+    label: '通讯录 · 顶部标签栏',
+    desc: '“通讯录”“好友”“通话”和右上角加号',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'contactsSearchBox',
+    group: 'contacts',
+    label: '通讯录 · 搜索框',
+    desc: '“搜索联系人”圆角输入框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 14,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'contactsGroupCard',
+    group: 'contacts',
+    label: '通讯录 · 群聊条目框',
+    desc: '“群聊”和“发起群聊”按钮所在条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 20,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'contactsFriendCard',
+    group: 'contacts',
+    label: '通讯录 · 好友条目框',
+    desc: '联系人好友列表条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 20,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  // 第3/4张：发现页（朋友圈）
+  {
+    id: 'momentsTopBar',
+    group: 'moments',
+    label: '发现页 · 顶部栏',
+    desc: '“朋友圈”“清空”“TA发动态”与相机按钮',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'momentsCoverArea',
+    group: 'moments',
+    label: '发现页 · 封面区域',
+    desc: '月夜封面、“更换封面”、昵称与头像（空与有动态共用）',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: false,
+    maxPaddingX: 20,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'momentsEmptyBox',
+    group: 'moments',
+    label: '发现页 · 暂无动态框',
+    desc: '“暂无动态”虚线圆角提示框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 64,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'momentsPostCard',
+    group: 'moments',
+    label: '发现页 · 动态帖子卡片',
+    desc: '发布者头像名字、正文、时间与操作区卡片',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 26,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'momentsImageFrame',
+    group: 'moments',
+    label: '发现页 · 配图框',
+    desc: '动态正文下方的图片边框与容器',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 12,
+    maxPaddingY: 12,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'momentsCommentBox',
+    group: 'moments',
+    label: '发现页 · 评论条框',
+    desc: '点赞名单与评论条所在容器框',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 20,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  // 第5张：我的页面
+  {
+    id: 'meProfileHeader',
+    group: 'me',
+    label: '我的 · 个人资料头部',
+    desc: '头像、昵称、未眠号与个性签名区域',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 32,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meWalletItem',
+    group: 'me',
+    label: '我的 · 钱包条目框',
+    desc: '“服务与未眠钱包”整条框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meFavoritesItem',
+    group: 'me',
+    label: '我的 · 收藏条目框',
+    desc: '“我的未眠收藏”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meThemeItem',
+    group: 'me',
+    label: '我的 · 外观条目框',
+    desc: '“外观与纯透明美化”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meBootSplashItem',
+    group: 'me',
+    label: '我的 · 开机动画条目框',
+    desc: '“开机动画设置”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meLibraryItem',
+    group: 'me',
+    label: '我的 · 库条目框',
+    desc: '“库”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meMemoryItem',
+    group: 'me',
+    label: '我的 · 长期记忆条目框',
+    desc: '“长期记忆系统”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meWorldBookItem',
+    group: 'me',
+    label: '我的 · 世界书条目框',
+    desc: '“世界书”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meApiVoiceItem',
+    group: 'me',
+    label: '我的 · 接口与语音条目框',
+    desc: '“接口与语音配置”及模型小字',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meLogsItem',
+    group: 'me',
+    label: '我的 · 后台日志条目框',
+    desc: '“后台运行日志”条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'meOtherItem',
+    group: 'me',
+    label: '我的 · 采样/备份与开关框',
+    desc: '采样预设、备份导出与开关条目框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 18,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  // 第6张：聊天详情页
+  {
+    id: 'chatHeaderBar',
+    group: 'chat',
+    label: '聊天 · 顶部头部栏',
+    desc: '返回箭头、“未眠”、角色名、“在线”与右上角按钮',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatMessageArea',
+    group: 'chat',
+    label: '聊天 · 消息列表区',
+    desc: '中间消息流区域的内边距、透明层与柔和遮罩',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatUserBubble',
+    group: 'chat',
+    label: '聊天 · 我方消息气泡',
+    desc: '右侧我方发送的文字消息气泡',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 26,
+    maxPaddingY: 16,
+    defaultBgColor: '#6384f7',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatCharBubble',
+    group: 'chat',
+    label: '聊天 · 对方文字气泡',
+    desc: '左侧角色发送的文字消息气泡',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 26,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatVoiceBar',
+    group: 'chat',
+    label: '聊天 · 语音消息条',
+    desc: '“7" 语音”按钮条与语音消息卡片',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 18,
+    maxPaddingY: 12,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatMemeCard',
+    group: 'chat',
+    label: '聊天 · 表情或状态卡片',
+    desc: '“彻底躺平...”等表情包与状态卡片框',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 20,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatInputBar',
+    group: 'chat',
+    label: '聊天 · 底部输入栏',
+    desc: '麦克风、“发消息...”输入框、表情与加号栏',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 22,
+    maxPaddingY: 14,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatToolboxPanel',
+    group: 'chat',
+    label: '聊天 · 展开功能面板',
+    desc: '照片、语音通话、红包、转账、库、小说模式等展开面板',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+];
+
+export const THEME_COMPONENT_META_MAP: Record<ThemeComponentId, ThemeComponentMeta> = THEME_COMPONENT_META.reduce(
+  (acc, item) => {
+    acc[item.id] = item;
+    return acc;
+  },
+  {} as Record<ThemeComponentId, ThemeComponentMeta>
+);
+
+export function getComponentSeed(
+  rawTheme: Partial<ThemeColors> | undefined,
+  id: ThemeComponentId
+): ComponentBoxStyle {
+  const t = rawTheme || {};
+  const glassOpacity = t.glassOpacity ?? 0;
+  const glassBlur = t.glassBlurPx ?? 0;
+  const navBgOpacity = t.navBgOpacity ?? glassOpacity;
+  const navBlurPx = t.navBlurPx ?? glassBlur;
+  const navBg = parseColorAndAlpha(t.navBgColor, '#ffffff', navBgOpacity).hex;
+  const inputBgOpacity = t.inputBgOpacity ?? glassOpacity;
+  const inputBlurPx = t.inputBlurPx ?? glassBlur;
+  const inputBg = parseColorAndAlpha(t.inputBgColor, '#ffffff', inputBgOpacity).hex;
+  const bubbleOpacity = t.bubbleGlassOpacity ?? 0;
+  const bubbleBlur = t.bubbleBlurPx ?? 0;
+  const bubbleRadius = t.bubbleBorderRadius ?? 20;
+  const bubblePadX = t.bubblePaddingX ?? 14;
+  const bubblePadY = t.bubblePaddingY ?? 7;
+  const toolbarOpacity = t.toolbarOpacity ?? t.actionBarOpacity ?? glassOpacity;
+  const toolbarBlurPx = t.toolbarBlurPx ?? t.actionBarBlurPx ?? glassBlur;
+
+  const bubbleBorder = parseColorAndAlpha(t.bubbleBorderColor, '#ffffff', 0.56);
+  const inputBorder = parseColorAndAlpha(t.inputBorderColor || t.bubbleBorderColor, '#ffffff', 0.56);
+  const actionBorder = parseColorAndAlpha(t.actionBarBorderColor || t.bubbleBorderColor, '#ffffff', 0.56);
+  const userBubble = parseColorAndAlpha(t.userBubbleColor, '#6384f7', bubbleOpacity);
+  const charBubble = parseColorAndAlpha(t.charBubbleColor, '#ffffff', bubbleOpacity);
+  const toolbarBg = parseColorAndAlpha(t.actionBarBgColor, '#ffffff', toolbarOpacity);
+
+  switch (id) {
+    case 'bottomNav':
+      return {
+        bgColor: navBg,
+        bgOpacity: navBgOpacity,
+        blurPx: navBlurPx,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 40,
+        paddingX: 8,
+        paddingY: 0,
+        textColor: t.navTextColor || t.titleColor || '#334155',
+      };
+    case 'homeTopBar':
+    case 'contactsTopBar':
+    case 'momentsTopBar':
+    case 'chatHeaderBar':
+      return {
+        bgColor: navBg,
+        bgOpacity: navBgOpacity,
+        blurPx: navBlurPx,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: navBgOpacity > 0.04 || navBlurPx > 0 ? bubbleBorder.alpha : 0,
+        radiusPx: 0,
+        paddingX: id === 'chatHeaderBar' ? 12 : 16,
+        paddingY: 8,
+        textColor: t.navTextColor || t.titleColor || '#334155',
+      };
+    case 'homeSearchBox':
+    case 'contactsSearchBox':
+      return {
+        bgColor: inputBg,
+        bgOpacity: inputBgOpacity,
+        blurPx: inputBlurPx,
+        borderColor: inputBorder.hex,
+        borderOpacity: inputBorder.alpha,
+        radiusPx: 32,
+        paddingX: 12,
+        paddingY: 6,
+        textColor: t.inputTextColor || t.titleColor || '#1e293b',
+      };
+    case 'homeSessionCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 18,
+        paddingX: 14,
+        paddingY: 12,
+      };
+    case 'contactsGroupCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 24,
+        paddingX: 16,
+        paddingY: 10,
+      };
+    case 'contactsFriendCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 24,
+        paddingX: 16,
+        paddingY: 12,
+      };
+    case 'momentsCoverArea':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: 0.4,
+        radiusPx: 0,
+        paddingX: 0,
+        paddingY: 0,
+      };
+    case 'momentsEmptyBox':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 24,
+        paddingX: 16,
+        paddingY: 48,
+      };
+    case 'momentsPostCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 24,
+        paddingX: 16,
+        paddingY: 16,
+      };
+    case 'momentsImageFrame':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0,
+        blurPx: 0,
+        borderColor: '#ffffff',
+        borderOpacity: 0.7,
+        radiusPx: 14,
+        paddingX: 0,
+        paddingY: 0,
+      };
+    case 'momentsCommentBox':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 14,
+        paddingX: 10,
+        paddingY: 10,
+      };
+    case 'meProfileHeader':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0,
+        blurPx: 0,
+        borderColor: '#ffffff',
+        borderOpacity: 0,
+        radiusPx: 24,
+        paddingX: 24,
+        paddingY: 22,
+      };
+    case 'meWalletItem':
+    case 'meFavoritesItem':
+    case 'meThemeItem':
+    case 'meBootSplashItem':
+    case 'meLibraryItem':
+    case 'meMemoryItem':
+    case 'meWorldBookItem':
+    case 'meApiVoiceItem':
+    case 'meLogsItem':
+    case 'meOtherItem':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: glassOpacity,
+        blurPx: glassBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 22,
+        paddingX: 16,
+        paddingY: 12,
+      };
+    case 'chatMessageArea':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0,
+        blurPx: 0,
+        borderColor: '#ffffff',
+        borderOpacity: 0,
+        radiusPx: 0,
+        paddingX: t.appContentPaddingPx ?? 14,
+        paddingY: 12,
+      };
+    case 'chatUserBubble':
+      return {
+        bgColor: userBubble.hex,
+        bgOpacity: bubbleOpacity,
+        blurPx: bubbleBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: bubbleRadius,
+        paddingX: bubblePadX,
+        paddingY: bubblePadY,
+        textColor: t.bubbleTextColor || t.titleColor || '#1e293b',
+      };
+    case 'chatCharBubble':
+      return {
+        bgColor: charBubble.hex,
+        bgOpacity: bubbleOpacity,
+        blurPx: bubbleBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: bubbleRadius,
+        paddingX: bubblePadX,
+        paddingY: bubblePadY,
+        textColor: t.charBubbleTextColor || t.titleColor || '#1e293b',
+      };
+    case 'chatVoiceBar':
+      return {
+        bgColor: charBubble.hex,
+        bgOpacity: bubbleOpacity,
+        blurPx: bubbleBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: 0.45,
+        radiusPx: 12,
+        paddingX: 8,
+        paddingY: 4,
+        textColor: t.subtitleColor || '#475569',
+      };
+    case 'chatMemeCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: bubbleOpacity,
+        blurPx: bubbleBlur,
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: 18,
+        paddingX: 10,
+        paddingY: 8,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'chatInputBar':
+      return {
+        bgColor: inputBg,
+        bgOpacity: inputBgOpacity,
+        blurPx: inputBlurPx,
+        borderColor: inputBorder.hex,
+        borderOpacity: inputBorder.alpha,
+        radiusPx: 32,
+        paddingX: 14,
+        paddingY: 6,
+        textColor: t.inputTextColor || t.titleColor || '#1e293b',
+      };
+    case 'chatToolboxPanel':
+      return {
+        bgColor: toolbarBg.hex,
+        bgOpacity: toolbarOpacity,
+        blurPx: toolbarBlurPx,
+        borderColor: actionBorder.hex,
+        borderOpacity: actionBorder.alpha,
+        radiusPx: 20,
+        paddingX: 16,
+        paddingY: 16,
+        textColor: t.actionBarTextColor || t.titleColor || '#1e293b',
+      };
+  }
+}
+
+function clamp(n: number, min: number, max: number, fallback: number): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+function sanitizeComponentEntry(
+  raw: Partial<ComponentBoxStyle> | undefined,
+  seed: ComponentBoxStyle
+): ComponentBoxStyle {
+  if (!raw || typeof raw !== 'object') {
+    return { ...seed };
+  }
+  return {
+    bgColor: typeof raw.bgColor === 'string' && raw.bgColor.trim() ? raw.bgColor.trim() : seed.bgColor,
+    bgOpacity: clamp(raw.bgOpacity ?? seed.bgOpacity, 0, 1, seed.bgOpacity),
+    blurPx: clamp(raw.blurPx ?? seed.blurPx, 0, 32, seed.blurPx),
+    borderColor:
+      typeof raw.borderColor === 'string' && raw.borderColor.trim()
+        ? raw.borderColor.trim()
+        : seed.borderColor,
+    borderOpacity: clamp(raw.borderOpacity ?? seed.borderOpacity, 0, 1, seed.borderOpacity),
+    radiusPx:
+      raw.radiusPx !== undefined
+        ? clamp(raw.radiusPx, 0, 48, seed.radiusPx ?? 16)
+        : seed.radiusPx,
+    paddingX:
+      raw.paddingX !== undefined
+        ? clamp(raw.paddingX, 0, 40, seed.paddingX ?? 12)
+        : seed.paddingX,
+    paddingY:
+      raw.paddingY !== undefined
+        ? clamp(raw.paddingY, 0, 80, seed.paddingY ?? 8)
+        : seed.paddingY,
+    textColor:
+      typeof raw.textColor === 'string' && raw.textColor.trim()
+        ? raw.textColor.trim()
+        : seed.textColor,
+  };
+}
+
+/**
+ * 保证每个组件条目都在 theme.components 中独立落盘、互不引用、互不串联。
+ */
+export function materializeThemeComponents(rawTheme?: Partial<ThemeColors> | null): ThemeColors {
+  const base = (rawTheme || {}) as ThemeColors;
+  const existing = (base.components && typeof base.components === 'object'
+    ? base.components
+    : {}) as Partial<Record<ThemeComponentId, Partial<ComponentBoxStyle>>>;
+
+  const materialized: Partial<Record<ThemeComponentId, ComponentBoxStyle>> = {};
+  for (const meta of THEME_COMPONENT_META) {
+    const seed = getComponentSeed(base, meta.id);
+    materialized[meta.id] = sanitizeComponentEntry(existing[meta.id], seed);
+  }
+
+  return {
+    ...base,
+    components: materialized,
+  };
+}
+
+export function updateSingleComponentStyle(
+  theme: ThemeColors,
+  id: ThemeComponentId,
+  patch: Partial<ComponentBoxStyle>
+): ThemeColors {
+  const mat = materializeThemeComponents(theme);
+  const currentMap = { ...(mat.components || {}) };
+  const prevBox = currentMap[id] || getComponentSeed(mat, id);
+  currentMap[id] = {
+    ...prevBox,
+    ...patch,
+  };
+  return {
+    ...mat,
+    components: currentMap,
+  };
+}
+
+export function applyPresetToAllComponents(
+  theme: ThemeColors,
+  preset: 'pure_transparent' | 'frosted_light' | 'frosted_soft'
+): ThemeColors {
+  const mat = materializeThemeComponents(theme);
+  const nextComponents: Partial<Record<ThemeComponentId, ComponentBoxStyle>> = {};
+
+  for (const meta of THEME_COMPONENT_META) {
+    const prev = mat.components?.[meta.id] || getComponentSeed(mat, meta.id);
+    if (preset === 'pure_transparent') {
+      const keepBorderZero =
+        meta.id === 'meProfileHeader' ||
+        meta.id === 'chatMessageArea' ||
+        meta.id === 'homeTopBar' ||
+        meta.id === 'contactsTopBar' ||
+        meta.id === 'momentsTopBar' ||
+        meta.id === 'chatHeaderBar';
+      nextComponents[meta.id] = {
+        ...prev,
+        bgOpacity: 0,
+        blurPx: 0,
+        borderColor: meta.defaultBorderColor,
+        borderOpacity: keepBorderZero ? 0 : meta.id === 'momentsCoverArea' ? 0.4 : 0.56,
+      };
+    } else if (preset === 'frosted_light') {
+      const isBar =
+        meta.id === 'bottomNav' ||
+        meta.id === 'homeTopBar' ||
+        meta.id === 'contactsTopBar' ||
+        meta.id === 'momentsTopBar' ||
+        meta.id === 'chatHeaderBar';
+      const isArea = meta.id === 'chatMessageArea' || meta.id === 'meProfileHeader';
+      nextComponents[meta.id] = {
+        ...prev,
+        bgOpacity: isArea ? 0 : isBar ? 0.14 : meta.id === 'chatUserBubble' || meta.id === 'chatCharBubble' ? 0.24 : 0.18,
+        blurPx: isArea ? 0 : isBar ? 16 : 14,
+        borderOpacity: isArea ? 0 : 0.55,
+      };
+    } else {
+      const isBar =
+        meta.id === 'bottomNav' ||
+        meta.id === 'homeTopBar' ||
+        meta.id === 'contactsTopBar' ||
+        meta.id === 'momentsTopBar' ||
+        meta.id === 'chatHeaderBar';
+      const isArea = meta.id === 'chatMessageArea' || meta.id === 'meProfileHeader';
+      nextComponents[meta.id] = {
+        ...prev,
+        bgOpacity: isArea ? 0 : isBar ? 0.48 : meta.id === 'chatUserBubble' || meta.id === 'chatCharBubble' ? 0.72 : 0.58,
+        blurPx: isArea ? 0 : 20,
+        borderOpacity: isArea ? 0 : 0.65,
+      };
+    }
+  }
+
+  if (preset === 'pure_transparent') {
+    return {
+      ...mat,
+      pureTransparent: true,
+      glassOpacity: 0,
+      glassBgColor: 'rgba(255, 255, 255, 0)',
+      glassBlurPx: 0,
+      bubbleGlassOpacity: 0,
+      bubbleBlurPx: 0,
+      wallpaperOverlayOpacity: 0,
+      inputBgOpacity: 0,
+      inputBlurPx: 0,
+      navBgOpacity: 0,
+      navBlurPx: 0,
+      actionBarOpacity: 0,
+      actionBarBlurPx: 0,
+      toolbarOpacity: 0,
+      toolbarBlurPx: 0,
+      bubbleBorderColor: 'rgba(255, 255, 255, 0.56)',
+      inputBorderColor: 'rgba(255, 255, 255, 0.56)',
+      actionBarBorderColor: 'rgba(255, 255, 255, 0.56)',
+      redPacketMode: 'transparent',
+      redPacketGlassOpacity: 0,
+      redPacketBlurPx: 0,
+      redPacketTextColor: mat.titleColor || '#1e293b',
+      redPacketBorderColor: '#ffffff',
+      redPacketBorderOpacity: 0.56,
+      transferMode: 'transparent',
+      transferGlassOpacity: 0,
+      transferBlurPx: 0,
+      transferTextColor: mat.titleColor || '#1e293b',
+      transferBorderColor: '#ffffff',
+      transferBorderOpacity: 0.56,
+      components: nextComponents,
+    };
+  }
+
+  if (preset === 'frosted_light') {
+    return {
+      ...mat,
+      pureTransparent: false,
+      glassOpacity: 0.18,
+      glassBgColor: 'rgba(255, 255, 255, 0.18)',
+      glassBlurPx: 14,
+      bubbleGlassOpacity: 0.24,
+      bubbleBlurPx: 14,
+      inputBgOpacity: 0.18,
+      inputBlurPx: 14,
+      navBgOpacity: 0.14,
+      navBlurPx: 16,
+      actionBarOpacity: 0.18,
+      actionBarBlurPx: 16,
+      toolbarOpacity: 0.22,
+      toolbarBlurPx: 16,
+      components: nextComponents,
+    };
+  }
+
+  return {
+    ...mat,
+    pureTransparent: false,
+    glassOpacity: 0.58,
+    glassBgColor: 'rgba(255, 255, 255, 0.58)',
+    glassBlurPx: 20,
+    bubbleGlassOpacity: 0.72,
+    bubbleBlurPx: 18,
+    inputBgOpacity: 0.52,
+    inputBlurPx: 16,
+    navBgOpacity: 0.48,
+    navBlurPx: 20,
+    actionBarOpacity: 0.56,
+    actionBarBlurPx: 20,
+    toolbarOpacity: 0.62,
+    toolbarBlurPx: 20,
+    components: nextComponents,
+  };
+}
+
+export interface ResolvedComponentStyle {
+  config: ComponentBoxStyle;
+  surfaceStyle: React.CSSProperties;
+  boxStyle: React.CSSProperties;
+  pillButtonStyle: React.CSSProperties;
+  textColor: string;
+}
+
+function buildBlurCss(px: number): React.CSSProperties {
+  if (px > 0) {
+    return {
+      backdropFilter: `blur(${px}px) saturate(150%)`,
+      WebkitBackdropFilter: `blur(${px}px) saturate(150%)`,
+    };
+  }
+  return {
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none',
+  };
+}
+
+export function resolveComponentStyle(
+  rawTheme: Partial<ThemeColors> | undefined,
+  id: ThemeComponentId
+): ResolvedComponentStyle {
+  const t = rawTheme || {};
+  const meta = THEME_COMPONENT_META_MAP[id];
+  const seed = getComponentSeed(t, id);
+  const rawComp = t.components?.[id];
+  const config = sanitizeComponentEntry(rawComp, seed);
+
+  const bgBase = config.bgColor || meta.defaultBgColor;
+  const borderBase = config.borderColor || meta.defaultBorderColor;
+  const blurCss = buildBlurCss(config.blurPx);
+  const borderCss = `${config.borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
+    borderBase,
+    config.borderOpacity
+  )}`;
+  const radiusVal = config.radiusPx ?? seed.radiusPx ?? 16;
+
+  const surfaceStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(bgBase, config.bgOpacity),
+    ...blurCss,
+    border: borderCss,
+    borderTopLeftRadius: `${radiusVal}px`,
+    borderTopRightRadius: `${radiusVal}px`,
+    borderBottomRightRadius: `${radiusVal}px`,
+    borderBottomLeftRadius: `${radiusVal}px`,
+    boxShadow:
+      config.bgOpacity > 0.05
+        ? '0 2px 10px rgba(15, 23, 42, 0.04)'
+        : 'none',
+  };
+
+  const boxStyle: React.CSSProperties = {
+    ...surfaceStyle,
+    ...(config.paddingX !== undefined
+      ? { paddingLeft: `${config.paddingX}px`, paddingRight: `${config.paddingX}px` }
+      : {}),
+    ...(config.paddingY !== undefined
+      ? { paddingTop: `${config.paddingY}px`, paddingBottom: `${config.paddingY}px` }
+      : {}),
+  };
+
+  // 同组件内部附带微控件（如顶栏内的按钮/胶囊、好友卡片内通话按钮、展开面板内图标块）严格仅随当前组件自身参数变化
+  const textColor =
+    config.textColor ||
+    (id === 'chatUserBubble'
+      ? t.bubbleTextColor || t.titleColor || '#1e293b'
+      : id === 'chatCharBubble'
+      ? t.charBubbleTextColor || t.titleColor || '#1e293b'
+      : id === 'bottomNav' ||
+        id === 'homeTopBar' ||
+        id === 'contactsTopBar' ||
+        id === 'momentsTopBar' ||
+        id === 'chatHeaderBar'
+      ? t.navTextColor || t.titleColor || '#334155'
+      : t.titleColor || '#1e293b');
+
+  const btnBgOpacity =
+    id === 'chatToolboxPanel'
+      ? Math.min(0.85, config.bgOpacity > 0.02 ? config.bgOpacity + 0.14 : 0.12)
+      : config.bgOpacity;
+  const btnBorderOpacity = Math.max(0.28, config.borderOpacity || 0.42);
+  const pillButtonStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(bgBase, btnBgOpacity),
+    ...buildBlurCss(config.blurPx),
+    border: `1px solid ${colorWithAlpha(borderBase, btnBorderOpacity)}`,
+    color: textColor,
+  };
+
+  return {
+    config,
+    surfaceStyle,
+    boxStyle,
+    pillButtonStyle,
+    textColor,
+  };
+}
 
 export interface ResolvedThemeBars {
   theme: ThemeColors;
@@ -32,7 +1146,7 @@ export interface ResolvedThemeBars {
 }
 
 export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
-  const theme = rawTheme ? { ...defaultTheme, ...rawTheme } : defaultTheme;
+  const theme = (rawTheme || {}) as ThemeColors;
   const glassOpacity = theme.glassOpacity ?? 0;
   const glassBlur = theme.glassBlurPx ?? 0;
 
@@ -58,20 +1172,9 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
 
   const borderColor = theme.bubbleBorderColor || 'rgba(255, 255, 255, 0.56)';
 
-  const blurCss = (px: number): React.CSSProperties =>
-    px > 0
-      ? {
-          backdropFilter: `blur(${px}px) saturate(150%)`,
-          WebkitBackdropFilter: `blur(${px}px) saturate(150%)`,
-        }
-      : {
-          backdropFilter: 'none',
-          WebkitBackdropFilter: 'none',
-        };
-
   const topNavStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(navBgColor, navBgOpacity),
-    ...blurCss(navBlurPx),
+    backgroundColor: colorWithAlpha(navBgColor, navBgOpacity),
+    ...buildBlurCss(navBlurPx),
     borderBottom:
       navBgOpacity > 0.04 || navBlurPx > 0
         ? `1px solid ${borderColor}`
@@ -79,15 +1182,15 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
   };
 
   const bottomNavStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(navBgColor, navBgOpacity),
-    ...blurCss(navBlurPx),
+    backgroundColor: colorWithAlpha(navBgColor, navBgOpacity),
+    ...buildBlurCss(navBlurPx),
     borderColor,
     boxShadow: navBgOpacity > 0.05 ? '0 2px 12px rgba(15, 23, 42, 0.04)' : 'none',
   };
 
   const subBarStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(navBgColor, navBgOpacity),
-    ...blurCss(navBlurPx),
+    backgroundColor: colorWithAlpha(navBgColor, navBgOpacity),
+    ...buildBlurCss(navBlurPx),
     borderBottom:
       navBgOpacity > 0.04 || navBlurPx > 0
         ? `1px solid ${borderColor}`
@@ -95,29 +1198,29 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
   };
 
   const inputStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(inputBgColor, inputBgOpacity),
-    ...blurCss(inputBlurPx),
+    backgroundColor: colorWithAlpha(inputBgColor, inputBgOpacity),
+    ...buildBlurCss(inputBlurPx),
     borderColor: inputBorderColor,
     color: inputTextColor,
   };
 
   const actionBarStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(actionBarBgColor, actionBarOpacity),
-    ...blurCss(actionBarBlurPx),
+    backgroundColor: colorWithAlpha(actionBarBgColor, actionBarOpacity),
+    ...buildBlurCss(actionBarBlurPx),
     borderColor: actionBarBorderColor,
     color: actionBarTextColor,
   };
 
   const toolbarStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba(actionBarBgColor, toolbarOpacity),
-    ...blurCss(toolbarBlurPx),
+    backgroundColor: colorWithAlpha(actionBarBgColor, toolbarOpacity),
+    ...buildBlurCss(toolbarBlurPx),
     borderColor: actionBarBorderColor,
     color: actionBarTextColor,
   };
 
   const glassCardStyle: React.CSSProperties = {
-    backgroundColor: hexToRgba('#ffffff', glassOpacity),
-    ...blurCss(glassBlur),
+    backgroundColor: colorWithAlpha('#ffffff', glassOpacity),
+    ...buildBlurCss(glassBlur),
     borderColor,
   };
 
@@ -150,3 +1253,248 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
     glassCardStyle,
   };
 }
+
+export interface ResolvedSpecialCardStyle {
+  mode: 'classic' | 'transparent' | 'custom';
+  bgColor: string;
+  accentColor: string;
+  textColor: string;
+  borderColor: string;
+  borderOpacity: number;
+  opacity: number;
+  blurPx: number;
+  radiusPx: number;
+  cardStyle: React.CSSProperties;
+  iconBoxStyle: React.CSSProperties;
+  iconTextColor: string;
+}
+
+function isVeryLightHex(color: string): boolean {
+  const { hex } = parseColorAndAlpha(color, '#000000', 1);
+  const m = hex.replace('#', '').match(/^([0-9a-fA-F]{6})$/);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.78;
+}
+
+export function resolveRedPacketCardStyle(
+  rawTheme: Partial<ThemeColors> | undefined,
+  status: 'unread' | 'opened' | 'rejected' = 'unread'
+): ResolvedSpecialCardStyle {
+  const t = rawTheme || {};
+  const mode = t.redPacketMode || 'classic';
+  const isMuted = status === 'opened' || status === 'rejected';
+
+  const bgColor =
+    mode === 'classic'
+      ? status === 'rejected'
+        ? '#d89894'
+        : status === 'opened'
+        ? '#f6bf80'
+        : '#fa9d3b'
+      : t.redPacketBgColor || '#fa9d3b';
+
+  const accentColor =
+    mode === 'classic'
+      ? status === 'rejected'
+        ? '#991b1b'
+        : status === 'opened'
+        ? '#eb6e67'
+        : '#f44b42'
+      : t.redPacketAccentColor || '#f44b42';
+
+  const baseOpacity =
+    t.redPacketGlassOpacity ?? (mode === 'transparent' ? 0 : mode === 'custom' ? 0.92 : 1);
+  const opacity =
+    mode === 'transparent'
+      ? isMuted
+        ? baseOpacity * 0.65
+        : baseOpacity
+      : isMuted
+      ? Math.max(0.22, baseOpacity * 0.82)
+      : baseOpacity;
+
+  const blurPx = clamp(t.redPacketBlurPx ?? 0, 0, 24, 0);
+  const textColor =
+    mode === 'classic'
+      ? '#ffffff'
+      : t.redPacketTextColor || (mode === 'transparent' ? t.titleColor || '#1e293b' : '#ffffff');
+
+  const borderColor = t.redPacketBorderColor || t.bubbleBorderColor || '#ffffff';
+  const borderOpacity = clamp(
+    t.redPacketBorderOpacity ?? (mode === 'transparent' ? 0.52 : 0.35),
+    0,
+    1,
+    0.35
+  );
+  const radiusPx = clamp(t.redPacketRadiusPx ?? t.bubbleBorderRadius ?? 20, 4, 36, 20);
+
+  const cardStyle: React.CSSProperties = {
+    borderTopLeftRadius: `${radiusPx}px`,
+    borderTopRightRadius: `${radiusPx}px`,
+    borderBottomRightRadius: `${radiusPx}px`,
+    borderBottomLeftRadius: `${radiusPx}px`,
+    backgroundColor: colorWithAlpha(bgColor, opacity),
+    color: textColor,
+    border: `${borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
+      borderColor,
+      borderOpacity
+    )}`,
+    ...buildBlurCss(blurPx),
+    boxShadow: opacity > 0.08 ? '0 4px 14px rgba(15, 23, 42, 0.10)' : 'none',
+  };
+
+  const iconBgAlpha =
+    mode === 'transparent'
+      ? opacity > 0
+        ? Math.min(0.45, opacity + 0.12)
+        : 0.14
+      : isMuted
+      ? 0.65
+      : 1;
+
+  const iconBoxStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(accentColor, iconBgAlpha),
+    border:
+      mode === 'transparent'
+        ? `1px solid ${colorWithAlpha(borderColor, Math.max(0.28, borderOpacity))}`
+        : undefined,
+  };
+
+  const iconTextColor =
+    mode === 'transparent'
+      ? textColor
+      : isVeryLightHex(accentColor)
+      ? textColor
+      : '#ffffff';
+
+  return {
+    mode,
+    bgColor,
+    accentColor,
+    textColor,
+    borderColor,
+    borderOpacity,
+    opacity,
+    blurPx,
+    radiusPx,
+    cardStyle,
+    iconBoxStyle,
+    iconTextColor,
+  };
+}
+
+export function resolveTransferCardStyle(
+  rawTheme: Partial<ThemeColors> | undefined,
+  status: 'pending' | 'received' | 'rejected' = 'pending'
+): ResolvedSpecialCardStyle {
+  const t = rawTheme || {};
+  const mode = t.transferMode || 'classic';
+  const isMuted = status === 'received' || status === 'rejected';
+
+  const bgColor =
+    mode === 'classic'
+      ? status === 'rejected'
+        ? '#c99397'
+        : status === 'received'
+        ? '#f5bf82'
+        : '#fa9d3b'
+      : t.transferBgColor || '#fa9d3b';
+
+  const accentColor =
+    mode === 'classic'
+      ? '#ffffff'
+      : t.transferAccentColor || '#f59e0b';
+
+  const baseOpacity =
+    t.transferGlassOpacity ?? (mode === 'transparent' ? 0 : mode === 'custom' ? 0.92 : 1);
+  const opacity =
+    mode === 'transparent'
+      ? isMuted
+        ? baseOpacity * 0.65
+        : baseOpacity
+      : mode === 'classic'
+      ? isMuted
+        ? Math.max(0.22, baseOpacity * 0.9)
+        : baseOpacity
+      : isMuted
+      ? Math.max(0.22, baseOpacity * 0.82)
+      : baseOpacity;
+
+  const blurPx = clamp(t.transferBlurPx ?? 0, 0, 24, 0);
+  const textColor =
+    mode === 'classic'
+      ? '#ffffff'
+      : t.transferTextColor || (mode === 'transparent' ? t.titleColor || '#1e293b' : '#ffffff');
+
+  const borderColor = t.transferBorderColor || t.bubbleBorderColor || '#ffffff';
+  const borderOpacity = clamp(
+    t.transferBorderOpacity ?? (mode === 'transparent' ? 0.52 : 0.35),
+    0,
+    1,
+    0.35
+  );
+  const radiusPx = clamp(t.transferRadiusPx ?? t.bubbleBorderRadius ?? 20, 4, 36, 20);
+
+  const cardStyle: React.CSSProperties = {
+    borderTopLeftRadius: `${radiusPx}px`,
+    borderTopRightRadius: `${radiusPx}px`,
+    borderBottomRightRadius: `${radiusPx}px`,
+    borderBottomLeftRadius: `${radiusPx}px`,
+    backgroundColor: colorWithAlpha(bgColor, opacity),
+    color: textColor,
+    border: `${borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
+      borderColor,
+      borderOpacity
+    )}`,
+    ...buildBlurCss(blurPx),
+    boxShadow: opacity > 0.08 ? '0 4px 14px rgba(15, 23, 42, 0.10)' : 'none',
+  };
+
+  const iconBgAlpha =
+    mode === 'classic'
+      ? 0.22
+      : mode === 'transparent'
+      ? opacity > 0
+        ? Math.min(0.42, opacity + 0.12)
+        : 0.14
+      : isMuted
+      ? 0.68
+      : 0.92;
+
+  const iconBoxStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(accentColor, iconBgAlpha),
+    border:
+      mode === 'transparent'
+        ? `1px solid ${colorWithAlpha(borderColor, Math.max(0.28, borderOpacity))}`
+        : undefined,
+  };
+
+  const iconTextColor =
+    mode === 'classic'
+      ? '#ffffff'
+      : mode === 'transparent'
+      ? textColor
+      : isVeryLightHex(accentColor)
+      ? textColor
+      : '#ffffff';
+
+  return {
+    mode,
+    bgColor,
+    accentColor,
+    textColor,
+    borderColor,
+    borderOpacity,
+    opacity,
+    blurPx,
+    radiusPx,
+    cardStyle,
+    iconBoxStyle,
+    iconTextColor,
+  };
+}
+

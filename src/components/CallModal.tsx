@@ -22,6 +22,7 @@ import {
   generateImageFromConfig,
   sanitizeCallDialogueText,
 } from '../utils/ai';
+import { useBackHandler } from '../utils/backNav';
 
 export interface CallDialogueTurn {
   speaker: 'user' | 'character';
@@ -111,6 +112,10 @@ export const CallModal: React.FC<Props> = ({
 
   // 通话音乐与铃声设置面板
   const [musicSheetOpen, setMusicSheetOpen] = React.useState(false);
+
+  useBackHandler(Boolean(coverPromptModal), () => setCoverPromptModal(null), 102);
+  useBackHandler(musicSheetOpen, () => setMusicSheetOpen(false), 95);
+  useBackHandler(textReplyOpen, () => setTextReplyOpen(false), 90);
 
   // 悬浮小窗拖动状态
   const floatRef = React.useRef<HTMLDivElement | null>(null);

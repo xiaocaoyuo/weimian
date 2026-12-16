@@ -449,8 +449,77 @@ export interface ThemeColors {
   redPacketBgColor?: string;
   redPacketAccentColor?: string;
   redPacketTextColor?: string;
+  redPacketBorderColor?: string;
+  redPacketBorderOpacity?: number;
   redPacketGlassOpacity?: number;
   redPacketBlurPx?: number;
+  redPacketRadiusPx?: number;
+  // 转账卡片外观定制（经典 / 纯透明 / 自定义配色，完全独立于红包与消息气泡）
+  transferMode?: 'classic' | 'transparent' | 'custom';
+  transferBgColor?: string;
+  transferAccentColor?: string;
+  transferTextColor?: string;
+  transferBorderColor?: string;
+  transferBorderOpacity?: number;
+  transferGlassOpacity?: number;
+  transferBlurPx?: number;
+  transferRadiusPx?: number;
+  // 全界面独立组件级美化配置（每个页面与每个框体彼此完全独立，不串台）
+  components?: Partial<Record<ThemeComponentId, ComponentBoxStyle>>;
+  updatedAt?: number;
+}
+
+export type ThemeComponentId =
+  // 全局共享组件
+  | 'bottomNav'
+  // 第1张：未眠首页
+  | 'homeTopBar'
+  | 'homeSearchBox'
+  | 'homeSessionCard'
+  // 第2张：通讯录页
+  | 'contactsTopBar'
+  | 'contactsSearchBox'
+  | 'contactsGroupCard'
+  | 'contactsFriendCard'
+  // 第3/4张：发现页（朋友圈）
+  | 'momentsTopBar'
+  | 'momentsCoverArea'
+  | 'momentsEmptyBox'
+  | 'momentsPostCard'
+  | 'momentsImageFrame'
+  | 'momentsCommentBox'
+  // 第5张：我的页面
+  | 'meProfileHeader'
+  | 'meWalletItem'
+  | 'meFavoritesItem'
+  | 'meThemeItem'
+  | 'meBootSplashItem'
+  | 'meLibraryItem'
+  | 'meMemoryItem'
+  | 'meWorldBookItem'
+  | 'meApiVoiceItem'
+  | 'meLogsItem'
+  | 'meOtherItem'
+  // 第6张：聊天详情页
+  | 'chatHeaderBar'
+  | 'chatMessageArea'
+  | 'chatUserBubble'
+  | 'chatCharBubble'
+  | 'chatVoiceBar'
+  | 'chatMemeCard'
+  | 'chatInputBar'
+  | 'chatToolboxPanel';
+
+export interface ComponentBoxStyle {
+  bgColor?: string;
+  bgOpacity: number;
+  blurPx: number;
+  borderColor?: string;
+  borderOpacity: number;
+  radiusPx?: number;
+  paddingX?: number;
+  paddingY?: number;
+  textColor?: string;
 }
 
 export type BootSplashPresetId = 'aurora_mist' | 'midnight_pulse' | 'lavender_dawn' | 'pure_white';

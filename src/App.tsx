@@ -1,7 +1,7 @@
 import React from 'react';
 import {
   ApiConfig, AppState, BootSplashConfig, Message, CharacterCard, GroupChat, MemoryEntry, WalletTransaction,
-  CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry, PromptMode, CustomMemeSticker
+  CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry, PromptMode, CustomMemeSticker, ThemeColors
 } from './types';
 import {
   loadAppState,
@@ -11,9 +11,11 @@ import {
   defaultCharacterCard,
   defaultTheme,
   syncBootSplashFastCache,
+  syncThemeFastCache,
   TEST_ASSISTANT_ID,
   testAssistantCharacter,
 } from './utils/storage';
+import { materializeThemeComponents } from './utils/themeStyle';
 import { reinforceMemoryEntry } from './utils/memory';
 import {
   decideTransferOrRedPacket,
@@ -47,6 +49,7 @@ import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { sounds } from './utils/audio';
 import { findMemeSticker } from './utils/memes';
 import { BootSplashOverlay } from './components/BootSplashOverlay';
+import { dispatchBackStepOnly, installAppBackBridge, useBackHandler } from './utils/backNav';
 
 export default function App() {
   const [state, setState] = React.useState<AppState>(() => loadAppState());
@@ -99,6 +102,7 @@ export default function App() {
   React.useEffect(() => {
     installGlobalErrorHooks();
     sounds.installAutoUnlock();
+    return installAppBackBridge();
   }, []);
 
   // 全局 Toast 事件监听（复制/导出成功与失败反馈）
@@ -2177,9 +2181,47 @@ export default function App() {
     }));
   };
 
-  const canPhoneSwipeBack = (wechatTab === 'chat' && activeChatView !== 'list') || wechatTab !== 'chat';
+  // 微信式逐级返回栈注册（按层级从高到低关闭：弹窗预览 -> 通话最小化 -> 设置子页 -> 聊天页返回列表 -> 其他标签回未眠首页）
+  useBackHandler(Boolean(previewBootSplash), () => setPreviewBootSplash(null), 115);
+  useBackHandler(musicModalOpen, () => setMusicModalOpen(false), 65);
+  useBackHandler(transferModalOpen, () => setTransferModalOpen(false), 65);
+  useBackHandler(sendRedPacketModalOpen, () => setSendRedPacketModalOpen(false), 65);
+  useBackHandler(groupSendRedPacketOpen, () => setGroupSendRedPacketOpen(false), 65);
+  useBackHandler(Boolean(viewingRedPacketMsg), () => setViewingRedPacketMsg(null), 65);
+  useBackHandler(createGroupModalOpen, () => {
+    setCreateGroupModalOpen(false);
+    setEditingGroup(null);
+  }, 65);
+  useBackHandler(Boolean(activeCall && !activeCall.isMinimized), () => {
+    setActiveCall(prev => (prev ? { ...prev, isMinimized: true } : null));
+  }, 60);
+  useBackHandler(Boolean(activeSettingsTab), () => {
+    setActiveSettingsTab(null);
+    setCharacterToEdit(null);
+  }, 40);
+  useBackHandler(wechatTab === 'chat' && activeChatView !== 'list', () => {
+    setActiveChatView('list');
+  }, 20);
+  useBackHandler(wechatTab !== 'chat', () => {
+    setWechatTab('chat');
+  }, 10);
+
+  const canPhoneSwipeBack =
+    (wechatTab === 'chat' && activeChatView !== 'list') ||
+    wechatTab !== 'chat' ||
+    Boolean(
+      activeSettingsTab ||
+      musicModalOpen ||
+      createGroupModalOpen ||
+      transferModalOpen ||
+      sendRedPacketModalOpen ||
+      groupSendRedPacketOpen ||
+      viewingRedPacketMsg ||
+      (activeCall && !activeCall.isMinimized)
+    );
 
   const handlePhoneSwipeBack = () => {
+    if (dispatchBackStepOnly()) return;
     if (wechatTab === 'chat' && activeChatView !== 'list') {
       setActiveChatView('list');
     } else if (wechatTab !== 'chat') {
@@ -2274,11 +2316,6 @@ export default function App() {
         }}
       />
       <div className="flex-1 flex flex-col h-full overflow-hidden relative">
-        {appToast && (
-          <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-[120] max-w-[88%] px-3.5 py-2 rounded-2xl bg-slate-900/88 text-white text-[12px] font-medium shadow-lg backdrop-blur-md text-center animate-pop-in">
-            {appToast}
-          </div>
-        )}
         {storageWarning && (
           <div className="bg-amber-50/95 text-amber-800 border-b border-amber-200 px-3 py-1.5 text-[11px] flex items-center justify-between shrink-0 z-30">
             <span className="truncate">手机可用存储空间不足或写入受限，建议在设置中导出备份</span>
@@ -2293,7 +2330,7 @@ export default function App() {
         )}
         <div
           key={`${wechatTab}-${wechatTab === 'chat' ? activeChatView : 'tab'}`}
-          className="flex-1 flex flex-col overflow-hidden animate-page-enter"
+          className="flex-1 flex flex-col overflow-hidden"
         >
           {wechatTab === 'chat' && (
             activeChatView === 'list' ? (
@@ -2519,7 +2556,19 @@ export default function App() {
           onUpdateWorldBook={entries => setState(prev => ({ ...prev, worldBook: entries }))}
           onImportWorldBookEntries={handleImportWorldBookEntries}
           onUpdateApiConfig={cfg => handleUpdateApiConfig(cfg)}
-          onUpdateTheme={th => setState(prev => ({ ...prev, theme: th }))}
+          onUpdateTheme={th => {
+            const stamped: ThemeColors = {
+              ...materializeThemeComponents(th),
+              updatedAt: Date.now(),
+            };
+            syncThemeFastCache(stamped);
+            setState(prev => {
+              const next = { ...prev, theme: stamped };
+              stateRef.current = next;
+              void saveAppStateAsync(next);
+              return next;
+            });
+          }}
           onUpdateBootSplash={bootSplash => {
             const stamped: BootSplashConfig = {
               ...bootSplash,
@@ -2535,7 +2584,15 @@ export default function App() {
             });
           }}
           onPreviewBootSplash={cfg => setPreviewBootSplash({ cfg, nonce: Date.now() })}
-          onRestoreState={restored => setState(restored)}
+          onRestoreState={restored => {
+            const normalizedTheme = materializeThemeComponents(restored.theme);
+            const next = { ...restored, theme: normalizedTheme };
+            syncBootSplashFastCache(next.bootSplash);
+            syncThemeFastCache(normalizedTheme);
+            stateRef.current = next;
+            void saveAppStateAsync(next);
+            setState(next);
+          }}
           onUpdateWallet={(walletBalance, tx) =>
             setState(prev => ({
               ...prev,
@@ -2552,9 +2609,19 @@ export default function App() {
           onApplyCustomCss={css =>
             setState(prev => ({ ...prev, appliedWorkbenchCss: css }))
           }
-          onResetThemeAndCss={() =>
-            setState(prev => ({ ...prev, theme: defaultTheme, appliedWorkbenchCss: '' }))
-          }
+          onResetThemeAndCss={() => {
+            const stamped: ThemeColors = {
+              ...materializeThemeComponents(defaultTheme),
+              updatedAt: Date.now(),
+            };
+            syncThemeFastCache(stamped);
+            setState(prev => {
+              const next = { ...prev, theme: stamped, appliedWorkbenchCss: '' };
+              stateRef.current = next;
+              void saveAppStateAsync(next);
+              return next;
+            });
+          }}
           onAddWorkbenchItem={item =>
             setState(prev => ({
               ...prev,
@@ -2672,6 +2739,11 @@ export default function App() {
         />
       )}
     </PhoneFrame>
+    {appToast && (
+      <div className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[200] max-w-[88vw] sm:max-w-[380px] px-3.5 py-2 rounded-2xl bg-slate-900/90 text-white text-[12px] font-medium shadow-lg backdrop-blur-md text-center animate-pop-in">
+        {appToast}
+      </div>
+    )}
     <BootSplashOverlay config={state.bootSplash} />
     {previewBootSplash && (
       <BootSplashOverlay

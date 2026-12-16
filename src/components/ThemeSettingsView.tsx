@@ -1,11 +1,28 @@
 import React from 'react';
-import { ThemeColors } from '../types';
+import { ComponentBoxStyle, ThemeColors, ThemeComponentId } from '../types';
 import {
   ArrowLeft, Palette, Image as ImageIcon, RotateCcw, Sliders, Eye,
-  Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart
+  Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart,
+  Search, Camera, Phone, Video, MoreVertical, Mic, Smile, Plus, Volume2,
+  MessageSquarePlus, MoreHorizontal, ChevronLeft, ChevronRight, CreditCard, Star,
+  BookOpen, Brain, Wrench, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2
 } from 'lucide-react';
-import { defaultTheme, hexToRgba, compressImageFile } from '../utils/storage';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { defaultTheme, compressImageFile } from '../utils/storage';
+import {
+  THEME_COMPONENT_GROUPS,
+  THEME_COMPONENT_META,
+  THEME_COMPONENT_META_MAP,
+  ThemeComponentGroup,
+  applyPresetToAllComponents,
+  colorWithAlpha,
+  getComponentSeed,
+  materializeThemeComponents,
+  resolveComponentStyle,
+  resolveRedPacketCardStyle,
+  resolveTransferCardStyle,
+  updateSingleComponentStyle,
+} from '../utils/themeStyle';
+import { MemeStickerCard } from '../utils/memes';
 
 interface Props {
   theme: ThemeColors;
@@ -13,7 +30,29 @@ interface Props {
   onClose: () => void;
 }
 
-type PreviewScreenTab = 'chat' | 'list' | 'contacts' | 'moments' | 'me';
+type PreviewScreenTab = 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat';
+
+const PREVIEW_TABS: { id: PreviewScreenTab; label: string }[] = [
+  { id: 'list', label: '1.未眠首页' },
+  { id: 'contacts', label: '2.通讯录' },
+  { id: 'moments_empty', label: '3.发现(空)' },
+  { id: 'moments', label: '4.发现(动态)' },
+  { id: 'me', label: '5.我的页面' },
+  { id: 'chat', label: '6.聊天详情' },
+];
+
+const ME_ITEM_IDS: ThemeComponentId[] = [
+  'meWalletItem',
+  'meFavoritesItem',
+  'meThemeItem',
+  'meBootSplashItem',
+  'meLibraryItem',
+  'meMemoryItem',
+  'meWorldBookItem',
+  'meApiVoiceItem',
+  'meLogsItem',
+  'meOtherItem',
+];
 
 function isLightHex(hex: string): boolean {
   const m = hex.replace('#', '').match(/^([0-9a-fA-F]{6})$/);
@@ -29,6 +68,9 @@ function toHexColor(val: string | undefined, fallback: string): string {
   if (!val) return fallback;
   const trimmed = val.trim();
   if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed;
+  if (/^#[0-9a-fA-F]{3}$/.test(trimmed)) {
+    return `#${trimmed[1]}${trimmed[1]}${trimmed[2]}${trimmed[2]}${trimmed[3]}${trimmed[3]}`;
+  }
   const rgbMatch = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
   if (rgbMatch) {
     const r = Math.max(0, Math.min(255, Number(rgbMatch[1]))).toString(16).padStart(2, '0');
@@ -40,27 +82,94 @@ function toHexColor(val: string | undefined, fallback: string): string {
 }
 
 export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
-  const committed = React.useMemo(() => ({ ...defaultTheme, ...theme }), [theme]);
+  const committed = React.useMemo(
+    () => materializeThemeComponents({ ...defaultTheme, ...theme }),
+    [theme]
+  );
   const [current, setCurrent] = React.useState<ThemeColors>(committed);
-  const [previewTab, setPreviewTab] = React.useState<PreviewScreenTab>('chat');
+  const lastCommittedUpdatedAtRef = React.useRef<number | undefined>(committed.updatedAt);
+
+  const [previewTab, setPreviewTab] = React.useState<PreviewScreenTab>('list');
+  const [activeGroup, setActiveGroup] = React.useState<ThemeComponentGroup>('home');
+  const [selectedId, setSelectedId] = React.useState<ThemeComponentId>('homeSessionCard');
+  const [previewToolboxOpen, setPreviewToolboxOpen] = React.useState(true);
+  const [specialCardTab, setSpecialCardTab] = React.useState<'red_packet' | 'transfer'>('red_packet');
+  const [specialPreviewStatus, setSpecialPreviewStatus] = React.useState<'pending' | 'done' | 'rejected'>('pending');
+  const specialCardSectionRef = React.useRef<HTMLDivElement | null>(null);
   const [applyToast, setApplyToast] = React.useState(false);
+  const [copyToast, setCopyToast] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setCurrent({ ...defaultTheme, ...theme });
-  }, [theme]);
+    if (committed.updatedAt !== lastCommittedUpdatedAtRef.current) {
+      lastCommittedUpdatedAtRef.current = committed.updatedAt;
+      setCurrent(committed);
+    }
+  }, [committed]);
 
   const isDirty = React.useMemo(
     () => JSON.stringify(current) !== JSON.stringify(committed),
     [current, committed]
   );
 
-  // 所有滑块/调色盘仅更新草稿，必须点击「确认应用」后才同步全局生效
+  const selectComponent = (id: ThemeComponentId, switchPreview?: PreviewScreenTab) => {
+    const meta = THEME_COMPONENT_META_MAP[id];
+    setSelectedId(id);
+    if (meta) {
+      setActiveGroup(meta.group);
+    }
+    if (switchPreview) {
+      setPreviewTab(switchPreview);
+    }
+    if (id === 'chatToolboxPanel') {
+      setPreviewToolboxOpen(true);
+    }
+  };
+
   const applyUpdate = (patch: Partial<ThemeColors>) => {
     setCurrent(prev => ({ ...prev, ...patch }));
   };
 
+  const updateComponent = (id: ThemeComponentId, patch: Partial<ComponentBoxStyle>) => {
+    setCurrent(prev => updateSingleComponentStyle(prev, id, patch));
+  };
+
+  const handleResetSingleComponent = (id: ThemeComponentId) => {
+    const seed = getComponentSeed(defaultTheme, id);
+    updateComponent(id, seed);
+  };
+
+  const handleCopyMeRowStyleToAllMeItems = () => {
+    const src = resolveComponentStyle(current, selectedId).config;
+    setCurrent(prev => {
+      let next = prev;
+      for (const id of ME_ITEM_IDS) {
+        if (id === selectedId) continue;
+        next = updateSingleComponentStyle(next, id, {
+          bgColor: src.bgColor,
+          bgOpacity: src.bgOpacity,
+          blurPx: src.blurPx,
+          borderColor: src.borderColor,
+          borderOpacity: src.borderOpacity,
+          radiusPx: src.radiusPx,
+          paddingX: src.paddingX,
+          paddingY: src.paddingY,
+          textColor: src.textColor,
+        });
+      }
+      return next;
+    });
+    setCopyToast('已将当前条目样式复制到「我的」页其余独立条目（之后仍可逐个单独修改）');
+    window.setTimeout(() => setCopyToast(null), 2600);
+  };
+
   const handleConfirmApply = () => {
-    onUpdateTheme(current);
+    const stamped = materializeThemeComponents({
+      ...current,
+      updatedAt: Date.now(),
+    });
+    lastCommittedUpdatedAtRef.current = stamped.updatedAt;
+    setCurrent(stamped);
+    onUpdateTheme(stamped);
     setApplyToast(true);
     window.setTimeout(() => setApplyToast(false), 2000);
   };
@@ -69,10 +178,26 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     setCurrent(committed);
   };
 
+  const handlePureTransparentPreset = () => {
+    setCurrent(prev => applyPresetToAllComponents(prev, 'pure_transparent'));
+  };
+
+  const handleFrostedPreset = (level: 'light' | 'soft') => {
+    setCurrent(prev =>
+      applyPresetToAllComponents(prev, level === 'light' ? 'frosted_light' : 'frosted_soft')
+    );
+  };
+
+  const handleResetAll = () => {
+    setCurrent(materializeThemeComponents({ ...defaultTheme }));
+  };
+
   const buildGradient = (start: string, mid: string, end: string, angle: number) =>
     `linear-gradient(${angle}deg, ${start} 0%, ${mid} 48%, ${end} 100%)`;
 
-  const updateGradientPart = (patch: Partial<Pick<ThemeColors, 'gradientStart' | 'gradientMid' | 'gradientEnd' | 'gradientAngle'>>) => {
+  const updateGradientPart = (
+    patch: Partial<Pick<ThemeColors, 'gradientStart' | 'gradientMid' | 'gradientEnd' | 'gradientAngle'>>
+  ) => {
     const start = patch.gradientStart ?? current.gradientStart ?? '#cde7ff';
     const mid = patch.gradientMid ?? current.gradientMid ?? '#f6d5f7';
     const end = patch.gradientEnd ?? current.gradientEnd ?? '#d2dbff';
@@ -100,113 +225,112 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     e.target.value = '';
   };
 
-  const handlePureTransparentPreset = () => {
-    applyUpdate({
-      pureTransparent: true,
-      glassOpacity: 0,
-      glassBgColor: 'rgba(255, 255, 255, 0)',
-      glassBlurPx: 0,
-      bubbleGlassOpacity: 0,
-      bubbleBlurPx: 0,
-      wallpaperOverlayOpacity: 0,
-      inputBgOpacity: 0,
-      inputBlurPx: 0,
-      navBgOpacity: 0,
-      navBlurPx: 0,
-      actionBarOpacity: 0,
-      actionBarBlurPx: 0,
-      toolbarOpacity: 0,
-      toolbarBlurPx: 0,
-      bubbleBorderColor: 'rgba(255, 255, 255, 0.56)',
-      inputBorderColor: 'rgba(255, 255, 255, 0.56)',
-      actionBarBorderColor: 'rgba(255, 255, 255, 0.56)',
-      redPacketMode: 'transparent',
-      redPacketGlassOpacity: 0,
-      redPacketBlurPx: 0,
-      redPacketTextColor: current.titleColor || '#1e293b',
-    });
+  // 使用与真实页面完全一致的 resolveComponentStyle
+  const bottomNavStyle = resolveComponentStyle(current, 'bottomNav');
+  const homeTopStyle = resolveComponentStyle(current, 'homeTopBar');
+  const homeSearchStyle = resolveComponentStyle(current, 'homeSearchBox');
+  const homeSessionStyle = resolveComponentStyle(current, 'homeSessionCard');
+
+  const contactsTopStyle = resolveComponentStyle(current, 'contactsTopBar');
+  const contactsSearchStyle = resolveComponentStyle(current, 'contactsSearchBox');
+  const contactsGroupStyle = resolveComponentStyle(current, 'contactsGroupCard');
+  const contactsFriendStyle = resolveComponentStyle(current, 'contactsFriendCard');
+
+  const momentsTopStyle = resolveComponentStyle(current, 'momentsTopBar');
+  const momentsCoverStyle = resolveComponentStyle(current, 'momentsCoverArea');
+  const momentsEmptyStyle = resolveComponentStyle(current, 'momentsEmptyBox');
+  const momentsPostStyle = resolveComponentStyle(current, 'momentsPostCard');
+  const momentsImgStyle = resolveComponentStyle(current, 'momentsImageFrame');
+  const momentsCommentStyle = resolveComponentStyle(current, 'momentsCommentBox');
+
+  const meProfileStyle = resolveComponentStyle(current, 'meProfileHeader');
+  const meWalletStyle = resolveComponentStyle(current, 'meWalletItem');
+  const meFavoritesStyle = resolveComponentStyle(current, 'meFavoritesItem');
+  const meThemeStyle = resolveComponentStyle(current, 'meThemeItem');
+  const meBootSplashStyle = resolveComponentStyle(current, 'meBootSplashItem');
+  const meLibraryStyle = resolveComponentStyle(current, 'meLibraryItem');
+  const meMemoryStyle = resolveComponentStyle(current, 'meMemoryItem');
+  const meWorldBookStyle = resolveComponentStyle(current, 'meWorldBookItem');
+  const meApiVoiceStyle = resolveComponentStyle(current, 'meApiVoiceItem');
+  const meLogsStyle = resolveComponentStyle(current, 'meLogsItem');
+  const meOtherStyle = resolveComponentStyle(current, 'meOtherItem');
+
+  const chatHeaderStyle = resolveComponentStyle(current, 'chatHeaderBar');
+  const chatMsgAreaStyle = resolveComponentStyle(current, 'chatMessageArea');
+  const chatUserStyle = resolveComponentStyle(current, 'chatUserBubble');
+  const chatCharStyle = resolveComponentStyle(current, 'chatCharBubble');
+  const chatVoiceStyle = resolveComponentStyle(current, 'chatVoiceBar');
+  const chatMemeStyle = resolveComponentStyle(current, 'chatMemeCard');
+  const chatInputStyle = resolveComponentStyle(current, 'chatInputBar');
+  const chatToolboxStyle = resolveComponentStyle(current, 'chatToolboxPanel');
+  const chatPreviewRedPacket = resolveRedPacketCardStyle(
+    current,
+    specialPreviewStatus === 'done' ? 'opened' : specialPreviewStatus === 'rejected' ? 'rejected' : 'unread'
+  );
+  const chatPreviewTransfer = resolveTransferCardStyle(
+    current,
+    specialPreviewStatus === 'done' ? 'received' : specialPreviewStatus === 'rejected' ? 'rejected' : 'pending'
+  );
+
+  const focusSpecialCardEditor = (tab: 'red_packet' | 'transfer') => {
+    setSpecialCardTab(tab);
+    window.setTimeout(() => {
+      specialCardSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 40);
   };
 
-  const handleFrostedPreset = (level: 'light' | 'soft') => {
-    if (level === 'light') {
-      applyUpdate({
-        pureTransparent: false,
-        glassOpacity: 0.16,
-        glassBgColor: 'rgba(255, 255, 255, 0.16)',
-        glassBlurPx: 14,
-        bubbleGlassOpacity: 0.24,
-        bubbleBlurPx: 14,
-        inputBgOpacity: 0.16,
-        inputBlurPx: 14,
-        navBgOpacity: 0.12,
-        navBlurPx: 16,
-        actionBarOpacity: 0.16,
-        actionBarBlurPx: 16,
-        toolbarOpacity: 0.24,
-        toolbarBlurPx: 16,
-      });
-    } else {
-      applyUpdate({
-        pureTransparent: false,
-        glassOpacity: 0.58,
-        glassBgColor: 'rgba(255, 255, 255, 0.58)',
-        glassBlurPx: 20,
-        bubbleGlassOpacity: 0.72,
-        bubbleBlurPx: 16,
-        inputBgOpacity: 0.52,
-        inputBlurPx: 16,
-        navBgOpacity: 0.48,
-        navBlurPx: 20,
-        actionBarOpacity: 0.56,
-        actionBarBlurPx: 20,
-        toolbarOpacity: 0.66,
-        toolbarBlurPx: 20,
-      });
-    }
-  };
+  const selectedMeta = THEME_COMPONENT_META_MAP[selectedId];
+  const selectedResolved = resolveComponentStyle(current, selectedId);
+  const selectedCfg = selectedResolved.config;
+  const groupComponents = THEME_COMPONENT_META.filter(m => m.group === activeGroup);
 
-  const handleReset = () => {
-    setCurrent(defaultTheme);
-  };
-
-  const bars = resolveThemeBars(current);
-  const {
-    glassOpacity,
-    glassBlur,
-    navBgOpacity,
-    navBlurPx,
-    navBgColor,
-    navTextColor,
-    inputBgOpacity,
-    inputBlurPx,
-    actionBarOpacity,
-    actionBarBlurPx,
-    actionBarBgColor,
-    actionBarTextColor,
-    actionBarBorderColor,
-    toolbarOpacity,
-    toolbarBlurPx,
-  } = bars;
-  const bubbleOpacity = current.bubbleGlassOpacity ?? 0;
-  const bubbleBlur = current.bubbleBlurPx ?? 0;
-  const charBubbleText = current.charBubbleTextColor || '#1e293b';
-  const userBubbleText = current.bubbleTextColor || '#1e293b';
-  const previewRadius = `${Math.min(30, Math.max(4, current.bubbleBorderRadius))}px`;
   const titleFontSize = current.titleFontSizePx ?? 15;
   const subtitleFontSize = current.subtitleFontSizePx ?? 11;
   const bubbleFontSize = current.bubbleFontSizePx ?? 13;
   const bubbleLineHeight = current.bubbleLineHeight ?? 1.48;
-  const bubblePadX = current.bubblePaddingX ?? 14;
-  const bubblePadY = current.bubblePaddingY ?? 7;
   const messageGap = current.messageGapPx ?? 14;
   const confirmAccentHex = toHexColor(current.userBubbleColor, '#0284c7');
   const confirmBtnTextColor = isLightHex(confirmAccentHex) ? '#0f172a' : '#ffffff';
 
+  const selectRing = (id: ThemeComponentId) =>
+    selectedId === id ? 'ring-2 ring-sky-500 ring-offset-1 ring-offset-transparent' : '';
+
+  const renderPreviewBottomNav = (active: 'list' | 'contacts' | 'moments' | 'me') => (
+    <div
+      onClick={e => {
+        e.stopPropagation();
+        selectComponent('bottomNav');
+      }}
+      className={`mx-3 mb-2 mt-1 h-11 grid grid-cols-4 items-center cursor-pointer transition-all relative z-10 ${selectRing('bottomNav')}`}
+      style={bottomNavStyle.boxStyle}
+    >
+      {[
+        { id: 'list' as const, label: '未眠', icon: MessageCircle },
+        { id: 'contacts' as const, label: '通讯录', icon: Users },
+        { id: 'moments' as const, label: '发现', icon: Compass },
+        { id: 'me' as const, label: '我', icon: User },
+      ].map(item => {
+        const Icon = item.icon;
+        const isOn = active === item.id;
+        return (
+          <div
+            key={item.id}
+            className="flex flex-col items-center justify-center text-[9px] leading-tight"
+            style={{ color: isOn ? '#0284c7' : bottomNavStyle.textColor }}
+          >
+            <Icon className="w-3.5 h-3.5 mb-0.5" />
+            <span className={isOn ? 'font-bold' : 'opacity-80'}>{item.label}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800 relative overflow-hidden">
-      {/* 草稿壁纸实时背景：确保顶栏和底部「确认应用」框即刻随草稿呈现真实通透效果 */}
+      {/* 与主屏幕完全一致的背景层结构：z-0 壁纸底层 + z-10 前景容器 */}
       <div
-        className="absolute inset-0 pointer-events-none"
+        className="absolute inset-0 pointer-events-none z-0"
         style={{
           background:
             current.backgroundMode === 'image' && current.backgroundImage
@@ -218,77 +342,75 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
       />
       {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
         <div
-          className="absolute inset-0 pointer-events-none"
+          className="absolute inset-0 pointer-events-none z-0"
           style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
         />
       )}
 
-      {/* 顶栏（实时响应导航栏不透明度、模糊度与色彩调节） */}
+      {/* 顶部控制栏 */}
       <div
-        className="h-13 px-3 flex items-center justify-between sticky top-0 z-10 shrink-0 transition-colors"
-        style={bars.topNavStyle}
+        className="min-h-12 px-3 py-2 flex items-center justify-between sticky top-0 z-20 shrink-0 transition-colors"
+        style={{
+          ...chatHeaderStyle.surfaceStyle,
+          borderRadius: 0,
+        }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onClose}
             className="flex items-center gap-0.5 px-2 py-1.5 -ml-1 rounded-xl hover:opacity-80 active:scale-95 transition-all cursor-pointer shrink-0"
-            style={{ color: navTextColor }}
+            style={{ color: chatHeaderStyle.textColor }}
           >
             <ArrowLeft className="w-5 h-5 stroke-[2.2]" />
             <span className="text-xs font-semibold">返回</span>
           </button>
-          <div className="w-[1px] h-4 bg-current opacity-20 mx-0.5" style={{ color: navTextColor }} />
+          <div className="w-[1px] h-4 bg-current opacity-20 mx-0.5" style={{ color: chatHeaderStyle.textColor }} />
           <Palette className="w-4 h-4 text-sky-600 shrink-0" />
-          <h2 className="font-bold text-sm truncate" style={{ color: navTextColor }}>
-            外观与纯透明定制
+          <h2 className="font-bold text-sm truncate" style={{ color: chatHeaderStyle.textColor }}>
+            外观与分框独立美化
           </h2>
         </div>
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
             onClick={handlePureTransparentPreset}
-            className="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border whitespace-nowrap"
-            style={bars.inputStyle}
-            title="一键切换零底色、零模糊纯透明"
+            className="px-2 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
+            style={chatHeaderStyle.pillButtonStyle}
+            title="一键切换全部框体零底色零模糊"
           >
             <Droplets className="w-3 h-3 text-sky-600" />
             <span>一键纯透明</span>
           </button>
           <button
             type="button"
-            onClick={handleReset}
+            onClick={handleResetAll}
             className="p-1.5 rounded-lg hover:opacity-75 text-xs flex items-center gap-1 cursor-pointer"
-            style={{ color: navTextColor }}
-            title="恢复默认样式"
+            style={{ color: chatHeaderStyle.textColor }}
+            title="恢复全部默认样式"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-4 pb-6 relative z-10">
-        {/* 全界面实时效果预览框（支持 5 个核心页面切换预览） */}
-        <div className="p-3.5 rounded-3xl bg-white/80 border border-white/90 shadow-sm space-y-2.5">
+      {/* 主滚动区域 */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 pb-6 relative z-10">
+        {/* 0. 6大页面真实组件预览区（点击任意框体直接选中调节） */}
+        <div className="p-3 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-2.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-              <Eye className="w-3.5 h-3.5 text-sky-500" />
-              全界面效果实时预览
+            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+              <Eye className="w-3.5 h-3.5 text-sky-600" />
+              <span>6大界面实景预览（点哪个框调哪个）</span>
             </span>
-            <span className="text-[10px] text-slate-500 font-mono truncate">
-              栏透 {Math.round(navBgOpacity * 100)}%/{navBlurPx}px · 底栏 {Math.round(actionBarOpacity * 100)}%/{actionBarBlurPx}px
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-semibold truncate max-w-[140px]">
+              当前：{selectedMeta.label}
             </span>
           </div>
 
-          {/* 5大界面预览切换条 */}
+          {/* 6屏切换胶囊 */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
-            {([
-              { id: 'chat', label: '私聊对话' },
-              { id: 'list', label: '消息列表' },
-              { id: 'contacts', label: '通讯录' },
-              { id: 'moments', label: '朋友圈' },
-              { id: 'me', label: '我' },
-            ] as const).map(tab => (
+            {PREVIEW_TABS.map(tab => (
               <button
                 key={tab.id}
                 type="button"
@@ -304,14 +426,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             ))}
           </div>
 
-          <div
-            className="rounded-2xl border border-black/10 relative overflow-hidden"
-            style={{
-              padding: `${Math.min(12, current.appContentPaddingPx ?? 5)}px`,
-            }}
-          >
+          {/* 真实壁纸预览画布（与真实手机使用完全相同的 z-0 壁纸 + z-10 前景渲染层级） */}
+          <div className="rounded-2xl border border-black/15 relative overflow-hidden">
             <div
-              className="absolute inset-0"
+              className="absolute inset-0 z-0 pointer-events-none"
               style={{
                 background:
                   current.backgroundMode === 'image' && current.backgroundImage
@@ -323,800 +441,879 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             />
             {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
               <div
-                className="absolute inset-0"
+                className="absolute inset-0 z-0 pointer-events-none"
                 style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
               />
             )}
 
-            {/* Preview Tab 1: 私聊对话 */}
-            {previewTab === 'chat' && (
-              <div className="relative z-10 flex flex-col">
-                <div
-                  className="px-3 py-2 flex items-center justify-between"
-                  style={bars.topNavStyle}
-                >
-                  <span className="text-[11px]" style={{ color: navTextColor }}>‹ 未眠</span>
-                  <div className="flex items-center gap-1 font-semibold" style={{ color: current.titleColor, fontSize: `${titleFontSize}px` }}>
-                    <span>沈栖</span>
-                    <span style={{ color: current.subtitleColor, fontSize: `${subtitleFontSize}px`, fontWeight: 400 }}>
-                      · 在线
-                    </span>
-                  </div>
-                  <span className="text-[11px]" style={{ color: navTextColor }}>···</span>
-                </div>
-
-                <div className="p-3 flex flex-col" style={{ gap: `${Math.min(20, messageGap)}px` }}>
-                  <div className="flex items-start gap-2 max-w-[88%]">
-                    <div className="w-7 h-7 rounded-md bg-blue-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
-                      沈
-                    </div>
-                    <div
-                      style={{
-                        padding: `${bubblePadY}px ${bubblePadX}px`,
-                        fontSize: `${bubbleFontSize}px`,
-                        lineHeight: bubbleLineHeight,
-                        borderRadius: previewRadius,
-                        backgroundColor: hexToRgba(current.charBubbleColor || '#ffffff', bubbleOpacity),
-                        color: charBubbleText,
-                        backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                        WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                        border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
-                      }}
-                    >
-                      今晚风很轻，睡前记得喝杯温水。
-                    </div>
-                  </div>
-
-                  <div className="flex items-end gap-2 justify-end">
-                    <div className="flex flex-col items-end max-w-[85%] gap-1">
-                      <div
-                        className="px-2 py-1 text-[10px] flex items-center gap-1.5 border"
-                        style={{
-                          borderRadius: '10px',
-                          backgroundColor: hexToRgba(current.charBubbleColor || '#ffffff', glassOpacity),
-                          borderColor: current.quoteLineColor || '#94a3b8',
-                        }}
-                      >
-                        <div className="w-0.5 self-stretch rounded-full" style={{ backgroundColor: current.quoteLineColor || '#94a3b8' }} />
-                        <div>
-                          <span className="font-semibold" style={{ color: current.quoteSenderColor }}>沈栖：</span>
-                          <span style={{ color: current.quoteTextColor }}>今晚风很轻</span>
-                        </div>
-                      </div>
-                      <div
-                        style={{
-                          padding: `${bubblePadY}px ${bubblePadX}px`,
-                          fontSize: `${bubbleFontSize}px`,
-                          lineHeight: bubbleLineHeight,
-                          borderRadius: previewRadius,
-                          backgroundColor: hexToRgba(current.userBubbleColor, bubbleOpacity),
-                          color: userBubbleText,
-                          backdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                          WebkitBackdropFilter: bubbleBlur > 0 ? `blur(${bubbleBlur}px)` : undefined,
-                          border: `1px solid ${current.bubbleBorderColor || 'rgba(255,255,255,0.56)'}`,
-                        }}
-                      >
-                        完全通透的纯透明质感
-                      </div>
-                    </div>
-                    <div className="w-7 h-7 rounded-md bg-sky-500 text-white flex items-center justify-center font-bold text-[10px] shrink-0">
-                      我
-                    </div>
-                  </div>
-                </div>
-
-                <div className="px-3 pb-2.5 pt-1">
-                  <div
-                    className="h-8 rounded-full border px-3 flex items-center justify-between text-[11px]"
-                    style={bars.inputStyle}
-                  >
-                    <span style={{ color: current.placeholderColor }}>发消息预览占位提示字...</span>
-                    <span className="text-[10px] font-medium" style={{ color: navTextColor }}>发送</span>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Preview Tab 2: 消息列表 */}
+            {/* 第1张：未眠首页 */}
             {previewTab === 'list' && (
               <div className="relative z-10 flex flex-col">
                 <div
-                  className="px-3 py-2 flex items-center justify-between"
-                  style={bars.topNavStyle}
+                  onClick={() => selectComponent('homeTopBar')}
+                  className={`flex items-center justify-between cursor-pointer ${selectRing('homeTopBar')}`}
+                  style={{ ...homeTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
                 >
-                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>未眠 (3)</span>
-                  <div className="flex items-center gap-1">
-                    <span
-                      className="px-2 py-0.5 rounded-full border text-[10px]"
-                      style={bars.inputStyle}
-                    >
+                  <span className="font-bold text-sm" style={{ color: homeTopStyle.textColor }}>
+                    未眠 <span className="text-[11px] font-normal opacity-75">(2)</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={homeTopStyle.pillButtonStyle}>
                       群聊
                     </span>
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[10px] text-white"
-                      style={{ backgroundColor: current.userBubbleColor || '#6384f7' }}
-                    >
+                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500 text-white">
                       + 新建
                     </span>
                   </div>
                 </div>
+
                 <div className="px-3 pt-2 pb-1">
                   <div
-                    className="h-7 rounded-full border px-3 flex items-center text-[10px]"
-                    style={{
-                      ...bars.inputStyle,
-                      color: current.placeholderColor,
-                    }}
+                    onClick={() => selectComponent('homeSearchBox')}
+                    className={`flex items-center gap-1.5 text-[11px] cursor-pointer ${selectRing('homeSearchBox')}`}
+                    style={homeSearchStyle.boxStyle}
                   >
-                    搜索角色、群聊或聊天记录
+                    <Search className="w-3.5 h-3.5 opacity-60" style={{ color: homeSearchStyle.textColor }} />
+                    <span className="opacity-70" style={{ color: current.placeholderColor || homeSearchStyle.textColor }}>
+                      搜索角色、群聊或聊天记录
+                    </span>
                   </div>
                 </div>
-                <div className="p-2.5 space-y-1.5">
+
+                <div className="px-3 py-1.5 space-y-2">
                   {[
-                    { name: '沈栖', msg: '今晚月色不错，还没睡吗？', time: '23:42', color: '#5B8DEF' },
-                    { name: '功能测试小助手', msg: '点击查看未眠功能指南', time: '22:10', color: '#38bdf8' },
+                    { name: '顾晴舟', msg: '点击进入聊天...', color: '#4f46e5' },
+                    { name: '黎栖庭', msg: '点击进入聊天...', color: '#0ea5e9' },
                   ].map(row => (
                     <div
                       key={row.name}
-                      className="px-3 py-2 rounded-2xl border flex items-center gap-2.5"
-                      style={{
-                        backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                        backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                        WebkitBackdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                        borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.48)',
-                      }}
+                      onClick={() => selectComponent('homeSessionCard')}
+                      className={`flex items-center gap-2.5 cursor-pointer ${selectRing('homeSessionCard')}`}
+                      style={homeSessionStyle.boxStyle}
                     >
-                      <div className="w-9 h-9 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0" style={{ backgroundColor: row.color }}>
+                      <div
+                        className="w-9 h-9 rounded-full text-white font-bold text-xs flex items-center justify-center shrink-0"
+                        style={{ backgroundColor: row.color }}
+                      >
                         {row.name[0]}
                       </div>
                       <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
-                          <span className="font-bold truncate" style={{ color: current.titleColor, fontSize: `${Math.min(15, titleFontSize)}px` }}>{row.name}</span>
-                          <span className="text-[9px] font-mono opacity-75" style={{ color: current.subtitleColor }}>{row.time}</span>
+                        <div className="font-bold text-xs truncate" style={{ color: current.titleColor }}>
+                          {row.name}
                         </div>
-                        <div className="text-[11px] truncate opacity-85" style={{ color: current.subtitleColor }}>{row.msg}</div>
+                        <div className="text-[10.5px] truncate opacity-85" style={{ color: current.subtitleColor }}>
+                          {row.msg}
+                        </div>
                       </div>
+                      <MoreVertical className="w-3.5 h-3.5 opacity-60 shrink-0" style={{ color: current.subtitleColor }} />
                     </div>
                   ))}
                 </div>
-                {/* 底部导航栏预览 */}
-                <div className="px-4 pb-2 pt-0.5">
-                  <div
-                    className="h-9 rounded-full border grid grid-cols-4 items-center px-2 text-[9px]"
-                    style={bars.bottomNavStyle}
-                  >
-                    <div className="flex flex-col items-center font-semibold" style={{ color: current.userBubbleColor }}><MessageCircle className="w-3.5 h-3.5" />未眠</div>
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Users className="w-3.5 h-3.5" />通讯录</div>
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Compass className="w-3.5 h-3.5" />发现</div>
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><User className="w-3.5 h-3.5" />我</div>
-                  </div>
-                </div>
+
+                {renderPreviewBottomNav('list')}
               </div>
             )}
 
-            {/* Preview Tab 3: 通讯录 */}
+            {/* 第2张：通讯录页 */}
             {previewTab === 'contacts' && (
               <div className="relative z-10 flex flex-col">
                 <div
-                  className="px-3 py-2 flex items-center justify-between"
-                  style={bars.topNavStyle}
+                  onClick={() => selectComponent('contactsTopBar')}
+                  className={`flex items-center justify-between cursor-pointer ${selectRing('contactsTopBar')}`}
+                  style={{ ...contactsTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
                 >
-                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>通讯录</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] text-white" style={{ backgroundColor: current.userBubbleColor || '#6384f7' }}>
-                    好友 (2)
-                  </span>
-                </div>
-                <div className="p-2.5 space-y-2">
-                  <div
-                    className="h-7 rounded-full border px-3 flex items-center text-[10px]"
-                    style={{
-                      ...bars.inputStyle,
-                      color: current.placeholderColor,
-                    }}
-                  >
-                    搜索联系人
+                  <span className="font-bold text-sm" style={{ color: contactsTopStyle.textColor }}>通讯录</span>
+                  <div className="flex items-center gap-1.5">
+                    <div className="flex items-center p-0.5 rounded-full text-[10px]" style={contactsTopStyle.pillButtonStyle}>
+                      <span className="px-2 py-0.5 rounded-full bg-sky-500 text-white font-semibold">好友 (2)</span>
+                      <span className="px-2 py-0.5 opacity-80">通话 (0)</span>
+                    </div>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center text-xs" style={contactsTopStyle.pillButtonStyle}>
+                      +
+                    </span>
                   </div>
+                </div>
+
+                <div className="px-3 pt-2 pb-1">
                   <div
-                    className="rounded-2xl border p-3 flex items-center justify-between"
-                    style={{
-                      backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                      backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                      borderColor: current.bubbleBorderColor,
-                    }}
+                    onClick={() => selectComponent('contactsSearchBox')}
+                    className={`flex items-center gap-1.5 text-[11px] cursor-pointer ${selectRing('contactsSearchBox')}`}
+                    style={contactsSearchStyle.boxStyle}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-9 h-9 rounded-xl bg-blue-500 text-white flex items-center justify-center font-bold text-xs">沈</div>
-                      <div>
-                        <div className="font-semibold text-xs" style={{ color: current.titleColor }}>沈栖 · 男</div>
-                        <div className="text-[10px] opacity-75" style={{ color: current.subtitleColor }}>在线 · 中文普通话</div>
+                    <Search className="w-3.5 h-3.5 opacity-60" style={{ color: contactsSearchStyle.textColor }} />
+                    <span className="opacity-70" style={{ color: current.placeholderColor || contactsSearchStyle.textColor }}>
+                      搜索联系人
+                    </span>
+                  </div>
+                </div>
+
+                <div className="px-3 py-1.5 space-y-2">
+                  <div
+                    onClick={() => selectComponent('contactsGroupCard')}
+                    className={`flex items-center justify-between cursor-pointer ${selectRing('contactsGroupCard')}`}
+                    style={contactsGroupStyle.boxStyle}
+                  >
+                    <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: current.titleColor }}>
+                      <Users className="w-3.5 h-3.5 text-sky-600" />
+                      <span>群聊 (0)</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={contactsGroupStyle.pillButtonStyle}>
+                      + 发起群聊
+                    </span>
+                  </div>
+
+                  <div
+                    onClick={() => selectComponent('contactsFriendCard')}
+                    className={`space-y-2.5 cursor-pointer ${selectRing('contactsFriendCard')}`}
+                    style={contactsFriendStyle.boxStyle}
+                  >
+                    {[
+                      { name: '顾晴舟', sub: '粤语', color: '#4f46e5' },
+                      { name: '黎栖庭', sub: '在线 · 中文普通话', color: '#0ea5e9' },
+                    ].map(f => (
+                      <div key={f.name} className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <div
+                            className="w-8 h-8 rounded-full text-white text-xs font-bold flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: f.color }}
+                          >
+                            {f.name[0]}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold truncate" style={{ color: current.titleColor }}>
+                              {f.name} <span className="text-[10px] opacity-70">· 男</span>
+                            </div>
+                            <div className="text-[10px] opacity-80 truncate" style={{ color: current.subtitleColor }}>
+                              {f.sub}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          <span className="w-6 h-6 rounded-full flex items-center justify-center" style={contactsFriendStyle.pillButtonStyle}>
+                            <MessageCircle className="w-3 h-3" />
+                          </span>
+                          <span className="w-6 h-6 rounded-full flex items-center justify-center" style={contactsFriendStyle.pillButtonStyle}>
+                            <Phone className="w-3 h-3" />
+                          </span>
+                          <span className="w-6 h-6 rounded-full flex items-center justify-center" style={contactsFriendStyle.pillButtonStyle}>
+                            <Video className="w-3 h-3" />
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <span
-                        className="px-2 py-1 rounded-full border text-[10px]"
-                        style={{
-                          backgroundColor: `rgba(255, 255, 255, ${inputBgOpacity})`,
-                          borderColor: current.inputBorderColor || current.bubbleBorderColor,
-                          color: current.titleColor,
-                        }}
-                      >
-                        聊天
-                      </span>
-                      <span
-                        className="px-2 py-1 rounded-full border text-[10px]"
-                        style={{
-                          backgroundColor: `rgba(255, 255, 255, ${inputBgOpacity})`,
-                          borderColor: current.inputBorderColor || current.bubbleBorderColor,
-                          color: current.titleColor,
-                        }}
-                      >
-                        通话
-                      </span>
-                    </div>
+                    ))}
                   </div>
                 </div>
+
+                {renderPreviewBottomNav('contacts')}
               </div>
             )}
 
-            {/* Preview Tab 4: 朋友圈 */}
-            {previewTab === 'moments' && (
+            {/* 第3张 & 第4张：发现页（空状态 / 有动态共用 momentsTopBar + momentsCoverArea） */}
+            {(previewTab === 'moments_empty' || previewTab === 'moments') && (
               <div className="relative z-10 flex flex-col">
                 <div
-                  className="px-3 py-2 flex items-center justify-between"
-                  style={bars.topNavStyle}
+                  onClick={() => selectComponent('momentsTopBar')}
+                  className={`flex items-center justify-between cursor-pointer ${selectRing('momentsTopBar')}`}
+                  style={{ ...momentsTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
                 >
-                  <span className="font-semibold text-[14px]" style={{ color: navTextColor }}>朋友圈</span>
-                  <span
-                    className="px-2 py-0.5 rounded-full border text-[10px]"
-                    style={{
-                      ...bars.inputStyle,
-                      color: navTextColor,
-                    }}
-                  >
-                    TA发动态
-                  </span>
+                  <span className="font-bold text-sm" style={{ color: momentsTopStyle.textColor }}>朋友圈</span>
+                  <div className="flex items-center gap-1.5">
+                    {previewTab === 'moments' && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px]" style={momentsTopStyle.pillButtonStyle}>
+                        清空
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 font-medium" style={momentsTopStyle.pillButtonStyle}>
+                      <Feather className="w-2.5 h-2.5 text-sky-600" />
+                      TA 发动态
+                    </span>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={momentsTopStyle.pillButtonStyle}>
+                      <Camera className="w-3 h-3" />
+                    </span>
+                  </div>
                 </div>
-                <div className="p-2.5 space-y-2">
-                  <div
-                    className="p-3 rounded-2xl border flex items-start gap-2.5"
-                    style={{
-                      backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                      backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                      borderColor: current.bubbleBorderColor,
-                    }}
-                  >
-                    <div className="w-8 h-8 rounded-lg bg-blue-500 text-white flex items-center justify-center font-bold text-xs shrink-0">沈</div>
-                    <div className="flex-1 space-y-1.5 min-w-0">
-                      <div className="text-xs font-bold" style={{ color: current.userBubbleColor || current.titleColor }}>沈栖</div>
-                      <div className="text-[11px]" style={{ color: current.titleColor }}>夜风很软，路灯下刚好适合散步。</div>
-                      <div
-                        className="rounded-lg p-1.5 border text-[10px] flex items-center gap-1"
-                        style={{
-                          backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                          borderColor: current.bubbleBorderColor,
-                          color: current.userBubbleColor || current.titleColor,
-                        }}
-                      >
-                        <Heart className="w-3 h-3 fill-rose-500 text-rose-500" />
-                        <span>我</span>
+
+                {/* 封面区域（第3、4张共用组件 momentsCoverArea） */}
+                <div
+                  onClick={() => selectComponent('momentsCoverArea')}
+                  className={`relative h-24 overflow-hidden cursor-pointer flex items-end justify-between p-2.5 ${selectRing('momentsCoverArea')}`}
+                  style={momentsCoverStyle.boxStyle}
+                >
+                  <span className="px-2 py-0.5 rounded-full bg-black/35 text-white text-[9.5px] flex items-center gap-1">
+                    <Camera className="w-2.5 h-2.5" />
+                    更换封面
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <span className="font-bold text-xs text-white drop-shadow">椿</span>
+                    <div className="w-10 h-10 rounded-xl bg-rose-400 text-white font-bold text-xs flex items-center justify-center border-2 border-white/85">
+                      椿
+                    </div>
+                  </div>
+                </div>
+
+                {previewTab === 'moments_empty' ? (
+                  <div className="p-3">
+                    <div
+                      onClick={() => selectComponent('momentsEmptyBox')}
+                      className={`text-center text-xs cursor-pointer ${selectRing('momentsEmptyBox')}`}
+                      style={{
+                        ...momentsEmptyStyle.boxStyle,
+                        borderStyle: momentsEmptyStyle.config.borderOpacity > 0.005 ? 'dashed' : 'none',
+                        color: current.subtitleColor,
+                      }}
+                    >
+                      暂无动态
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-2.5 space-y-2">
+                    <div
+                      onClick={() => selectComponent('momentsPostCard')}
+                      className={`flex items-start gap-2.5 cursor-pointer ${selectRing('momentsPostCard')}`}
+                      style={momentsPostStyle.boxStyle}
+                    >
+                      <div className="w-8 h-8 rounded-lg bg-sky-500 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                        黎
+                      </div>
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="font-bold text-xs" style={{ color: current.userBubbleColor || current.titleColor }}>
+                          黎栖庭
+                        </div>
+                        <div className="text-[11px]" style={{ color: current.titleColor }}>
+                          买了杯热饮慢慢喝着……
+                        </div>
+                        {/* 配图框 momentsImageFrame */}
+                        <div
+                          onClick={e => {
+                            e.stopPropagation();
+                            selectComponent('momentsImageFrame');
+                          }}
+                          className={`overflow-hidden w-28 cursor-pointer ${selectRing('momentsImageFrame')}`}
+                          style={momentsImgStyle.boxStyle}
+                        >
+                          <div className="h-14 rounded-lg bg-gradient-to-br from-amber-200/80 via-orange-100/80 to-sky-200/80 flex items-center justify-center text-[10px] text-slate-700">
+                            热饮配图框
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-between text-[10px]" style={{ color: current.subtitleColor }}>
+                          <span>17:17</span>
+                          <span className="px-1.5 py-0.5 rounded bg-black/5">··</span>
+                        </div>
+                        {/* 评论条框 momentsCommentBox */}
+                        <div
+                          onClick={e => {
+                            e.stopPropagation();
+                            selectComponent('momentsCommentBox');
+                          }}
+                          className={`text-[10.5px] space-y-0.5 cursor-pointer ${selectRing('momentsCommentBox')}`}
+                          style={momentsCommentStyle.boxStyle}
+                        >
+                          <div className="flex items-center gap-1 pb-0.5 border-b border-black/10" style={{ color: current.userBubbleColor || current.titleColor }}>
+                            <Heart className="w-2.5 h-2.5 fill-rose-500 text-rose-500" />
+                            <span>椿</span>
+                          </div>
+                          <div style={{ color: current.titleColor }}>
+                            <span className="font-semibold" style={{ color: current.userBubbleColor || current.titleColor }}>黎栖庭：</span>
+                            记得趁热喝，别吹着夜风了
+                          </div>
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                )}
+
+                {renderPreviewBottomNav('moments')}
               </div>
             )}
 
-            {/* Preview Tab 5: 我的 */}
+            {/* 第5张：我的页面（每条框完全独立） */}
             {previewTab === 'me' && (
-              <div className="relative z-10 flex flex-col p-3 space-y-2.5">
-                <div className="flex flex-col items-center py-1">
-                  <div className="w-11 h-11 rounded-2xl bg-sky-500 text-white flex items-center justify-center font-bold text-base border-2 border-white/80">
-                    我
-                  </div>
-                  <div className="mt-1.5 font-bold text-xs" style={{ color: current.titleColor }}>我</div>
-                  <div className="text-[10px] opacity-75" style={{ color: current.subtitleColor }}>未眠号: wx_dream_user</div>
-                </div>
+              <div className="relative z-10 flex flex-col p-2.5 space-y-1.5">
                 <div
-                  className="rounded-2xl border divide-y divide-black/[0.04] overflow-hidden"
+                  onClick={() => selectComponent('meProfileHeader')}
+                  className={`flex flex-col items-center cursor-pointer ${selectRing('meProfileHeader')}`}
+                  style={meProfileStyle.boxStyle}
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-rose-400 text-white font-bold text-sm flex items-center justify-center border-2 border-white/85">
+                    椿
+                  </div>
+                  <div className="mt-1 font-bold text-xs" style={{ color: current.titleColor }}>椿</div>
+                  <div className="text-[10px] opacity-80" style={{ color: current.subtitleColor }}>未眠号: wx_dream_user ♥</div>
+                </div>
+
+                {[
+                  { id: 'meWalletItem' as const, label: '服务与未眠钱包', sub: '¥9999.00', styleObj: meWalletStyle, Icon: CreditCard, iconColor: 'text-emerald-600' },
+                  { id: 'meFavoritesItem' as const, label: '我的未眠收藏', sub: '3条', styleObj: meFavoritesStyle, Icon: Star, iconColor: 'text-amber-500' },
+                  { id: 'meThemeItem' as const, label: '外观与纯透明美化', sub: '自定义', styleObj: meThemeStyle, Icon: Palette, iconColor: 'text-sky-600' },
+                  { id: 'meBootSplashItem' as const, label: '开机动画设置', sub: '定制动画', styleObj: meBootSplashStyle, Icon: Layers, iconColor: 'text-fuchsia-600' },
+                  { id: 'meLibraryItem' as const, label: '库', sub: '2份资源', styleObj: meLibraryStyle, Icon: Wrench, iconColor: 'text-violet-600' },
+                  { id: 'meMemoryItem' as const, label: '长期记忆系统', sub: '5条', styleObj: meMemoryStyle, Icon: Brain, iconColor: 'text-indigo-600' },
+                  { id: 'meWorldBookItem' as const, label: '世界书', sub: '2条', styleObj: meWorldBookStyle, Icon: BookOpen, iconColor: 'text-cyan-600' },
+                  { id: 'meApiVoiceItem' as const, label: '接口与语音配置', sub: 'MiniMax · gemini', styleObj: meApiVoiceStyle, Icon: Activity, iconColor: 'text-blue-600' },
+                  { id: 'meLogsItem' as const, label: '后台运行日志', sub: '正常', styleObj: meLogsStyle, Icon: Terminal, iconColor: 'text-slate-600' },
+                  { id: 'meOtherItem' as const, label: '采样预设、备份与快捷开关', sub: '', styleObj: meOtherStyle, Icon: Sliders, iconColor: 'text-emerald-700' },
+                ].map(item => {
+                  const Icon = item.Icon;
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => selectComponent(item.id)}
+                      className={`flex items-center justify-between cursor-pointer ${selectRing(item.id)}`}
+                      style={item.styleObj.boxStyle}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Icon className={`w-3.5 h-3.5 shrink-0 ${item.iconColor}`} />
+                        <span className="text-[11px] font-medium truncate" style={{ color: current.titleColor }}>
+                          {item.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0 text-[10px]" style={{ color: current.subtitleColor }}>
+                        {item.sub && <span className="opacity-80">{item.sub}</span>}
+                        <ChevronRight className="w-3 h-3 opacity-60" />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {renderPreviewBottomNav('me')}
+              </div>
+            )}
+
+            {/* 第6张：聊天详情页 */}
+            {previewTab === 'chat' && (
+              <div className="relative z-10 flex flex-col">
+                {/* chatHeaderBar */}
+                <div
+                  onClick={() => selectComponent('chatHeaderBar')}
+                  className={`flex items-center justify-between cursor-pointer ${selectRing('chatHeaderBar')}`}
+                  style={{ ...chatHeaderStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
+                >
+                  <span className="text-[11px] flex items-center gap-0.5 font-medium" style={{ color: chatHeaderStyle.textColor }}>
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                    未眠
+                  </span>
+                  <div className="text-center">
+                    <div className="font-semibold leading-tight" style={{ color: chatHeaderStyle.textColor, fontSize: `${Math.min(16, titleFontSize)}px` }}>
+                      黎栖庭
+                    </div>
+                    <div className="opacity-75" style={{ color: current.subtitleColor, fontSize: `${Math.min(11, subtitleFontSize)}px` }}>
+                      在线
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={chatHeaderStyle.pillButtonStyle}>
+                      <MessageSquarePlus className="w-3 h-3" />
+                    </span>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={chatHeaderStyle.pillButtonStyle}>
+                      <MoreHorizontal className="w-3 h-3" />
+                    </span>
+                  </div>
+                </div>
+
+                {/* chatMessageArea */}
+                <div
+                  onClick={() => selectComponent('chatMessageArea')}
+                  className={`flex flex-col cursor-pointer ${selectRing('chatMessageArea')}`}
                   style={{
-                    backgroundColor: `rgba(255, 255, 255, ${glassOpacity})`,
-                    backdropFilter: glassBlur > 0 ? `blur(${glassBlur}px)` : undefined,
-                    borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.56)',
+                    ...chatMsgAreaStyle.boxStyle,
+                    gap: `${Math.min(18, messageGap)}px`,
                   }}
                 >
-                  {['服务与未眠钱包', '外观与纯透明美化', '接口与语音配置'].map(item => (
-                    <div key={item} className="px-3 py-2 flex items-center justify-between text-[11px]">
-                      <span className="font-medium" style={{ color: current.titleColor }}>{item}</span>
-                      <span className="opacity-50" style={{ color: current.subtitleColor }}>›</span>
+                  {/* 我方消息气泡 chatUserBubble */}
+                  <div className="flex items-end gap-2 justify-end">
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        selectComponent('chatUserBubble');
+                      }}
+                      className={`cursor-pointer ${selectRing('chatUserBubble')}`}
+                      style={{
+                        ...chatUserStyle.boxStyle,
+                        color: chatUserStyle.textColor,
+                        fontSize: `${bubbleFontSize}px`,
+                        lineHeight: bubbleLineHeight,
+                      }}
+                    >
+                      你好
                     </div>
-                  ))}
-                </div>
-                <div className="pt-0.5">
-                  <div
-                    className="h-9 rounded-full border grid grid-cols-4 items-center px-2 text-[9px]"
-                    style={bars.bottomNavStyle}
-                  >
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><MessageCircle className="w-3.5 h-3.5" />未眠</div>
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Users className="w-3.5 h-3.5" />通讯录</div>
-                    <div className="flex flex-col items-center opacity-70" style={{ color: navTextColor }}><Compass className="w-3.5 h-3.5" />发现</div>
-                    <div className="flex flex-col items-center font-semibold" style={{ color: current.userBubbleColor }}><User className="w-3.5 h-3.5" />我</div>
+                    <div className="w-7 h-7 rounded-md bg-rose-400 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                      椿
+                    </div>
+                  </div>
+
+                  {/* 对方文字气泡 + 语音条 + 表情状态卡 */}
+                  <div className="flex items-start gap-2 max-w-[90%]">
+                    <div className="w-7 h-7 rounded-md bg-sky-500 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                      黎
+                    </div>
+                    <div className="flex flex-col items-start gap-1.5">
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('chatCharBubble');
+                        }}
+                        className={`cursor-pointer ${selectRing('chatCharBubble')}`}
+                        style={{
+                          ...chatCharStyle.boxStyle,
+                          color: chatCharStyle.textColor,
+                          fontSize: `${bubbleFontSize}px`,
+                          lineHeight: bubbleLineHeight,
+                        }}
+                      >
+                        随你开心就好……
+                      </div>
+
+                      {/* 语音消息条 chatVoiceBar */}
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('chatVoiceBar');
+                        }}
+                        className={`text-[10px] flex items-center gap-1 cursor-pointer ${selectRing('chatVoiceBar')}`}
+                        style={{
+                          ...chatVoiceStyle.boxStyle,
+                          color: chatVoiceStyle.textColor,
+                        }}
+                      >
+                        <Volume2 className="w-2.5 h-2.5" />
+                        <span className="font-mono">7"</span>
+                        <span>语音</span>
+                      </button>
+
+                      {/* 表情/状态卡片 chatMemeCard */}
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('chatMemeCard');
+                        }}
+                        className={`cursor-pointer ${selectRing('chatMemeCard')}`}
+                      >
+                        <MemeStickerCard tag="彻底躺平" themeStyle={chatMemeStyle} compact />
+                      </div>
+
+                      {/* 红包预览卡片（点击跳转到底部红包调色面板） */}
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          focusSpecialCardEditor('red_packet');
+                        }}
+                        className={`w-[186px] px-2.5 py-2 cursor-pointer transition-all ${
+                          specialCardTab === 'red_packet' ? 'ring-2 ring-rose-400 ring-offset-1 ring-offset-transparent' : ''
+                        }`}
+                        style={chatPreviewRedPacket.cardStyle}
+                        title="点击调节红包颜色、文字与透明模糊"
+                      >
+                        <div className="flex items-center gap-2">
+                          <div
+                            className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0"
+                            style={{ ...chatPreviewRedPacket.iconBoxStyle, color: chatPreviewRedPacket.iconTextColor }}
+                          >
+                            {specialPreviewStatus === 'rejected' ? <RotateCcw className="w-3.5 h-3.5" /> : '🧧'}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="font-bold text-[11px] truncate">恭喜发财，大吉大利</div>
+                            <div className="text-[9.5px] opacity-85 truncate">
+                              {specialPreviewStatus === 'done'
+                                ? '已存入零钱 · ¥88.00'
+                                : specialPreviewStatus === 'rejected'
+                                ? '你已拒收该红包'
+                                : '点击拆开或拒收'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="mt-1 pt-1 border-t border-current/15 flex items-center justify-between text-[9px] opacity-80">
+                          <span>微信红包</span>
+                          <span>
+                            {specialPreviewStatus === 'done' ? '已领取' : specialPreviewStatus === 'rejected' ? '已退回' : '待领取'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 我方转账卡片（点击跳转到底部转账调色面板） */}
+                  <div className="flex items-end gap-2 justify-end">
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        focusSpecialCardEditor('transfer');
+                      }}
+                      className={`w-[186px] px-2.5 py-2 cursor-pointer transition-all ${
+                        specialCardTab === 'transfer' ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-transparent' : ''
+                      }`}
+                      style={chatPreviewTransfer.cardStyle}
+                      title="点击调节转账颜色、文字与透明模糊"
+                    >
+                      <div className="flex items-center gap-2">
+                        <div
+                          className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0"
+                          style={{ ...chatPreviewTransfer.iconBoxStyle, color: chatPreviewTransfer.iconTextColor }}
+                        >
+                          {specialPreviewStatus === 'rejected' ? (
+                            <RotateCcw className="w-3.5 h-3.5" />
+                          ) : specialPreviewStatus === 'done' ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            '¥'
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold font-mono tabular-nums">¥ 520.00</div>
+                          <div className="text-[9.5px] opacity-90 truncate">
+                            {specialPreviewStatus === 'done'
+                              ? '对方已收款'
+                              : specialPreviewStatus === 'rejected'
+                              ? '对方已退回'
+                              : '给你买热饮'}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mt-1 pt-1 border-t border-current/15 flex items-center justify-between text-[9px] opacity-80">
+                        <span>微信转账</span>
+                        <span>
+                          {specialPreviewStatus === 'done' ? '已收款' : specialPreviewStatus === 'rejected' ? '已退回' : '待对方确认'}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="w-7 h-7 rounded-md bg-rose-400 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                      椿
+                    </div>
                   </div>
                 </div>
+
+                {/* chatInputBar */}
+                <div
+                  onClick={() => selectComponent('chatInputBar')}
+                  className={`px-2.5 pb-2 pt-1 flex items-center gap-1.5 cursor-pointer ${selectRing('chatInputBar')}`}
+                >
+                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={chatInputStyle.pillButtonStyle}>
+                    <Mic className="w-3.5 h-3.5" />
+                  </span>
+                  <div
+                    className="flex-1 min-h-7 flex items-center text-[11px]"
+                    style={{
+                      ...chatInputStyle.boxStyle,
+                      color: current.placeholderColor || chatInputStyle.textColor,
+                    }}
+                  >
+                    发消息...
+                  </div>
+                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={chatInputStyle.pillButtonStyle}>
+                    <Smile className="w-3.5 h-3.5" />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      setPreviewToolboxOpen(v => !v);
+                    }}
+                    className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
+                    style={chatInputStyle.pillButtonStyle}
+                    title="展开或收起功能面板预览"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* chatToolboxPanel */}
+                {previewToolboxOpen && (
+                  <div
+                    onClick={() => selectComponent('chatToolboxPanel')}
+                    className={`mx-2.5 mb-2.5 grid grid-cols-5 gap-2 cursor-pointer ${selectRing('chatToolboxPanel')}`}
+                    style={{
+                      ...chatToolboxStyle.boxStyle,
+                      color: chatToolboxStyle.textColor,
+                    }}
+                  >
+                    {[
+                      { label: '照片', Icon: ImageIcon },
+                      { label: '要TA发语音', Icon: Volume2 },
+                      { label: '语音通话', Icon: Phone },
+                      { label: '视频通话', Icon: Video },
+                      { label: '红包', text: '🧧' },
+                      { label: '转账', text: '¥' },
+                      { label: '一起听音乐', Icon: Music },
+                      { label: '库', Icon: Wrench },
+                      { label: '小说模式', Icon: BookOpen },
+                      { label: '打开思考链', Icon: Brain },
+                    ].map(btn => {
+                      const Icon = btn.Icon;
+                      return (
+                        <div key={btn.label} className="flex flex-col items-center gap-1">
+                          <div
+                            className="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold"
+                            style={chatToolboxStyle.pillButtonStyle}
+                          >
+                            {Icon ? <Icon className="w-3.5 h-3.5" /> : btn.text}
+                          </div>
+                          <span className="text-[9px] text-center leading-tight truncate max-w-full" style={{ color: chatToolboxStyle.textColor }}>
+                            {btn.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
 
-        {/* 1. 纯透明与全界面/所有栏不透明度、模糊度独立调节 */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3.5">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-800">
-              <Droplets className="w-4 h-4 text-sky-600" />
-              <span>纯透明与所有栏的不透明度 / 模糊度</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={handlePureTransparentPreset}
-                className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-semibold cursor-pointer"
-              >
-                全透明 0%
-              </button>
-              <button
-                type="button"
-                onClick={() => handleFrostedPreset('light')}
-                className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-semibold cursor-pointer"
-              >
-                清透磨砂
-              </button>
-              <button
-                type="button"
-                onClick={() => handleFrostedPreset('soft')}
-                className="px-2 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[10px] font-semibold cursor-pointer"
-              >
-                柔雾玻璃
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            {/* 卡片 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">界面卡片不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(glassOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.95}
-                step={0.02}
-                value={glassOpacity}
-                onChange={e => {
-                  const val = Number(e.target.value);
-                  applyUpdate({ glassOpacity: val, glassBgColor: `rgba(255, 255, 255, ${val})`, pureTransparent: val === 0 });
-                }}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">界面卡片模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{glassBlur}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={32}
-                step={1}
-                value={glassBlur}
-                onChange={e => applyUpdate({ glassBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            {/* 聊天气泡 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">聊天气泡不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(bubbleOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1.0}
-                step={0.02}
-                value={bubbleOpacity}
-                onChange={e => applyUpdate({ bubbleGlassOpacity: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">气泡背景模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{bubbleBlur}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={28}
-                step={1}
-                value={bubbleBlur}
-                onChange={e => applyUpdate({ bubbleBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            {/* 顶栏 & 底部导航栏 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">顶栏/导航栏不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(navBgOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.95}
-                step={0.02}
-                value={navBgOpacity}
-                onChange={e => applyUpdate({ navBgOpacity: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">顶栏/导航栏模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{navBlurPx}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={32}
-                step={1}
-                value={navBlurPx}
-                onChange={e => applyUpdate({ navBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            {/* 输入框与搜索栏 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">输入/搜索栏不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(inputBgOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.95}
-                step={0.02}
-                value={inputBgOpacity}
-                onChange={e => applyUpdate({ inputBgOpacity: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">输入/搜索栏模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{inputBlurPx}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={32}
-                step={1}
-                value={inputBlurPx}
-                onChange={e => applyUpdate({ inputBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            {/* 确认应用栏 & 底栏 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">确认栏/底栏不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(actionBarOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.98}
-                step={0.02}
-                value={actionBarOpacity}
-                onChange={e => applyUpdate({ actionBarOpacity: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">确认栏/底栏模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{actionBarBlurPx}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={32}
-                step={1}
-                value={actionBarBlurPx}
-                onChange={e => applyUpdate({ actionBarBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            {/* 工具抽屉 & 悬浮音乐栏 */}
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">工具抽屉/浮栏不透明度:</span>
-                <span className="font-mono font-bold text-sky-600">{Math.round(toolbarOpacity * 100)}%</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={0.98}
-                step={0.02}
-                value={toolbarOpacity}
-                onChange={e => applyUpdate({ toolbarOpacity: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">工具抽屉/浮栏模糊度:</span>
-                <span className="font-mono font-bold text-sky-600">{toolbarBlurPx}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={32}
-                step={1}
-                value={toolbarBlurPx}
-                onChange={e => applyUpdate({ toolbarBlurPx: Number(e.target.value) })}
-                className="w-full accent-sky-600 cursor-pointer"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 2. APP 尺寸、内边距与外观圆角定制 */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3.5">
+        {/* 1. 按框体独立精调面板（每个框体单独保存、互不联动） */}
+        <div className="p-3.5 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-3">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-800">
-              <Maximize2 className="w-4 h-4 text-indigo-600" />
-              <span>APP 尺寸、内边距与外观圆角</span>
+            <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800">
+              <Sliders className="w-4 h-4 text-sky-600" />
+              <span>按界面组件独立精调（互不串联）</span>
             </div>
-            <span className="text-[10px] text-slate-500">外边距与边框自适应屏幕</span>
+            <button
+              type="button"
+              onClick={() => handleResetSingleComponent(selectedId)}
+              className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-medium cursor-pointer"
+            >
+              重置当前框
+            </button>
           </div>
 
+          {/* 所属页面分组 */}
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
+            {THEME_COMPONENT_GROUPS.map(g => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => {
+                  setActiveGroup(g.id);
+                  setPreviewTab(g.previewTab);
+                  const first = THEME_COMPONENT_META.find(m => m.group === g.id);
+                  if (first) setSelectedId(first.id);
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
+                  activeGroup === g.id
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 组内独立组件列表 */}
+          <div className="flex flex-wrap gap-1.5">
+            {groupComponents.map(m => (
+              <button
+                key={m.id}
+                type="button"
+                onClick={() => selectComponent(m.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-medium border cursor-pointer transition-all ${
+                  selectedId === m.id
+                    ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                    : 'bg-white text-slate-700 border-slate-200 hover:border-sky-300'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 当前组件说明 + 同步小工具 */}
+          <div className="p-2.5 rounded-2xl bg-sky-50/75 border border-sky-100 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-xs font-bold text-slate-800">{selectedMeta.label}</div>
+              <span className="text-[10px] font-mono text-sky-700">
+                透{Math.round(selectedCfg.bgOpacity * 100)}% · 糊{selectedCfg.blurPx}px · 框{Math.round(selectedCfg.borderOpacity * 100)}%
+              </span>
+            </div>
+            <div className="text-[11px] text-slate-600">{selectedMeta.desc}</div>
+            {ME_ITEM_IDS.includes(selectedId) && (
+              <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={handleCopyMeRowStyleToAllMeItems}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-sky-200 hover:bg-sky-100 text-sky-700 text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
+                >
+                  <Copy className="w-3 h-3" />
+                  <span>一键复制到「我」页其余条目</span>
+                </button>
+                {copyToast && <span className="text-[10px] text-emerald-700 font-medium">{copyToast}</span>}
+              </div>
+            )}
+          </div>
+
+          {/* 独立组件参数滑块 */}
           <div className="grid grid-cols-2 gap-3">
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">APP 宽度 (桌面端):</span>
-                <span className="font-mono font-bold text-indigo-600">{current.appWidthPx ?? 420}px</span>
-              </div>
-              <input
-                type="range"
-                min={320}
-                max={520}
-                step={4}
-                value={current.appWidthPx ?? 420}
-                onChange={e => applyUpdate({ appWidthPx: Number(e.target.value) })}
-                className="w-full accent-indigo-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">APP 高度比例:</span>
-                <span className="font-mono font-bold text-indigo-600">{current.appHeightVh ?? 92}vh</span>
-              </div>
-              <input
-                type="range"
-                min={65}
-                max={100}
-                step={1}
-                value={current.appHeightVh ?? 92}
-                onChange={e => applyUpdate({ appHeightVh: Number(e.target.value) })}
-                className="w-full accent-indigo-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">内容内边距:</span>
-                <span className="font-mono font-bold text-indigo-600">{current.appContentPaddingPx ?? 5}px</span>
+                <span className="text-slate-600">背景不透明度:</span>
+                <span className="font-mono font-bold text-sky-600">{Math.round(selectedCfg.bgOpacity * 100)}%</span>
               </div>
               <input
                 type="range"
                 min={0}
-                max={24}
-                step={1}
-                value={current.appContentPaddingPx ?? 5}
-                onChange={e => applyUpdate({ appContentPaddingPx: Number(e.target.value) })}
-                className="w-full accent-indigo-600 cursor-pointer"
+                max={1}
+                step={0.02}
+                value={selectedCfg.bgOpacity}
+                onChange={e => updateComponent(selectedId, { bgOpacity: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
               />
             </div>
 
             <div>
               <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">机身圆角 (桌面端):</span>
-                <span className="font-mono font-bold text-indigo-600">{current.appRadiusPx ?? 40}px</span>
+                <span className="text-slate-600">背景模糊程度:</span>
+                <span className="font-mono font-bold text-sky-600">{selectedCfg.blurPx}px</span>
               </div>
               <input
                 type="range"
                 min={0}
-                max={54}
-                step={2}
-                value={current.appRadiusPx ?? 40}
-                onChange={e => applyUpdate({ appRadiusPx: Number(e.target.value) })}
-                className="w-full accent-indigo-600 cursor-pointer"
+                max={32}
+                step={1}
+                value={selectedCfg.blurPx}
+                onChange={e => updateComponent(selectedId, { blurPx: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
               />
             </div>
+
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">边框不透明度:</span>
+                <span className="font-mono font-bold text-sky-600">{Math.round(selectedCfg.borderOpacity * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={1}
+                step={0.02}
+                value={selectedCfg.borderOpacity}
+                onChange={e => updateComponent(selectedId, { borderOpacity: Number(e.target.value) })}
+                className="w-full accent-sky-600 cursor-pointer"
+              />
+            </div>
+
+            {selectedMeta.supportsRadius && (
+              <div>
+                <div className="flex justify-between text-[11px] mb-1">
+                  <span className="text-slate-600">圆角大小:</span>
+                  <span className="font-mono font-bold text-sky-600">{selectedCfg.radiusPx ?? 16}px</span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={selectedMeta.maxRadius}
+                  step={1}
+                  value={selectedCfg.radiusPx ?? 16}
+                  onChange={e => updateComponent(selectedId, { radiusPx: Number(e.target.value) })}
+                  className="w-full accent-sky-600 cursor-pointer"
+                />
+              </div>
+            )}
+
+            {selectedMeta.supportsPadding && (
+              <>
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span className="text-slate-600">左右内边距:</span>
+                    <span className="font-mono font-bold text-sky-600">{selectedCfg.paddingX ?? 12}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={selectedMeta.maxPaddingX}
+                    step={1}
+                    value={selectedCfg.paddingX ?? 12}
+                    onChange={e => updateComponent(selectedId, { paddingX: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </div>
+                <div>
+                  <div className="flex justify-between text-[11px] mb-1">
+                    <span className="text-slate-600">上下内边距:</span>
+                    <span className="font-mono font-bold text-sky-600">{selectedCfg.paddingY ?? 8}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={selectedMeta.maxPaddingY}
+                    step={1}
+                    value={selectedCfg.paddingY ?? 8}
+                    onChange={e => updateComponent(selectedId, { paddingY: Number(e.target.value) })}
+                    className="w-full accent-sky-600 cursor-pointer"
+                  />
+                </div>
+              </>
+            )}
           </div>
 
-          <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-slate-600">手机外框颜色</span>
-            <div className="flex items-center gap-2">
+          {/* 当前组件专属色彩 */}
+          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">当前框底色</label>
               <input
                 type="color"
-                value={toHexColor(current.appBorderColor, '#1e232e')}
-                onChange={e => applyUpdate({ appBorderColor: e.target.value })}
-                className="w-10 h-7 rounded-lg border border-slate-200 cursor-pointer p-0.5"
+                value={toHexColor(selectedCfg.bgColor, selectedMeta.defaultBgColor)}
+                onChange={e => updateComponent(selectedId, { bgColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
               />
-              <span className="text-[11px] font-mono text-slate-500">{current.appBorderColor || '#1e232e'}</span>
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">当前框边框色</label>
+              <input
+                type="color"
+                value={toHexColor(selectedCfg.borderColor, selectedMeta.defaultBorderColor)}
+                onChange={e => updateComponent(selectedId, { borderColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">当前框文字色</label>
+              <input
+                type="color"
+                value={toHexColor(selectedCfg.textColor || selectedResolved.textColor, '#1e293b')}
+                onChange={e => updateComponent(selectedId, { textColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
             </div>
           </div>
         </div>
 
-        {/* 3. 文字字号、行距与气泡排版调节 */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3.5">
+        {/* 2. 一键全组件预设 */}
+        <div className="p-3.5 rounded-3xl bg-white/80 border border-white/90 shadow-sm flex items-center justify-between gap-2 flex-wrap">
           <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-800">
-            <Type className="w-4 h-4 text-emerald-600" />
-            <span>文字大小、气泡尺寸与间距</span>
+            <Droplets className="w-4 h-4 text-sky-600" />
+            <span>全局快速预设</span>
           </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">标题字号:</span>
-                <span className="font-mono font-bold text-emerald-600">{titleFontSize}px</span>
-              </div>
-              <input
-                type="range"
-                min={12}
-                max={22}
-                step={1}
-                value={titleFontSize}
-                onChange={e => applyUpdate({ titleFontSizePx: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">时间/小字字号:</span>
-                <span className="font-mono font-bold text-emerald-600">{subtitleFontSize}px</span>
-              </div>
-              <input
-                type="range"
-                min={9}
-                max={15}
-                step={0.5}
-                value={subtitleFontSize}
-                onChange={e => applyUpdate({ subtitleFontSizePx: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">聊天正文字号:</span>
-                <span className="font-mono font-bold text-emerald-600">{bubbleFontSize}px</span>
-              </div>
-              <input
-                type="range"
-                min={11}
-                max={19}
-                step={0.5}
-                value={bubbleFontSize}
-                onChange={e => applyUpdate({ bubbleFontSizePx: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">正文行高:</span>
-                <span className="font-mono font-bold text-emerald-600">{bubbleLineHeight.toFixed(2)}</span>
-              </div>
-              <input
-                type="range"
-                min={1.2}
-                max={2.0}
-                step={0.05}
-                value={bubbleLineHeight}
-                onChange={e => applyUpdate({ bubbleLineHeight: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">气泡左右内距:</span>
-                <span className="font-mono font-bold text-emerald-600">{bubblePadX}px</span>
-              </div>
-              <input
-                type="range"
-                min={6}
-                max={26}
-                step={1}
-                value={bubblePadX}
-                onChange={e => applyUpdate({ bubblePaddingX: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">气泡上下内距:</span>
-                <span className="font-mono font-bold text-emerald-600">{bubblePadY}px</span>
-              </div>
-              <input
-                type="range"
-                min={3}
-                max={16}
-                step={1}
-                value={bubblePadY}
-                onChange={e => applyUpdate({ bubblePaddingY: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">消息条间隔:</span>
-                <span className="font-mono font-bold text-emerald-600">{messageGap}px</span>
-              </div>
-              <input
-                type="range"
-                min={4}
-                max={28}
-                step={1}
-                value={messageGap}
-                onChange={e => applyUpdate({ messageGapPx: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
-
-            <div>
-              <div className="flex justify-between text-[11px] mb-1">
-                <span className="text-slate-600">气泡圆角大小:</span>
-                <span className="font-mono font-bold text-emerald-600">{current.bubbleBorderRadius}px</span>
-              </div>
-              <input
-                type="range"
-                min={4}
-                max={32}
-                step={1}
-                value={current.bubbleBorderRadius}
-                onChange={e => applyUpdate({ bubbleBorderRadius: Number(e.target.value) })}
-                className="w-full accent-emerald-600 cursor-pointer"
-              />
-            </div>
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <button
+              type="button"
+              onClick={handlePureTransparentPreset}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold cursor-pointer"
+            >
+              全透明 0%
+            </button>
+            <button
+              type="button"
+              onClick={() => handleFrostedPreset('light')}
+              className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-[11px] font-semibold cursor-pointer"
+            >
+              清透磨砂
+            </button>
+            <button
+              type="button"
+              onClick={() => handleFrostedPreset('soft')}
+              className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-semibold cursor-pointer"
+            >
+              柔雾玻璃
+            </button>
           </div>
         </div>
 
-        {/* 4. 背景底色（纯色 / 渐变） */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3">
+        {/* 3. 背景层设置（单独一层，不与任何卡片/气泡混用） */}
+        <div className="p-4 rounded-3xl bg-white/80 border border-white/90 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-              <Palette className="w-4 h-4 text-sky-500" />
-              背景底色（纯色 / 渐变）
+            <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+              <ImageIcon className="w-4 h-4 text-sky-600" />
+              背景层设置（独立底图/底色，不混用）
             </span>
             <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
               <button
@@ -1129,8 +1326,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     gradientAngle: current.gradientAngle ?? 135,
                   })
                 }
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                  current.bgColorMode !== 'solid' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                  current.backgroundMode !== 'image' && current.bgColorMode !== 'solid'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500'
                 }`}
               >
                 多色渐变
@@ -1146,8 +1345,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     backgroundColor: solid,
                   });
                 }}
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                  current.bgColorMode === 'solid' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                  current.backgroundMode !== 'image' && current.bgColorMode === 'solid'
+                    ? 'bg-white text-slate-900 shadow-2xs'
+                    : 'text-slate-500'
                 }`}
               >
                 纯色
@@ -1186,7 +1387,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               />
             </div>
           ) : (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="text-[11px] text-slate-500 block mb-1">起始色</label>
@@ -1194,7 +1395,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     type="color"
                     value={toHexColor(current.gradientStart, '#cde7ff')}
                     onChange={e => updateGradientPart({ gradientStart: e.target.value })}
-                    className="w-full h-9 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
                   />
                 </div>
                 <div>
@@ -1203,7 +1404,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     type="color"
                     value={toHexColor(current.gradientMid, '#f6d5f7')}
                     onChange={e => updateGradientPart({ gradientMid: e.target.value })}
-                    className="w-full h-9 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
                   />
                 </div>
                 <div>
@@ -1212,11 +1413,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     type="color"
                     value={toHexColor(current.gradientEnd, '#d2dbff')}
                     onChange={e => updateGradientPart({ gradientEnd: e.target.value })}
-                    className="w-full h-9 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
                   />
                 </div>
               </div>
-
               <div>
                 <div className="flex justify-between text-[11px] text-slate-500 mb-1">
                   <span>渐变角度:</span>
@@ -1234,399 +1434,19 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               </div>
             </div>
           )}
-        </div>
 
-        {/* 5. 全自由配色（文字、气泡、输入框、导航、描边） */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3">
-          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-700">
-            <Sliders className="w-4 h-4 text-sky-600" />
-            <span>文字、气泡、输入框与描边色彩</span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">我方气泡底色</label>
-              <input
-                type="color"
-                value={toHexColor(current.userBubbleColor, '#6384f7')}
-                onChange={e => applyUpdate({ userBubbleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">我方文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.bubbleTextColor, '#1e293b')}
-                onChange={e => applyUpdate({ bubbleTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">对方气泡底色</label>
-              <input
-                type="color"
-                value={toHexColor(current.charBubbleColor, '#ffffff')}
-                onChange={e => applyUpdate({ charBubbleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">对方文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.charBubbleTextColor, '#1e293b')}
-                onChange={e => applyUpdate({ charBubbleTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">气泡描边色</label>
-              <input
-                type="color"
-                value={toHexColor(current.bubbleBorderColor, '#ffffff')}
-                onChange={e => applyUpdate({ bubbleBorderColor: hexToRgba(e.target.value, 0.56) })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">标题文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.titleColor, '#1e293b')}
-                onChange={e => applyUpdate({ titleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">时间/小字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.subtitleColor, '#475569')}
-                onChange={e => applyUpdate({ subtitleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">输入框底色</label>
-              <input
-                type="color"
-                value={toHexColor(current.inputBgColor, '#ffffff')}
-                onChange={e => applyUpdate({ inputBgColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">输入框文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.inputTextColor, '#1e293b')}
-                onChange={e => applyUpdate({ inputTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">输入框边框色</label>
-              <input
-                type="color"
-                value={toHexColor(current.inputBorderColor, '#ffffff')}
-                onChange={e => applyUpdate({ inputBorderColor: hexToRgba(e.target.value, 0.56) })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">占位提示字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.placeholderColor, '#64748b')}
-                onChange={e => applyUpdate({ placeholderColor: hexToRgba(e.target.value, 0.72) })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">导航栏底色</label>
-              <input
-                type="color"
-                value={toHexColor(navBgColor, '#ffffff')}
-                onChange={e => applyUpdate({ navBgColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">导航栏文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.navTextColor, '#334155')}
-                onChange={e => applyUpdate({ navTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏底色</label>
-              <input
-                type="color"
-                value={toHexColor(actionBarBgColor, '#ffffff')}
-                onChange={e => applyUpdate({ actionBarBgColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏文字色</label>
-              <input
-                type="color"
-                value={toHexColor(actionBarTextColor, '#1e293b')}
-                onChange={e => applyUpdate({ actionBarTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">确认/底栏描边色</label>
-              <input
-                type="color"
-                value={toHexColor(actionBarBorderColor, '#ffffff')}
-                onChange={e => applyUpdate({ actionBarBorderColor: hexToRgba(e.target.value, 0.56) })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">引用竖线色</label>
-              <input
-                type="color"
-                value={toHexColor(current.quoteLineColor, '#94a3b8')}
-                onChange={e => applyUpdate({ quoteLineColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">引用人名色</label>
-              <input
-                type="color"
-                value={toHexColor(current.quoteSenderColor, '#1e293b')}
-                onChange={e => applyUpdate({ quoteSenderColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">引用正文色</label>
-              <input
-                type="color"
-                value={toHexColor(current.quoteTextColor, '#334155')}
-                onChange={e => applyUpdate({ quoteTextColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* 5.5 红包外观定制（经典 / 纯透明 / 自定义配色） */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
-              <Palette className="w-4 h-4 text-rose-500" />
-              红包外观模式与配色
-            </span>
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
-              {([
-                { id: 'classic', label: '经典微信' },
-                { id: 'transparent', label: '纯透明' },
-                { id: 'custom', label: '自定义' },
-              ] as const).map(opt => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() =>
-                    applyUpdate({
-                      redPacketMode: opt.id,
-                      ...(opt.id === 'transparent'
-                        ? {
-                            redPacketGlassOpacity: current.redPacketMode === 'transparent' ? current.redPacketGlassOpacity ?? 0 : 0,
-                            redPacketTextColor: current.redPacketTextColor === '#ffffff' ? (current.titleColor || '#1e293b') : current.redPacketTextColor,
-                          }
-                        : opt.id === 'classic'
-                        ? {
-                            redPacketBgColor: '#fa9d3b',
-                            redPacketAccentColor: '#f44b42',
-                            redPacketTextColor: '#ffffff',
-                            redPacketGlassOpacity: 1,
-                          }
-                        : {
-                            redPacketGlassOpacity: (current.redPacketGlassOpacity ?? 0) < 0.2 ? 0.92 : current.redPacketGlassOpacity,
-                          }),
-                    })
-                  }
-                  className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
-                    (current.redPacketMode || 'classic') === opt.id
-                      ? 'bg-white text-slate-900 shadow-2xs'
-                      : 'text-slate-500'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2.5">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">红包底色</label>
-              <input
-                type="color"
-                value={toHexColor(current.redPacketBgColor, '#fa9d3b')}
-                onChange={e =>
-                  applyUpdate({
-                    redPacketBgColor: e.target.value,
-                    redPacketMode: current.redPacketMode === 'transparent' ? 'transparent' : 'custom',
-                  })
-                }
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">封口/点缀色</label>
-              <input
-                type="color"
-                value={toHexColor(current.redPacketAccentColor, '#f44b42')}
-                onChange={e =>
-                  applyUpdate({
-                    redPacketAccentColor: e.target.value,
-                    redPacketMode: current.redPacketMode === 'transparent' ? 'transparent' : 'custom',
-                  })
-                }
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">红包文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.redPacketTextColor, current.redPacketMode === 'transparent' ? (current.titleColor || '#1e293b') : '#ffffff')}
-                onChange={e =>
-                  applyUpdate({
-                    redPacketTextColor: e.target.value,
-                    redPacketMode: current.redPacketMode === 'transparent' ? 'transparent' : 'custom',
-                  })
-                }
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <div className="flex justify-between text-[11px] text-slate-500 mb-1">
-                <span>红包透明度:</span>
-                <span className="font-mono font-bold text-rose-500">
-                  {Math.round((current.redPacketGlassOpacity ?? (current.redPacketMode === 'transparent' ? 0 : 1)) * 100)}%
-                </span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.02}
-                value={current.redPacketGlassOpacity ?? (current.redPacketMode === 'transparent' ? 0 : 1)}
-                onChange={e => applyUpdate({ redPacketGlassOpacity: Number(e.target.value) })}
-                className="w-full accent-rose-500 cursor-pointer"
-              />
-            </div>
-            <div>
-              <div className="flex justify-between text-[11px] text-slate-500 mb-1">
-                <span>红包背景模糊:</span>
-                <span className="font-mono font-bold text-rose-500">{current.redPacketBlurPx ?? 0}px</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={24}
-                step={1}
-                value={current.redPacketBlurPx ?? 0}
-                onChange={e => applyUpdate({ redPacketBlurPx: Number(e.target.value) })}
-                className="w-full accent-rose-500 cursor-pointer"
-              />
-            </div>
-          </div>
-
-          {/* 红包卡片样式即时预览 */}
-          {(() => {
-            const rpMode = current.redPacketMode || 'classic';
-            const rpOpacity = rpMode === 'classic' ? 1 : (current.redPacketGlassOpacity ?? (rpMode === 'transparent' ? 0 : 0.92));
-            const rpBlur = current.redPacketBlurPx ?? 0;
-            const rpBg = rpMode === 'classic' ? '#fa9d3b' : (current.redPacketBgColor || '#fa9d3b');
-            const rpAccent = rpMode === 'classic' ? '#f44b42' : (current.redPacketAccentColor || '#f44b42');
-            const rpText = rpMode === 'classic' ? '#ffffff' : (current.redPacketTextColor || (rpMode === 'transparent' ? (current.titleColor || '#1e293b') : '#ffffff'));
-            return (
-              <div
-                className="rounded-2xl p-2.5 relative overflow-hidden"
-                style={{
-                  background:
-                    current.backgroundMode === 'image' && current.backgroundImage
-                      ? `url(${current.backgroundImage}) center/cover`
-                      : current.backgroundColor,
-                }}
-              >
-                <div
-                  className="w-[62%] max-w-[206px] mx-auto px-3 py-2 rounded-2xl border shadow-sm"
-                  style={{
-                    backgroundColor: hexToRgba(rpBg, rpOpacity),
-                    color: rpText,
-                    borderColor: current.bubbleBorderColor || 'rgba(255,255,255,0.45)',
-                    ...(rpBlur > 0 ? { backdropFilter: `blur(${rpBlur}px)`, WebkitBackdropFilter: `blur(${rpBlur}px)` } : {}),
-                  }}
-                >
-                  <div className="flex items-center gap-2.5">
-                    <div
-                      className="w-8 h-8 rounded-lg flex items-center justify-center text-sm shrink-0"
-                      style={{
-                        backgroundColor: rpMode === 'transparent' ? hexToRgba(rpAccent, Math.max(0.2, rpOpacity)) : rpAccent,
-                      }}
-                    >
-                      🧧
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-bold text-xs truncate">恭喜发财，大吉大利</div>
-                      <div className="text-[10px] opacity-80">点击拆开或拒收</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-
-        {/* 6. 上传自定义背景图片壁纸 */}
-        <div className="p-4 rounded-3xl bg-white/75 border border-white/85 shadow-sm space-y-3">
-          <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+          <label className="w-full py-2.5 rounded-xl border-2 border-dashed border-slate-200 hover:border-sky-400 bg-slate-50 flex items-center justify-center gap-2 cursor-pointer transition-colors">
             <ImageIcon className="w-4 h-4 text-slate-500" />
-            上传自定义背景图片壁纸
-          </label>
-
-          <label className="w-full py-3 rounded-xl border-2 border-dashed border-slate-200 hover:border-sky-400 bg-slate-50 flex flex-col items-center justify-center cursor-pointer transition-colors group">
-            <ImageIcon className="w-6 h-6 text-slate-400 group-hover:text-sky-500 transition-colors mb-1" />
-            <span className="text-xs font-medium text-slate-600 group-hover:text-sky-600">
-              {current.backgroundImage ? '点击更换新背景图片' : '从本地相册选择背景图片'}
+            <span className="text-xs font-medium text-slate-600">
+              {current.backgroundImage ? '更换自定义背景壁纸图片' : '从相册上传背景壁纸图片'}
             </span>
             <input type="file" accept="image/*" onChange={handleImageUpload} className="hidden" />
           </label>
 
           {current.backgroundImage && (
-            <div className="space-y-3 pt-1">
+            <div className="space-y-2.5 pt-1">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-sky-700 font-medium">已上传背景壁纸（下方实时预览）</span>
+                <span className="text-xs text-sky-700 font-medium">已启用图片壁纸</span>
                 <button
                   type="button"
                   onClick={() => applyUpdate({ backgroundImage: '', backgroundMode: 'color' })}
@@ -1635,33 +1455,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   移除壁纸，切回底色
                 </button>
               </div>
-
-              {/* 上传壁纸实时缩略图预览卡片 */}
-              <div className="relative h-36 rounded-2xl overflow-hidden border border-slate-200 shadow-inner">
-                <img
-                  src={current.backgroundImage}
-                  alt="上传壁纸预览"
-                  className="w-full h-full object-cover"
-                  style={{
-                    filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
-                    transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
-                  }}
-                />
-                {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
-                  <div
-                    className="absolute inset-0 pointer-events-none"
-                    style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
-                  />
-                )}
-                <div className="absolute right-2.5 bottom-2 px-2 py-0.5 rounded-full bg-black/45 text-white text-[10px] backdrop-blur-xs">
-                  模糊 {current.wallpaperBlurPx ?? 0}px · 遮罩 {Math.round((current.wallpaperOverlayOpacity ?? 0) * 100)}%
-                </div>
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <div className="flex justify-between text-[11px] text-slate-500 mb-1">
-                    <span>壁纸模糊:</span>
+                    <span>壁纸自身模糊:</span>
                     <span className="font-mono">{current.wallpaperBlurPx ?? 0}px</span>
                   </div>
                   <input
@@ -1693,26 +1490,726 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             </div>
           )}
         </div>
+
+        {/* 4. 全局文字字号、行距、消息间距与引用色彩 */}
+        <div className="p-4 rounded-3xl bg-white/80 border border-white/90 shadow-sm space-y-3">
+          <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-800">
+            <Type className="w-4 h-4 text-emerald-600" />
+            <span>全局文字字号、间距与通用配色</span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">标题字号:</span>
+                <span className="font-mono font-bold text-emerald-600">{titleFontSize}px</span>
+              </div>
+              <input
+                type="range"
+                min={12}
+                max={22}
+                step={1}
+                value={titleFontSize}
+                onChange={e => applyUpdate({ titleFontSizePx: Number(e.target.value) })}
+                className="w-full accent-emerald-600 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">时间/小字字号:</span>
+                <span className="font-mono font-bold text-emerald-600">{subtitleFontSize}px</span>
+              </div>
+              <input
+                type="range"
+                min={9}
+                max={15}
+                step={0.5}
+                value={subtitleFontSize}
+                onChange={e => applyUpdate({ subtitleFontSizePx: Number(e.target.value) })}
+                className="w-full accent-emerald-600 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">聊天正文字号:</span>
+                <span className="font-mono font-bold text-emerald-600">{bubbleFontSize}px</span>
+              </div>
+              <input
+                type="range"
+                min={11}
+                max={19}
+                step={0.5}
+                value={bubbleFontSize}
+                onChange={e => applyUpdate({ bubbleFontSizePx: Number(e.target.value) })}
+                className="w-full accent-emerald-600 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">正文行高:</span>
+                <span className="font-mono font-bold text-emerald-600">{bubbleLineHeight.toFixed(2)}</span>
+              </div>
+              <input
+                type="range"
+                min={1.2}
+                max={2.0}
+                step={0.05}
+                value={bubbleLineHeight}
+                onChange={e => applyUpdate({ bubbleLineHeight: Number(e.target.value) })}
+                className="w-full accent-emerald-600 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">消息条间隔:</span>
+                <span className="font-mono font-bold text-emerald-600">{messageGap}px</span>
+              </div>
+              <input
+                type="range"
+                min={4}
+                max={28}
+                step={1}
+                value={messageGap}
+                onChange={e => applyUpdate({ messageGapPx: Number(e.target.value) })}
+                className="w-full accent-emerald-600 cursor-pointer"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">全局主文字色</label>
+              <input
+                type="color"
+                value={toHexColor(current.titleColor, '#1e293b')}
+                onChange={e => applyUpdate({ titleColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">副标题/时间色</label>
+              <input
+                type="color"
+                value={toHexColor(current.subtitleColor, '#475569')}
+                onChange={e => applyUpdate({ subtitleColor: e.target.value })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-500 block mb-1">占位提示字色</label>
+              <input
+                type="color"
+                value={toHexColor(current.placeholderColor, '#64748b')}
+                onChange={e => applyUpdate({ placeholderColor: colorWithAlpha(e.target.value, 0.72) })}
+                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* 5. 红包与转账卡片专属美化 + 实时预览（独立配置，互不串台） */}
+        <div
+          ref={specialCardSectionRef}
+          className="p-4 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-3"
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+              <Palette className="w-4 h-4 text-rose-500" />
+              红包与转账卡片美化（可实时预览）
+            </span>
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[10.5px]">
+              {([
+                { id: 'pending', label: '待领取' },
+                { id: 'done', label: '已领取' },
+                { id: 'rejected', label: '已退回' },
+              ] as const).map(st => (
+                <button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setSpecialPreviewStatus(st.id)}
+                  className={`px-2 py-0.5 rounded-md font-medium cursor-pointer ${
+                    specialPreviewStatus === st.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                  }`}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 实时壁纸实景双预览（点击卡片即可切换调节对象） */}
+          <div className="rounded-2xl border border-black/15 relative overflow-hidden p-3 space-y-2.5">
+            <div
+              className="absolute inset-0 z-0 pointer-events-none"
+              style={{
+                background:
+                  current.backgroundMode === 'image' && current.backgroundImage
+                    ? `url(${current.backgroundImage}) center/cover no-repeat`
+                    : current.backgroundColor,
+                filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
+                transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
+              }}
+            />
+            {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
+              <div
+                className="absolute inset-0 z-0 pointer-events-none"
+                style={{ backgroundColor: `rgba(255, 255, 255, ${current.wallpaperOverlayOpacity})` }}
+              />
+            )}
+
+            <div className="relative z-10 flex flex-col gap-2.5">
+              {/* 红包实景预览 */}
+              <div className="flex items-start gap-2">
+                <div className="w-7 h-7 rounded-md bg-sky-500 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                  黎
+                </div>
+                <div
+                  onClick={() => setSpecialCardTab('red_packet')}
+                  className={`w-[78%] max-w-[216px] px-3 py-2 cursor-pointer transition-all ${
+                    specialCardTab === 'red_packet' ? 'ring-2 ring-rose-400 ring-offset-1 ring-offset-transparent' : 'opacity-95'
+                  }`}
+                  style={chatPreviewRedPacket.cardStyle}
+                >
+                  <div className="flex items-center gap-2">
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0"
+                      style={{ ...chatPreviewRedPacket.iconBoxStyle, color: chatPreviewRedPacket.iconTextColor }}
+                    >
+                      {specialPreviewStatus === 'rejected' ? <RotateCcw className="w-4 h-4" /> : '🧧'}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-bold text-xs truncate">恭喜发财，大吉大利</div>
+                      <div className="text-[10px] opacity-85 mt-0.5 truncate">
+                        {specialPreviewStatus === 'done'
+                          ? '已存入零钱 · ¥88.00'
+                          : specialPreviewStatus === 'rejected'
+                          ? '你已拒收该红包'
+                          : '点击拆开或拒收'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-1.5 pt-1 border-t border-current/15 flex items-center justify-between text-[10px] opacity-80">
+                    <span>微信红包</span>
+                    <span>
+                      {specialPreviewStatus === 'done' ? '已领取' : specialPreviewStatus === 'rejected' ? '已退回' : '待领取'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 转账实景预览 */}
+              <div className="flex items-end gap-2 justify-end">
+                <div
+                  onClick={() => setSpecialCardTab('transfer')}
+                  className={`w-[78%] max-w-[216px] px-3 py-2.5 cursor-pointer transition-all ${
+                    specialCardTab === 'transfer' ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-transparent' : 'opacity-95'
+                  }`}
+                  style={chatPreviewTransfer.cardStyle}
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="w-8 h-8 rounded-full flex items-center justify-center font-bold text-base shrink-0"
+                      style={{ ...chatPreviewTransfer.iconBoxStyle, color: chatPreviewTransfer.iconTextColor }}
+                    >
+                      {specialPreviewStatus === 'rejected' ? (
+                        <RotateCcw className="w-4 h-4" />
+                      ) : specialPreviewStatus === 'done' ? (
+                        <CheckCircle2 className="w-4 h-4" />
+                      ) : (
+                        '¥'
+                      )}
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-bold font-mono tabular-nums">¥ 520.00</div>
+                      <div className="text-[10px] opacity-90 truncate">
+                        {specialPreviewStatus === 'done'
+                          ? '对方已收款'
+                          : specialPreviewStatus === 'rejected'
+                          ? '对方已退回 · 已退零钱'
+                          : '给你买杯热饮'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="mt-2 pt-1.5 border-t border-current/15 flex items-center justify-between text-[10px] opacity-85">
+                    <span>微信转账</span>
+                    <span>
+                      {specialPreviewStatus === 'done' ? '已收款' : specialPreviewStatus === 'rejected' ? '已退回' : '待对方确认'}
+                    </span>
+                  </div>
+                </div>
+                <div className="w-7 h-7 rounded-md bg-rose-400 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
+                  椿
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* 切换编辑 红包 / 转账 */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-xl text-xs">
+              <button
+                type="button"
+                onClick={() => setSpecialCardTab('red_packet')}
+                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-all ${
+                  specialCardTab === 'red_packet' ? 'bg-rose-500 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                🧧 红包样式
+              </button>
+              <button
+                type="button"
+                onClick={() => setSpecialCardTab('transfer')}
+                className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer transition-all ${
+                  specialCardTab === 'transfer' ? 'bg-amber-500 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                ¥ 转账样式
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (specialCardTab === 'red_packet') {
+                  applyUpdate({
+                    transferMode: current.redPacketMode || 'classic',
+                    transferBgColor: current.redPacketBgColor || '#fa9d3b',
+                    transferAccentColor: current.redPacketAccentColor || '#f44b42',
+                    transferTextColor: current.redPacketTextColor || '#ffffff',
+                    transferBorderColor: current.redPacketBorderColor || '#ffffff',
+                    transferBorderOpacity: current.redPacketBorderOpacity ?? 0.35,
+                    transferGlassOpacity: current.redPacketGlassOpacity ?? (current.redPacketMode === 'transparent' ? 0 : 1),
+                    transferBlurPx: current.redPacketBlurPx ?? 0,
+                    transferRadiusPx: current.redPacketRadiusPx ?? current.bubbleBorderRadius ?? 20,
+                  });
+                } else {
+                  applyUpdate({
+                    redPacketMode: current.transferMode || 'classic',
+                    redPacketBgColor: current.transferBgColor || '#fa9d3b',
+                    redPacketAccentColor: current.transferAccentColor || '#f59e0b',
+                    redPacketTextColor: current.transferTextColor || '#ffffff',
+                    redPacketBorderColor: current.transferBorderColor || '#ffffff',
+                    redPacketBorderOpacity: current.transferBorderOpacity ?? 0.35,
+                    redPacketGlassOpacity: current.transferGlassOpacity ?? (current.transferMode === 'transparent' ? 0 : 1),
+                    redPacketBlurPx: current.transferBlurPx ?? 0,
+                    redPacketRadiusPx: current.transferRadiusPx ?? current.bubbleBorderRadius ?? 20,
+                  });
+                }
+                setCopyToast(
+                  specialCardTab === 'red_packet' ? '已将红包配色与透明度复制到转账卡片' : '已将转账配色与透明度复制到红包卡片'
+                );
+                window.setTimeout(() => setCopyToast(null), 2400);
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" />
+              <span>{specialCardTab === 'red_packet' ? '复制给转账' : '复制给红包'}</span>
+            </button>
+          </div>
+          {copyToast && (
+            <div className="text-[11px] text-emerald-700 font-medium px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200/80">
+              {copyToast}
+            </div>
+          )}
+
+          {specialCardTab === 'red_packet' ? (() => {
+            const rpMode = current.redPacketMode || 'classic';
+            const rpOpacity = current.redPacketGlassOpacity ?? (rpMode === 'transparent' ? 0 : 1);
+            const rpBlur = current.redPacketBlurPx ?? 0;
+            const rpBorderOpacity = current.redPacketBorderOpacity ?? (rpMode === 'transparent' ? 0.52 : 0.35);
+            const rpRadius = current.redPacketRadiusPx ?? current.bubbleBorderRadius ?? 20;
+            return (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600">红包显示风格</span>
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
+                    {([
+                      { id: 'classic', label: '经典微信' },
+                      { id: 'transparent', label: '纯透明' },
+                      { id: 'custom', label: '自定义' },
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          applyUpdate({
+                            redPacketMode: opt.id,
+                            ...(opt.id === 'transparent'
+                              ? {
+                                  redPacketGlassOpacity: 0,
+                                  redPacketTextColor: current.titleColor || '#1e293b',
+                                  redPacketBorderOpacity: 0.52,
+                                }
+                              : opt.id === 'classic'
+                              ? {
+                                  redPacketBgColor: '#fa9d3b',
+                                  redPacketAccentColor: '#f44b42',
+                                  redPacketTextColor: '#ffffff',
+                                  redPacketBorderColor: '#ffffff',
+                                  redPacketBorderOpacity: 0.35,
+                                  redPacketGlassOpacity: 1,
+                                }
+                              : {
+                                  redPacketGlassOpacity: current.redPacketGlassOpacity ?? 0.92,
+                                }),
+                          })
+                        }
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          rpMode === opt.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">红包不透明度:</span>
+                      <span className="font-mono font-bold text-rose-500">{Math.round(rpOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={rpOpacity}
+                      onChange={e => applyUpdate({ redPacketGlassOpacity: Number(e.target.value) })}
+                      className="w-full accent-rose-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">红包模糊度:</span>
+                      <span className="font-mono font-bold text-rose-500">{rpBlur}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      step={1}
+                      value={rpBlur}
+                      onChange={e => applyUpdate({ redPacketBlurPx: Number(e.target.value) })}
+                      className="w-full accent-rose-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">边框不透明度:</span>
+                      <span className="font-mono font-bold text-rose-500">{Math.round(rpBorderOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={rpBorderOpacity}
+                      onChange={e => applyUpdate({ redPacketBorderOpacity: Number(e.target.value) })}
+                      className="w-full accent-rose-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">红包圆角:</span>
+                      <span className="font-mono font-bold text-rose-500">{rpRadius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={36}
+                      step={1}
+                      value={rpRadius}
+                      onChange={e => applyUpdate({ redPacketRadiusPx: Number(e.target.value) })}
+                      className="w-full accent-rose-500 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">红包底色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.redPacketBgColor, '#fa9d3b')}
+                      onChange={e =>
+                        applyUpdate({
+                          redPacketBgColor: e.target.value,
+                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">图标底色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.redPacketAccentColor, '#f44b42')}
+                      onChange={e =>
+                        applyUpdate({
+                          redPacketAccentColor: e.target.value,
+                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">文字颜色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(chatPreviewRedPacket.textColor, '#ffffff')}
+                      onChange={e =>
+                        applyUpdate({
+                          redPacketTextColor: e.target.value,
+                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">边框颜色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.redPacketBorderColor || current.bubbleBorderColor, '#ffffff')}
+                      onChange={e => applyUpdate({ redPacketBorderColor: e.target.value })}
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })() : (() => {
+            const tfMode = current.transferMode || 'classic';
+            const tfOpacity = current.transferGlassOpacity ?? (tfMode === 'transparent' ? 0 : 1);
+            const tfBlur = current.transferBlurPx ?? 0;
+            const tfBorderOpacity = current.transferBorderOpacity ?? (tfMode === 'transparent' ? 0.52 : 0.35);
+            const tfRadius = current.transferRadiusPx ?? current.bubbleBorderRadius ?? 20;
+            return (
+              <div className="space-y-3 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600">转账显示风格</span>
+                  <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
+                    {([
+                      { id: 'classic', label: '经典微信' },
+                      { id: 'transparent', label: '纯透明' },
+                      { id: 'custom', label: '自定义' },
+                    ] as const).map(opt => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() =>
+                          applyUpdate({
+                            transferMode: opt.id,
+                            ...(opt.id === 'transparent'
+                              ? {
+                                  transferGlassOpacity: 0,
+                                  transferTextColor: current.titleColor || '#1e293b',
+                                  transferBorderOpacity: 0.52,
+                                }
+                              : opt.id === 'classic'
+                              ? {
+                                  transferBgColor: '#fa9d3b',
+                                  transferAccentColor: '#f59e0b',
+                                  transferTextColor: '#ffffff',
+                                  transferBorderColor: '#ffffff',
+                                  transferBorderOpacity: 0.35,
+                                  transferGlassOpacity: 1,
+                                }
+                              : {
+                                  transferGlassOpacity: current.transferGlassOpacity ?? 0.92,
+                                }),
+                          })
+                        }
+                        className={`px-2 py-1 rounded-md font-medium cursor-pointer ${
+                          tfMode === opt.id ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">转账不透明度:</span>
+                      <span className="font-mono font-bold text-amber-600">{Math.round(tfOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={tfOpacity}
+                      onChange={e => applyUpdate({ transferGlassOpacity: Number(e.target.value) })}
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">转账模糊度:</span>
+                      <span className="font-mono font-bold text-amber-600">{tfBlur}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={24}
+                      step={1}
+                      value={tfBlur}
+                      onChange={e => applyUpdate({ transferBlurPx: Number(e.target.value) })}
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">边框不透明度:</span>
+                      <span className="font-mono font-bold text-amber-600">{Math.round(tfBorderOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.02}
+                      value={tfBorderOpacity}
+                      onChange={e => applyUpdate({ transferBorderOpacity: Number(e.target.value) })}
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[11px] mb-1">
+                      <span className="text-slate-600">转账圆角:</span>
+                      <span className="font-mono font-bold text-amber-600">{tfRadius}px</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={4}
+                      max={36}
+                      step={1}
+                      value={tfRadius}
+                      onChange={e => applyUpdate({ transferRadiusPx: Number(e.target.value) })}
+                      className="w-full accent-amber-500 cursor-pointer"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100">
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">转账底色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.transferBgColor, '#fa9d3b')}
+                      onChange={e =>
+                        applyUpdate({
+                          transferBgColor: e.target.value,
+                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">图标圆圈色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.transferAccentColor, '#f59e0b')}
+                      onChange={e =>
+                        applyUpdate({
+                          transferAccentColor: e.target.value,
+                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">文字颜色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(chatPreviewTransfer.textColor, '#ffffff')}
+                      onChange={e =>
+                        applyUpdate({
+                          transferTextColor: e.target.value,
+                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                        })
+                      }
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10.5px] text-slate-500 block mb-1">边框颜色</label>
+                    <input
+                      type="color"
+                      value={toHexColor(current.transferBorderColor || current.bubbleBorderColor, '#ffffff')}
+                      onChange={e => applyUpdate({ transferBorderColor: e.target.value })}
+                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600 flex items-center gap-1"><Maximize2 className="w-3 h-3" />桌面端宽度:</span>
+                <span className="font-mono font-bold text-indigo-600">{current.appWidthPx ?? 420}px</span>
+              </div>
+              <input
+                type="range"
+                min={320}
+                max={520}
+                step={4}
+                value={current.appWidthPx ?? 420}
+                onChange={e => applyUpdate({ appWidthPx: Number(e.target.value) })}
+                className="w-full accent-indigo-600 cursor-pointer"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] mb-1">
+                <span className="text-slate-600">桌面机身圆角:</span>
+                <span className="font-mono font-bold text-indigo-600">{current.appRadiusPx ?? 40}px</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={54}
+                step={2}
+                value={current.appRadiusPx ?? 40}
+                onChange={e => applyUpdate({ appRadiusPx: Number(e.target.value) })}
+                className="w-full accent-indigo-600 cursor-pointer"
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
-      {/* 底部确认应用操作栏：本身也完全跟随「确认栏/底栏」不透明度、模糊度与美化配色实时变化 */}
+      {/* 底部确认应用栏 */}
       <div
         className="sticky bottom-0 z-20 px-4 py-3 border-t flex items-center justify-between gap-2.5 shrink-0 transition-all"
-        style={bars.actionBarStyle}
+        style={{
+          ...bottomNavStyle.surfaceStyle,
+          borderRadius: 0,
+        }}
       >
         <div className="min-w-0">
           {applyToast ? (
             <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
               <Check className="w-3.5 h-3.5" />
-              <span>已应用到全局界面</span>
+              <span>已保存并同步到小手机全部页面</span>
             </span>
           ) : isDirty ? (
-            <span className="text-xs font-medium" style={{ color: actionBarTextColor }}>
+            <span className="text-xs font-medium" style={{ color: bottomNavStyle.textColor }}>
               有未应用的美化修改
             </span>
           ) : (
-            <span className="text-xs opacity-85" style={{ color: actionBarTextColor }}>
-              调节后请点击确认应用
+            <span className="text-xs opacity-85" style={{ color: bottomNavStyle.textColor }}>
+              点击预览图框体即可独立调参
             </span>
           )}
         </div>
@@ -1722,12 +2219,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             <button
               type="button"
               onClick={handleDiscardDraft}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl border text-xs font-medium cursor-pointer transition-all hover:opacity-85"
-              style={{
-                ...bars.inputStyle,
-                color: actionBarTextColor,
-                borderColor: actionBarBorderColor,
-              }}
+              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer transition-all hover:opacity-85"
+              style={bottomNavStyle.pillButtonStyle}
             >
               放弃修改
             </button>

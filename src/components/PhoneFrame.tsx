@@ -133,35 +133,13 @@ export const PhoneFrame: React.FC<Props> = ({
             : 'none',
         }}
       >
-        {/* 底层壁纸 / 渐变 / 纯色渲染层 */}
-        <div
-          className="absolute inset-0 pointer-events-none transition-opacity duration-200"
-          style={{
-            background:
-              theme.backgroundMode === 'image' && theme.backgroundImage
-                ? `url(${theme.backgroundImage}) center/cover no-repeat`
-                : theme.backgroundColor,
-            filter: wallpaperBlur > 0 ? `blur(${wallpaperBlur}px)` : undefined,
-            transform: wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
-          }}
-        />
-
-        {/* 壁纸遮罩调节层（仅在显式调节 > 0 时渲染，0% 时绝对通透） */}
-        {wallpaperOverlay > 0 && (
-          <div
-            className="absolute inset-0 pointer-events-none"
-            style={{ backgroundColor: `rgba(255, 255, 255, ${wallpaperOverlay})` }}
-          />
-        )}
-
-        {/* 内部屏幕内容 */}
+        {/* 内部屏幕内容与底层壁纸共处同一堆叠容器，确保 Android WebView 的 backdrop-filter 稳定采样底层壁纸 */}
         {appliedWorkbenchCss ? (
           <style>{sanitizeWorkbenchCss(appliedWorkbenchCss)}</style>
         ) : null}
         <div
-          className="flex-1 min-h-0 flex flex-col relative overflow-hidden z-10 wechat-app-shell"
+          className="flex-1 min-h-0 flex flex-col relative overflow-hidden wechat-app-shell"
           style={{
-            padding: appContentPaddingPx > 0 ? `${appContentPaddingPx}px` : undefined,
             ['--app-title-color' as string]: theme.titleColor,
             ['--app-subtitle-color' as string]: theme.subtitleColor,
             ['--app-user-bubble' as string]: theme.userBubbleColor,
@@ -170,65 +148,94 @@ export const PhoneFrame: React.FC<Props> = ({
             ['--app-nav-text-color' as string]: theme.navTextColor || theme.titleColor || '#334155',
           }}
         >
-          {topOverlayNode}
+          {/* 底层壁纸 / 渐变 / 纯色渲染层 (独立层 z-0) */}
+          <div
+            data-ui-component="backgroundLayer"
+            className="absolute inset-0 z-0 pointer-events-none"
+            style={{
+              background:
+                theme.backgroundMode === 'image' && theme.backgroundImage
+                  ? `url(${theme.backgroundImage}) center/cover no-repeat`
+                  : theme.backgroundColor,
+              filter: wallpaperBlur > 0 ? `blur(${wallpaperBlur}px)` : undefined,
+              transform: wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
+            }}
+          />
 
-          {pinnedWidget && (
+          {/* 壁纸遮罩调节层（仅在显式调节 > 0 时渲染，0% 时绝对通透） */}
+          {wallpaperOverlay > 0 && (
             <div
-              className="mx-2.5 mt-1.5 rounded-2xl border overflow-hidden shrink-0 z-20 shadow-xs"
-              style={bars.glassCardStyle}
-            >
-              <div className="px-3 py-1 flex items-center justify-between text-[11px]" style={bars.subBarStyle}>
-                <span className="font-medium truncate" style={{ color: bars.navTextColor }}>{pinnedWidget.title}</span>
-                <div className="flex items-center gap-1 shrink-0">
-                  {!widgetCollapsed && (
-                    <button
-                      type="button"
-                      onClick={() => setWidgetExpanded(!widgetExpanded)}
-                      className="p-1 rounded-md hover:bg-slate-900/5 text-slate-500 cursor-pointer"
-                      title={widgetExpanded ? '缩小视图' : '放大视图'}
-                    >
-                      {widgetExpanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setWidgetCollapsed(!widgetCollapsed)}
-                    className="p-1 rounded-md hover:bg-slate-900/5 text-slate-500 cursor-pointer"
-                    title={widgetCollapsed ? '展开组件' : '收起组件'}
-                  >
-                    {widgetCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
-                  </button>
-                  {onUnpinWidget && (
-                    <button
-                      type="button"
-                      onClick={onUnpinWidget}
-                      className="p-1 rounded-md hover:bg-rose-500/10 text-slate-400 hover:text-rose-600 cursor-pointer"
-                      title="取消固定"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-              </div>
-              {!widgetCollapsed && (
-                <iframe
-                  title={pinnedWidget.title}
-                  sandbox="allow-scripts allow-forms allow-modals"
-                  srcDoc={wrapWorkbenchWidgetHtml(pinnedWidget)}
-                  className={`w-full border-0 bg-transparent block ${widgetExpanded ? 'h-[320px]' : 'h-[196px]'}`}
-                />
-              )}
-            </div>
+              className="absolute inset-0 z-0 pointer-events-none"
+              style={{ backgroundColor: `rgba(255, 255, 255, ${wallpaperOverlay})` }}
+            />
           )}
 
-          <EdgeSwipeBack
-            enabled={Boolean(canSwipeBack && onSwipeBack)}
-            onBack={() => onSwipeBack?.()}
+          <div
+            className="relative z-10 flex-1 min-h-0 flex flex-col"
+            style={{
+              padding: appContentPaddingPx > 0 ? `${appContentPaddingPx}px` : undefined,
+            }}
           >
-            {children}
-          </EdgeSwipeBack>
+            {topOverlayNode}
 
-          {callOverlayNode}
+            {pinnedWidget && (
+              <div
+                className="mx-2.5 mt-1.5 rounded-2xl border overflow-hidden shrink-0 z-20 shadow-xs"
+                style={bars.glassCardStyle}
+              >
+                <div className="px-3 py-1 flex items-center justify-between text-[11px]" style={bars.subBarStyle}>
+                  <span className="font-medium truncate" style={{ color: bars.navTextColor }}>{pinnedWidget.title}</span>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!widgetCollapsed && (
+                      <button
+                        type="button"
+                        onClick={() => setWidgetExpanded(!widgetExpanded)}
+                        className="p-1 rounded-md hover:bg-slate-900/5 text-slate-500 cursor-pointer"
+                        title={widgetExpanded ? '缩小视图' : '放大视图'}
+                      >
+                        {widgetExpanded ? <Minimize2 className="w-3 h-3" /> : <Maximize2 className="w-3 h-3" />}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setWidgetCollapsed(!widgetCollapsed)}
+                      className="p-1 rounded-md hover:bg-slate-900/5 text-slate-500 cursor-pointer"
+                      title={widgetCollapsed ? '展开组件' : '收起组件'}
+                    >
+                      {widgetCollapsed ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronUp className="w-3.5 h-3.5" />}
+                    </button>
+                    {onUnpinWidget && (
+                      <button
+                        type="button"
+                        onClick={onUnpinWidget}
+                        className="p-1 rounded-md hover:bg-rose-500/10 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        title="取消固定"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                {!widgetCollapsed && (
+                  <iframe
+                    title={pinnedWidget.title}
+                    sandbox="allow-scripts allow-forms allow-modals"
+                    srcDoc={wrapWorkbenchWidgetHtml(pinnedWidget)}
+                    className={`w-full border-0 bg-transparent block ${widgetExpanded ? 'h-[320px]' : 'h-[196px]'}`}
+                  />
+                )}
+              </div>
+            )}
+
+            <EdgeSwipeBack
+              enabled={Boolean(canSwipeBack && onSwipeBack)}
+              onBack={() => onSwipeBack?.()}
+            >
+              {children}
+            </EdgeSwipeBack>
+
+            {callOverlayNode}
+          </div>
         </div>
       </div>
     </div>

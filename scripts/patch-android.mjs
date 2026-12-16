@@ -80,6 +80,7 @@ import android.webkit.URLUtil;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Toast;
+import androidx.activity.OnBackPressedCallback;
 import com.getcapacitor.BridgeActivity;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
@@ -96,6 +97,7 @@ import java.util.Date;
 import java.util.Locale;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -110,8 +112,11 @@ import org.json.JSONObject;
 public class MainActivity extends BridgeActivity {
   private static final String EDGE_TOKEN = "6A5AA1D4EAFF4E9FB37E23D68491D6F4";
   private static final String EDGE_VER = "2-143.0.3650.75";
+  private static final int REQ_STORAGE_PERM = 9001;
   private static volatile double clockSkewSec = 0.0;
   private boolean bridgeAttached = false;
+  private boolean backCallbackRegistered = false;
+  private volatile CompletableFuture<Boolean> pendingStoragePermFuture = null;
   private final OkHttpClient httpClient = new OkHttpClient.Builder()
       .connectTimeout(8, TimeUnit.SECONDS)
       .readTimeout(14, TimeUnit.SECONDS)
@@ -153,12 +158,62 @@ public class MainActivity extends BridgeActivity {
   public void onCreate(Bundle savedInstanceState) {
     super.onCreate(savedInstanceState);
     attachTtsBridge();
+    registerWeimianBackCallback();
   }
 
   @Override
   public void onStart() {
     super.onStart();
     attachTtsBridge();
+  }
+
+  @Override
+  public void onResume() {
+    super.onResume();
+    attachTtsBridge();
+  }
+
+  @Override
+  public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    if (requestCode == REQ_STORAGE_PERM && pendingStoragePermFuture != null) {
+      boolean granted = grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+      pendingStoragePermFuture.complete(granted);
+    }
+  }
+
+  private void registerWeimianBackCallback() {
+    if (backCallbackRegistered) return;
+    backCallbackRegistered = true;
+    try {
+      getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+        @Override
+        public void handleOnBackPressed() {
+          WebView wv = (getBridge() != null) ? getBridge().getWebView() : null;
+          if (wv == null) {
+            moveTaskToBack(true);
+            return;
+          }
+          wv.evaluateJavascript(
+              "(function(){ try { return typeof window.__weimianHandleBack === 'function' ? window.__weimianHandleBack() : 'passthrough'; } catch(e) { return 'passthrough'; } })()",
+              value -> runOnUiThread(() -> {
+                if ("\\"handled\\"".equals(value)) {
+                  return;
+                }
+                if ("\\"exit\\"".equals(value)) {
+                  moveTaskToBack(true);
+                  return;
+                }
+                if (wv.canGoBack()) {
+                  wv.goBack();
+                } else {
+                  moveTaskToBack(true);
+                }
+              })
+          );
+        }
+      });
+    } catch (Throwable ignored) {}
   }
 
   private void attachTtsBridge() {
@@ -177,6 +232,8 @@ public class MainActivity extends BridgeActivity {
             public void onDownloadStart(String url, String userAgent, String contentDisposition, String mimeType, long contentLength) {
               if (url != null && url.startsWith("data:")) {
                 new Thread(() -> handleDataUrlDownload(url, contentDisposition, mimeType)).start();
+              } else if (url != null && (url.startsWith("http://") || url.startsWith("https://"))) {
+                new Thread(() -> handleHttpUrlDownload(url, contentDisposition, mimeType)).start();
               }
             }
           });
@@ -204,10 +261,12 @@ public class MainActivity extends BridgeActivity {
   private static class SaveResult {
     final String path;
     final boolean isPrivateFallback;
+    final String errorReason;
 
-    SaveResult(String path, boolean isPrivateFallback) {
+    SaveResult(String path, boolean isPrivateFallback, String errorReason) {
       this.path = path;
       this.isPrivateFallback = isPrivateFallback;
+      this.errorReason = errorReason;
     }
   }
 
@@ -252,48 +311,38 @@ public class MainActivity extends BridgeActivity {
     return fallbackName;
   }
 
-  private SaveResult saveToDownloadsWeimian(String rawFilename, String mimeType, File sourceFile, byte[] directBytes) throws Exception {
-    String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "application/octet-stream";
-    int semiIdx = safeMime.indexOf(';');
-    if (semiIdx > 0) safeMime = safeMime.substring(0, semiIdx).trim();
-    String ext = safeMime.contains("json") ? ".json" : (safeMime.contains("png") ? ".png" : ".txt");
-    String filename = sanitizeDownloadFilename(rawFilename, ext);
-
-    File publicDownloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
-    File weimianPublicDir = new File(publicDownloadDir, "weimian");
-    try {
-      if (!weimianPublicDir.exists()) {
-        weimianPublicDir.mkdirs();
-      }
-    } catch (Throwable ignored) {}
-
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-      String[] mimeCandidates = new String[]{safeMime, "application/octet-stream", null};
-      boolean[] pendingCandidates = new boolean[]{true, true, false};
+  private SaveResult tryMediaStoreInsert(Uri collectionUri, String filename, String safeMime, File sourceFile, byte[] directBytes, File weimianPublicDir, StringBuilder errLog) {
+    String[] mimeCandidates = new String[]{safeMime, "application/octet-stream", null};
+    boolean[] pendingCandidates = new boolean[]{true, true, false};
+    String[] relPathCandidates = new String[]{
+        Environment.DIRECTORY_DOWNLOADS + "/weimian",
+        Environment.DIRECTORY_DOWNLOADS + "/weimian/"
+    };
+    for (String relPath : relPathCandidates) {
       for (int i = 0; i < mimeCandidates.length; i++) {
         Uri insertedUri = null;
         try {
           ContentValues values = new ContentValues();
-          values.put(MediaStore.Downloads.DISPLAY_NAME, filename);
+          values.put(MediaStore.MediaColumns.DISPLAY_NAME, filename);
           if (mimeCandidates[i] != null) {
-            values.put(MediaStore.Downloads.MIME_TYPE, mimeCandidates[i]);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, mimeCandidates[i]);
           }
-          values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/weimian");
+          values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
           if (pendingCandidates[i]) {
-            values.put(MediaStore.Downloads.IS_PENDING, 1);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
           }
-          insertedUri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+          insertedUri = getContentResolver().insert(collectionUri, values);
           if (insertedUri == null) continue;
 
           try (OutputStream os = getContentResolver().openOutputStream(insertedUri)) {
-            if (os == null) throw new Exception("无法打开系统下载写入流");
+            if (os == null) throw new Exception("openOutputStream returned null");
             copyStreamOrBytes(sourceFile, directBytes, os);
           }
 
           if (pendingCandidates[i]) {
             try {
               ContentValues doneValues = new ContentValues();
-              doneValues.put(MediaStore.Downloads.IS_PENDING, 0);
+              doneValues.put(MediaStore.MediaColumns.IS_PENDING, 0);
               getContentResolver().update(insertedUri, doneValues, null, null);
             } catch (Throwable ignored) {}
           }
@@ -309,8 +358,9 @@ public class MainActivity extends BridgeActivity {
             );
           } catch (Throwable ignored) {}
 
-          return new SaveResult("Download/weimian/" + actualName, false);
-        } catch (Throwable ignored) {
+          return new SaveResult("Download/weimian/" + actualName, false, null);
+        } catch (Throwable err) {
+          errLog.append(err.getClass().getSimpleName()).append(": ").append(err.getMessage()).append("; ");
           if (insertedUri != null) {
             try {
               getContentResolver().delete(insertedUri, null, null);
@@ -319,17 +369,66 @@ public class MainActivity extends BridgeActivity {
         }
       }
     }
+    return null;
+  }
+
+  private SaveResult saveToDownloadsWeimian(String rawFilename, String mimeType, File sourceFile, byte[] directBytes) throws Exception {
+    String safeMime = (mimeType != null && !mimeType.trim().isEmpty()) ? mimeType.trim() : "application/octet-stream";
+    int semiIdx = safeMime.indexOf(';');
+    if (semiIdx > 0) safeMime = safeMime.substring(0, semiIdx).trim();
+    String ext = safeMime.contains("json") ? ".json" : (safeMime.contains("png") ? ".png" : ".txt");
+    String filename = sanitizeDownloadFilename(rawFilename, ext);
+
+    File publicDownloadDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+    File weimianPublicDir = new File(publicDownloadDir, "weimian");
+    StringBuilder errLog = new StringBuilder();
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+      SaveResult dlRes = tryMediaStoreInsert(
+          MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+          filename,
+          safeMime,
+          sourceFile,
+          directBytes,
+          weimianPublicDir,
+          errLog
+      );
+      if (dlRes != null) return dlRes;
+
+      try {
+        SaveResult filesRes = tryMediaStoreInsert(
+            MediaStore.Files.getContentUri("external"),
+            filename,
+            safeMime,
+            sourceFile,
+            directBytes,
+            weimianPublicDir,
+            errLog
+        );
+        if (filesRes != null) return filesRes;
+      } catch (Throwable t) {
+        errLog.append(t.getMessage()).append("; ");
+      }
+    }
 
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
       if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+        CompletableFuture<Boolean> permFuture = new CompletableFuture<>();
+        pendingStoragePermFuture = permFuture;
         runOnUiThread(() -> {
           try {
             requestPermissions(new String[]{
                 Manifest.permission.WRITE_EXTERNAL_STORAGE,
                 Manifest.permission.READ_EXTERNAL_STORAGE
-            }, 9001);
-          } catch (Throwable ignored) {}
+            }, REQ_STORAGE_PERM);
+          } catch (Throwable t) {
+            permFuture.complete(false);
+          }
         });
+        try {
+          permFuture.get(25, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {}
+        pendingStoragePermFuture = null;
       }
     }
 
@@ -349,8 +448,9 @@ public class MainActivity extends BridgeActivity {
             null
         );
       } catch (Throwable ignored) {}
-      return new SaveResult("Download/weimian/" + outFile.getName(), false);
-    } catch (Throwable ignored) {
+      return new SaveResult("Download/weimian/" + outFile.getName(), false, null);
+    } catch (Throwable directErr) {
+      errLog.append(directErr.getMessage());
       File appDir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
       File appWeimianDir = new File(appDir != null ? appDir : getFilesDir(), "weimian");
       if (!appWeimianDir.exists()) appWeimianDir.mkdirs();
@@ -358,7 +458,7 @@ public class MainActivity extends BridgeActivity {
       try (FileOutputStream fos = new FileOutputStream(appFile)) {
         copyStreamOrBytes(sourceFile, directBytes, fos);
       }
-      return new SaveResult(appFile.getAbsolutePath(), true);
+      return new SaveResult(appFile.getAbsolutePath(), true, errLog.toString());
     }
   }
 
@@ -377,6 +477,24 @@ public class MainActivity extends BridgeActivity {
       String guessed = URLUtil.guessFileName(dataUrl, contentDisposition, resolvedMime);
       SaveResult saved = saveToDownloadsWeimian(guessed, resolvedMime, null, bytes);
       runOnUiThread(() -> Toast.makeText(MainActivity.this, "已保存到: " + saved.path, Toast.LENGTH_SHORT).show());
+    } catch (Throwable e) {
+      runOnUiThread(() -> Toast.makeText(MainActivity.this, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
+    }
+  }
+
+  private void handleHttpUrlDownload(String url, String contentDisposition, String mimeType) {
+    try {
+      Request req = new Request.Builder().url(url).build();
+      try (Response resp = httpClient.newCall(req).execute()) {
+        if (!resp.isSuccessful() || resp.body() == null) {
+          throw new Exception("HTTP " + resp.code());
+        }
+        byte[] bytes = resp.body().bytes();
+        String cd = resp.header("Content-Disposition");
+        String guessed = URLUtil.guessFileName(url, cd != null ? cd : contentDisposition, mimeType);
+        SaveResult saved = saveToDownloadsWeimian(guessed, mimeType, null, bytes);
+        runOnUiThread(() -> Toast.makeText(MainActivity.this, "已保存到: " + saved.path, Toast.LENGTH_SHORT).show());
+      }
     } catch (Throwable e) {
       runOnUiThread(() -> Toast.makeText(MainActivity.this, "保存失败: " + e.getMessage(), Toast.LENGTH_SHORT).show());
     }
@@ -828,7 +946,7 @@ public class MainActivity extends BridgeActivity {
               ? "已保存到应用内部目录: " + saved.path
               : "已保存到 " + saved.path;
           runOnUiThread(() -> Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show());
-          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, null);
+          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, saved.errorReason);
         } catch (Throwable e) {
           resolveFileJs(reqId, false, null, false, e.getMessage());
         } finally {
@@ -866,7 +984,7 @@ public class MainActivity extends BridgeActivity {
               ? "已保存到应用内部目录: " + saved.path
               : "已保存到 " + saved.path;
           runOnUiThread(() -> Toast.makeText(MainActivity.this, toastMsg, Toast.LENGTH_SHORT).show());
-          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, null);
+          resolveFileJs(reqId, true, saved.path, saved.isPrivateFallback, saved.errorReason);
         } catch (Throwable e) {
           resolveFileJs(reqId, false, null, false, e.getMessage());
         }
