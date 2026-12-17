@@ -13,11 +13,13 @@ import {
   MomentComment,
   PromptBlockItem,
   RegexScriptItem,
+  MemoryEntry,
 } from '../types';
 import { selectBrainMemoriesForPrompt } from './memory';
 import { buildWorkbenchPromptInjection } from './workbench';
 import { addLog } from './logger';
 import { MEME_STICKERS } from './memes';
+import { DEFAULT_WORLD_BOOK_ID, recordModelCallStat } from './storage';
 import {
   DEFAULT_WECHAT_CORE_RULES,
   DEFAULT_NOVEL_CORE_RULES,
@@ -25,6 +27,46 @@ import {
   DEFAULT_WECHAT_PROMPT_BLOCKS,
   DEFAULT_NOVEL_PROMPT_BLOCKS,
 } from './stDefaults';
+
+export function resolveRawGlobalPreset(apiConfig: ApiConfig): ModeSamplingPreset {
+  const merged: ModeSamplingPreset = {
+    temperature: 0.85,
+    topP: 0.92,
+    topK: 0,
+    repetitionPenalty: 1.05,
+    frequencyPenalty: 0.05,
+    presencePenalty: 0.05,
+    maxTokens: 2048,
+    maxContextTokens: 32768,
+    worldBookScanDepth: 6,
+    systemPromptOverride: '',
+    enableAuthorNote: false,
+    authorNote: '',
+    authorNoteDepth: 2,
+    enableJailbreak: true,
+    activeJailbreakPresetId: 'jb_roleplay',
+    stripThoughtTags: true,
+    promptBlocks: [],
+    ...(apiConfig.globalPreset || {}),
+  };
+  if (!Array.isArray(merged.promptBlocks)) {
+    merged.promptBlocks = [];
+  }
+  return merged;
+}
+
+export function resolvePresetJailbreakText(preset: ModeSamplingPreset, apiConfig: ApiConfig): string {
+  if (typeof preset.jailbreakContent === 'string') {
+    return preset.jailbreakContent.trim();
+  }
+  const matched = (apiConfig.jailbreakPresets || []).find(p => p.id === preset.activeJailbreakPresetId);
+  return (matched?.content ?? apiConfig.jailbreakPrompt ?? '').trim();
+}
+
+export function isGlobalPresetActiveForMode(apiConfig: ApiConfig, mode: PromptMode): boolean {
+  const scope = apiConfig.globalPresetScope || 'none';
+  return scope === 'both' || scope === mode;
+}
 
 export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wechat'): ModeSamplingPreset {
   const fallbackWechat: ModeSamplingPreset = {
@@ -34,9 +76,9 @@ export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wech
     repetitionPenalty: apiConfig.repetitionPenalty ?? 1.0,
     frequencyPenalty: apiConfig.frequencyPenalty ?? 0,
     presencePenalty: apiConfig.presencePenalty ?? 0,
-    maxTokens: apiConfig.maxTokens ?? 1800,
-    maxContextTokens: apiConfig.maxContextTokens ?? 8192,
-    worldBookScanDepth: apiConfig.worldBookScanDepth ?? 4,
+    maxTokens: apiConfig.maxTokens ?? 2048,
+    maxContextTokens: apiConfig.maxContextTokens ?? 32768,
+    worldBookScanDepth: apiConfig.worldBookScanDepth ?? 6,
     systemPromptOverride: apiConfig.systemPromptOverride?.trim()
       ? apiConfig.systemPromptOverride
       : DEFAULT_WECHAT_CORE_RULES,
@@ -48,6 +90,8 @@ export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wech
     stripThoughtTags: apiConfig.stripThoughtTags ?? true,
     promptBlocks: DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b })),
   };
+
+  let baseResolved: ModeSamplingPreset;
   if (mode === 'novel') {
     const mergedNovel: ModeSamplingPreset = {
       temperature: 0.9,
@@ -56,9 +100,9 @@ export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wech
       repetitionPenalty: 1.05,
       frequencyPenalty: 0.05,
       presencePenalty: 0.05,
-      maxTokens: 1600,
-      maxContextTokens: 12000,
-      worldBookScanDepth: 6,
+      maxTokens: 2600,
+      maxContextTokens: 65536,
+      worldBookScanDepth: 8,
       systemPromptOverride: DEFAULT_NOVEL_CORE_RULES,
       enableAuthorNote: true,
       authorNote: '',
@@ -75,19 +119,72 @@ export function resolveModePreset(apiConfig: ApiConfig, mode: PromptMode = 'wech
     if (!Array.isArray(mergedNovel.promptBlocks) || mergedNovel.promptBlocks.length === 0) {
       mergedNovel.promptBlocks = DEFAULT_NOVEL_PROMPT_BLOCKS.map(b => ({ ...b }));
     }
-    return mergedNovel;
+    baseResolved = mergedNovel;
+  } else {
+    const mergedWechat: ModeSamplingPreset = {
+      ...fallbackWechat,
+      ...(apiConfig.wechatPreset || {}),
+    };
+    if (!mergedWechat.systemPromptOverride?.trim()) {
+      mergedWechat.systemPromptOverride = DEFAULT_WECHAT_CORE_RULES;
+    }
+    if (!Array.isArray(mergedWechat.promptBlocks) || mergedWechat.promptBlocks.length === 0) {
+      mergedWechat.promptBlocks = DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b }));
+    }
+    baseResolved = mergedWechat;
   }
-  const mergedWechat: ModeSamplingPreset = {
-    ...fallbackWechat,
-    ...(apiConfig.wechatPreset || {}),
+
+  if (!isGlobalPresetActiveForMode(apiConfig, mode)) {
+    return baseResolved;
+  }
+
+  const globalPreset = resolveRawGlobalPreset(apiConfig);
+  const combinedSystemPrompt = [
+    baseResolved.systemPromptOverride?.trim() || '',
+    globalPreset.systemPromptOverride?.trim()
+      ? `【全局预设规则】\n${globalPreset.systemPromptOverride.trim()}`
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  const combinedAuthorNote = [
+    baseResolved.enableAuthorNote !== false ? baseResolved.authorNote?.trim() : '',
+    globalPreset.enableAuthorNote && globalPreset.authorNote?.trim()
+      ? globalPreset.authorNote.trim()
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const extraGlobalBlocks = (globalPreset.promptBlocks || []).filter(
+    b => b.enabled && b.kind === 'custom' && b.content?.trim()
+  );
+  const mergedBlocks = [...(baseResolved.promptBlocks || [])];
+  if (extraGlobalBlocks.length > 0) {
+    const chatHistoryIdx = mergedBlocks.findIndex(b => b.kind === 'chat_history');
+    if (chatHistoryIdx >= 0) {
+      mergedBlocks.splice(chatHistoryIdx, 0, ...extraGlobalBlocks);
+    } else {
+      mergedBlocks.push(...extraGlobalBlocks);
+    }
+  }
+
+  return {
+    ...baseResolved,
+    maxContextTokens: Math.max(
+      baseResolved.maxContextTokens || 32768,
+      globalPreset.maxContextTokens || 0
+    ),
+    worldBookScanDepth: Math.max(
+      baseResolved.worldBookScanDepth || 6,
+      globalPreset.worldBookScanDepth || 0
+    ),
+    systemPromptOverride: combinedSystemPrompt || baseResolved.systemPromptOverride,
+    enableAuthorNote: Boolean(combinedAuthorNote) || baseResolved.enableAuthorNote,
+    authorNote: combinedAuthorNote || baseResolved.authorNote,
+    promptBlocks: mergedBlocks,
   };
-  if (!mergedWechat.systemPromptOverride?.trim()) {
-    mergedWechat.systemPromptOverride = DEFAULT_WECHAT_CORE_RULES;
-  }
-  if (!Array.isArray(mergedWechat.promptBlocks) || mergedWechat.promptBlocks.length === 0) {
-    mergedWechat.promptBlocks = DEFAULT_WECHAT_PROMPT_BLOCKS.map(b => ({ ...b }));
-  }
-  return mergedWechat;
 }
 
 export function getTimePeriodLabel(hour: number): string {
@@ -412,14 +509,23 @@ export function getActiveWorldBookEntries(
     charMessageTurns?: number;
     recentMessageTexts?: string[];
     defaultScanDepth?: number;
+    activeGlobalBookId?: string;
   }
 ): WorldBookEntry[] {
   const currentTurn = options?.charMessageTurns ?? 0;
+  const targetGlobalBookId = options?.activeGlobalBookId;
 
   const isEntryEligibleByScope = (entry: WorldBookEntry) => {
     if (entry.enabled === false) return false;
-    if (entry.characterId && entry.characterId !== 'global' && characterId && entry.characterId !== characterId) {
+    const isGlobalEntry = !entry.characterId || entry.characterId === 'global';
+    if (!isGlobalEntry && characterId && entry.characterId !== characterId) {
       return false;
+    }
+    if (isGlobalEntry && targetGlobalBookId) {
+      const entryBook = entry.bookId || DEFAULT_WORLD_BOOK_ID;
+      if (entryBook !== targetGlobalBookId) {
+        return false;
+      }
     }
     if (chatMode && entry.modeScope && entry.modeScope !== 'all' && entry.modeScope !== chatMode) {
       return false;
@@ -542,7 +648,7 @@ const WEIMIAN_TUTORIAL_TOPICS: { pattern: RegExp; title: string; guide: string }
     pattern: /(采样|温度|破限|预设|小说模式|微信模式|截断|max.?token)/i,
     title: '采样预设、破限与双模式',
     guide:
-      '1. 进入「我」→「采样预设与破限」，可以在微信模式、小说模式之外「新建自定义预设」，填写预设名称并随时切换、保存或删除。\n2. 微信模式主打真人短句口语，小说模式适合长段沉浸描写；在单角色右上角「…」里可随时切换该角色的聊天模式。',
+      '1. 进入「我」→「对话预设（酒馆预设）」，可统一配置微信预设、小说预设与全局预设（含采样参数、核心规则、破限与 Prompt 编排），也支持导入 SillyTavern 预设 JSON 与保存自定义方案。\n2. 微信模式主打真人短句口语，小说模式适合长段沉浸描写；在单角色右上角「…」里可随时切换该角色的聊天模式。',
   },
   {
     pattern: /(主动|发消息|推送|定时|寂寞|思念)/i,
@@ -563,7 +669,7 @@ const WEIMIAN_CORE_TUTORIAL_SUMMARY = [
   '- 接口与预设：「设置 → 接口与语音配置」填 Base URL 与 Key → 拉取模型；底部可填名称点「存为预设」长期保存。',
   '- 外观与纯透明：「我 → 外观与桌面美化」支持 5 个界面（私聊/消息/通讯录/朋友圈/我的）实时预览及壁纸缩略图预览，调完必须点「确认应用」才生效。',
   '- 角色与隔离：「通讯录」可编辑「人设」、专属语音与语种；各角色记忆与对话严格隔离。',
-  '- 世界书与采样：「我 → 世界书」支持条目折叠/展开；「采样预设与破限」支持新建、命名、切换、覆盖与删除自定义预设。',
+  '- 世界书与采样：「我 → 世界书」支持条目折叠/展开；「对话预设（酒馆预设）」把采样、核心规则与破限合并管理，支持新建、命名、切换、覆盖与删除。',
   '- 语音TTS：选好男/女声音色后确保「自定义语音 ID」为空；「语音与唱歌引擎」支持唱歌。',
   '- 主动发消息/库/备份：打开主动消息开关后会按时间间隔定时触发；聊到做组件/换肤才会写入库；「备份中心」支持导入导出 JSON 与酒馆角色卡。',
 ].join('\n');
@@ -757,7 +863,7 @@ export function buildPromptContext(
   const { worldBook, memories, messages, apiConfig, customMemes } = state;
   const resolvedPreset = resolveModePreset(apiConfig, activeMode);
 
-  const scanDepth = resolvedPreset.worldBookScanDepth ?? 4;
+  const scanDepth = resolvedPreset.worldBookScanDepth ?? 6;
   const charMessages = messages.filter(
     m =>
       !m.groupId &&
@@ -769,7 +875,10 @@ export function buildPromptContext(
         m.type === 'voice' ||
         m.type === 'image' ||
         m.type === 'meme' ||
-        m.type === 'sing')
+        m.type === 'sing' ||
+        m.type === 'location' ||
+        m.type === 'amap_route' ||
+        m.type === 'weather')
   );
   const lastMsgTs = charMessages.length > 0 ? charMessages[charMessages.length - 1].timestamp : undefined;
   const realTimeStr = isRealTimeScoped ? getRealTimeContextString(lastMsgTs) : '';
@@ -813,6 +922,7 @@ export function buildPromptContext(
       charMessageTurns: charMessages.length,
       recentMessageTexts,
       defaultScanDepth: scanDepth,
+      activeGlobalBookId: apiConfig.activeWorldBookId || DEFAULT_WORLD_BOOK_ID,
     }
   );
   const matchedWorldBookTitles = activeEntries.map(e => e.title);
@@ -1014,7 +1124,7 @@ export function buildPromptContext(
   };
 
   // 构建聊天历史消息列表
-  const windowSize = apiConfig.contextWindowSize || 10;
+  const windowSize = apiConfig.contextWindowSize || 40;
   const recentHistory = charMessages.slice(-windowSize);
 
   const formattedHistory: { role: 'system' | 'user' | 'assistant'; content: string }[] = recentHistory.map(m => {
@@ -1024,7 +1134,7 @@ export function buildPromptContext(
         .replace(/```[\s\S]*?```/g, '[分享了一段代码/主题]')
         .replace(/```[\s\S]*$/g, '')
         .replace(/\[\/?VOICE(?::[^\]]*)?\]/gi, '')
-        .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT):[^\]]*\]/gi, '')
+        .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT|AMAP_POI|AMAP_ROUTE|WEATHER):[^\]]*\]/gi, '')
         .replace(/\[SING[\s\S]*?\[\/SING\]/gi, '')
         .replace(/\[POKE\]/gi, '')
         .trim();
@@ -1042,6 +1152,24 @@ export function buildPromptContext(
     if (m.type === 'sing') content = `[唱了一段歌：《${m.singTitle || '清唱'}》] ${m.content}`;
     if (m.type === 'image') content = `[发送了一张照片]`;
     if (m.type === 'meme') content = `[发送了表情包：${m.memeTag || m.content}]`;
+    if (m.type === 'location') {
+      const loc = m.locationData;
+      content = loc
+        ? `[位置共享] 地点：${loc.name}${loc.address ? `（${loc.address}）` : ''}${loc.lng && loc.lat ? ` [坐标:${loc.lng},${loc.lat}]` : ''}${loc.note ? ` 备注：${loc.note}` : ''}`
+        : `[发送了位置] ${m.content}`;
+    }
+    if (m.type === 'amap_route') {
+      const rt = m.routeData;
+      content = rt
+        ? `[行程导航] ${rt.title}：${rt.origin} → ${rt.destination}${rt.distanceText ? `（约${rt.distanceText}，${rt.durationText || ''}）` : ''}`
+        : `[发送了行程路线] ${m.content}`;
+    }
+    if (m.type === 'weather') {
+      const wd = m.weatherData;
+      content = wd
+        ? `[实时天气] ${wd.city}：${wd.condition} ${wd.tempC}°C${typeof wd.tempMin === 'number' && typeof wd.tempMax === 'number' ? `（${wd.tempMin}~${wd.tempMax}°C）` : ''}`
+        : `[天气卡片] ${m.content}`;
+    }
 
     return {
       role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
@@ -1084,17 +1212,22 @@ export function buildPromptContext(
     });
   }
 
-  // 解析破限文本
-  let effectiveJailbreak = '';
-  if (resolvedPreset.enableJailbreak !== false) {
-    const scopedCandidates = (apiConfig.jailbreakPresets || []).filter(
-      p => !p.modeScope || p.modeScope === 'all' || p.modeScope === activeMode
-    );
-    const activePreset =
-      apiConfig.jailbreakPresets?.find(p => p.id === resolvedPreset.activeJailbreakPresetId) ||
-      scopedCandidates[0];
-    effectiveJailbreak = (activePreset?.content ?? apiConfig.jailbreakPrompt ?? '').trim();
+  // 解析预设自带破限文本（支持模式预设与全局预设按范围叠加生效，与 SillyTavern 预设一致）
+  const modeJailbreak =
+    resolvedPreset.enableJailbreak !== false
+      ? resolvePresetJailbreakText(resolvedPreset, apiConfig)
+      : '';
+  let layeredGlobalJb = '';
+  if (isGlobalPresetActiveForMode(apiConfig, activeMode)) {
+    const gp = resolveRawGlobalPreset(apiConfig);
+    if (gp.enableJailbreak !== false) {
+      const gpJb = resolvePresetJailbreakText(gp, apiConfig);
+      if (gpJb && gpJb !== modeJailbreak) {
+        layeredGlobalJb = gpJb;
+      }
+    }
   }
+  const effectiveJailbreak = [modeJailbreak, layeredGlobalJb].filter(Boolean).join('\n\n');
 
   // 按 Prompt Manager 块顺序组装消息（在 chat_history 前合并系统头部，chat_history 之后保留后置块）
   const preHistorySysParts: string[] = [];
@@ -1137,6 +1270,25 @@ export function buildPromptContext(
       content: `【角色卡后置强指令】\n${macro(activeChar.postHistoryInstructions.trim())}`,
     });
   }
+  if (purpose === 'chat' && activeChar.enableAmap) {
+    postHistoryMsgs.push({
+      role: 'system',
+      content:
+        '【高德地图行程与导航权限已开启】当玩家请你规划行程、推荐约会/吃饭地点、或询问路线导航时，你可以在自然回复结尾附带以下结构化标签（系统会生成可调起高德地图的导航卡片）：\n' +
+        '- 推荐具体地点/发位置：[AMAP_POI:地点名称|城市或区县名|推荐理由或小贴士]\n' +
+        '- 发送路线/安排行程导航：[AMAP_ROUTE:行程标题|出发地(如当前所在城市具体点位)|目的地名称|driving或walking或transit|沿途安排与贴士]',
+    });
+  }
+  if (
+    purpose === 'chat' &&
+    /(天气|气温|温度|下雨|下雪|刮风|几度|冷不冷|热不热|带伞|预报|weather)/i.test(latestUserText)
+  ) {
+    postHistoryMsgs.push({
+      role: 'system',
+      content:
+        '【实时天气查询能力】玩家正在询问天气情况。请在自然回复结尾附带 [WEATHER:城市名]（如 [WEATHER:北京] 或 [WEATHER:上海]），系统会自动联网查询实时温度与未来预报并展示天气卡片（若玩家未说明城市，可结合语境填写常见城市如北京/上海）。',
+    });
+  }
   if (purpose === 'chat' && detectUserImageRequest(latestUserText)) {
     postHistoryMsgs.push({
       role: 'system',
@@ -1148,7 +1300,7 @@ export function buildPromptContext(
   const systemPrompt = preHistorySysParts.filter(Boolean).join('\n\n');
 
   // Token 预算裁剪（优先从最早的对话历史开始移除，保留 systemPrompt、customExtraPreMsgs、最近2条消息和后置指令）
-  const maxContextTokens = resolvedPreset.maxContextTokens || 8192;
+  const maxContextTokens = resolvedPreset.maxContextTokens || (activeMode === 'novel' ? 65536 : 32768);
   const trimmedHistory = [...formattedHistory];
   const calcTokens = (hist: { role: 'system' | 'user' | 'assistant'; content: string }[]) =>
     estimateTokenCount(
@@ -1306,6 +1458,15 @@ export function generateLocalReplyDetailed(
     };
   }
 
+  if (/(天气|气温|几度|下雨|带伞|预报|weather)/i.test(text) && chatMode !== 'novel') {
+    const cityMatch = userText.match(/([\u4e00-\u9fa5]{2,8}?)(?:今天|明天|现在|这几天|的)?(?:天气|气温|温度|预报)/);
+    const city = (cityMatch?.[1] || '北京').replace(/^(查|查一下|看看|帮我查|问一下|请问|今天|明天|现在)/g, '').trim() || '北京';
+    return {
+      text: `帮你查一下${city}现在的实时天气，出门记得留意温度变化呀~ [WEATHER:${city}]`,
+      thoughtContent: buildThought(`帮对方查询${city}的实时天气卡片`),
+    };
+  }
+
   if (chatMode === 'novel') {
     const novelScene =
       /(想你|喜欢|爱|抱|亲)/.test(text)
@@ -1337,7 +1498,7 @@ export function generateLocalReplyDetailed(
       reply = `【未眠教程 · ${matchedTutorial.title}】\n${matchedTutorial.guide}\n\n还想了解其他设置，直接问我（比如“怎么调纯透明”、“怎么建采样预设”、“怎么选男声音色”）就行~`;
     } else {
       thoughtHint = '作为「未眠」APP 内置小助手，展示完整教程目录与功能测试指令';
-      reply = `欢迎来到「未眠」！我是内置教程与功能测试小助手~你可以随时这样问我或测试：\n\n📖【内置教程直达】（直接回复关键词即可看详细步骤）\n· 怎么连 API / 存预设？\n· 怎么调纯透明与桌面美化？\n· 怎么改角色人设与 TTS 男声女声音色？\n· 怎么用世界书、采样预设与破限？\n· 怎么开不定时主动发消息 / 备份导入？\n\n🧪【一键功能测试】\n发“发语音 / 唱首歌 / 发红包 / 转点钱 / 发朋友圈 / 拍一拍 / 写个倒计时 / 换套粉色主题”我都能当场演示给你看！ [POKE] [MEME:收到收到]`;
+      reply = `欢迎来到「未眠」！我是内置教程与功能测试小助手~你可以随时这样问我或测试：\n\n📖【内置教程直达】（直接回复关键词即可看详细步骤）\n· 怎么连 API / 存预设？\n· 怎么调纯透明与桌面美化？\n· 怎么改角色人设与 TTS 男声女声音色？\n· 怎么用世界书与对话预设（酒馆预设）？\n· 怎么开不定时主动发消息 / 备份导入？\n\n🧪【一键功能测试】\n发“发语音 / 唱首歌 / 发红包 / 转点钱 / 发朋友圈 / 拍一拍 / 写个倒计时 / 换套粉色主题”我都能当场演示给你看！ [POKE] [MEME:收到收到]`;
     }
   } else if (matchedTutorial && /(怎么|如何|教程|在哪|设置|步骤|为什么|不行|失效)/.test(text)) {
     thoughtHint = `为玩家详细讲解「未眠」APP 的${matchedTutorial.title}`;
@@ -1557,6 +1718,63 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | n
   return { mimeType: m[1], base64: m[2] };
 }
 
+async function ensureVisionSafeDataUrl(url: string): Promise<string> {
+  if (!url || !url.startsWith('data:image/')) return url;
+  if (url.startsWith('data:image/jpeg;base64,') && url.length <= 1_800_000) {
+    return url;
+  }
+  if (typeof document === 'undefined') return url;
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = async () => {
+        try {
+          if (typeof el.decode === 'function') await el.decode();
+        } catch {
+          // ignore
+        }
+        resolve(el);
+      };
+      el.onerror = () => reject(new Error('image load error'));
+      el.src = url;
+    });
+    const maxSide = 1440;
+    const rawW = img.naturalWidth || img.width || 512;
+    const rawH = img.naturalHeight || img.height || 512;
+    const scale = Math.min(1, maxSide / Math.max(rawW, rawH));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(rawW * scale));
+    canvas.height = Math.max(1, Math.round(rawH * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return url;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.9);
+  } catch {
+    return url;
+  }
+}
+
+function extractOpenAiContentString(rawContent: unknown): string {
+  if (typeof rawContent === 'string') return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent
+      .map(part => {
+        if (typeof part === 'string') return part;
+        if (part && typeof part === 'object') {
+          const obj = part as Record<string, unknown>;
+          if (typeof obj.text === 'string') return obj.text;
+          if (typeof obj.content === 'string') return obj.content;
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
 async function performLlmRequestDetailed(
   endpoint: string,
   apiType: ApiProviderType,
@@ -1572,12 +1790,14 @@ async function performLlmRequestDetailed(
     presencePenalty?: number;
     maxTokens?: number;
     stripThoughtTags?: boolean;
+    allowThoughtOnly?: boolean;
   },
   timeoutMs: number
-): Promise<{ text: string; thoughtContent?: string; truncated?: boolean }> {
+): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
   const normalizedUrl = normalizeApiUrl(endpoint, apiType);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const reqStart = Date.now();
 
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -1611,7 +1831,7 @@ async function performLlmRequestDetailed(
         });
       bodyObj = {
         model: model || 'claude-3-5-sonnet-20241022',
-        max_tokens: params.maxTokens || 1800,
+        max_tokens: params.maxTokens || 2048,
         temperature: params.temperature ?? 0.75,
         top_p: params.topP ?? 0.9,
         system: systemContent || undefined,
@@ -1657,7 +1877,7 @@ async function performLlmRequestDetailed(
         generationConfig: {
           temperature: params.temperature ?? 0.75,
           topP: params.topP ?? 0.9,
-          maxOutputTokens: params.maxTokens || 1800,
+          maxOutputTokens: params.maxTokens || 2048,
           ...(typeof params.topK === 'number' && params.topK > 0 ? { topK: params.topK } : {}),
         },
       };
@@ -1670,7 +1890,7 @@ async function performLlmRequestDetailed(
         messages,
         temperature: params.temperature ?? 0.75,
         top_p: params.topP ?? 0.9,
-        max_tokens: params.maxTokens || 1800,
+        max_tokens: params.maxTokens || 2048,
       };
       if (typeof params.frequencyPenalty === 'number' && params.frequencyPenalty !== 0) {
         bodyObj.frequency_penalty = params.frequencyPenalty;
@@ -1705,6 +1925,7 @@ async function performLlmRequestDetailed(
         // keep raw
       }
       const errMsg = `[HTTP ${res.status}] ${parsedErr.slice(0, 240)}`;
+      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, errMsg);
       addLog('error', 'LLM', `模型请求失败 (${model || apiType})`, `${fetchUrl}\n${errMsg}`);
       throw new Error(errMsg);
     }
@@ -1714,7 +1935,7 @@ async function performLlmRequestDetailed(
     const collectedThoughts: string[] = [];
     let truncated = false;
 
-    if (apiType === 'claude') {
+    if (apiType === 'claude' || (Array.isArray(data.content) && !data.choices)) {
       truncated = data.stop_reason === 'max_tokens';
       const blocks = Array.isArray(data.content) ? data.content : [];
       blocks.forEach((b: { type?: string; text?: string; thinking?: string }) => {
@@ -1722,7 +1943,7 @@ async function performLlmRequestDetailed(
         if (b?.type === 'text' && b.text && !replyText) replyText = b.text.trim();
       });
       if (!replyText) replyText = data.content?.[0]?.text?.trim() || '';
-    } else if (apiType === 'gemini' && data.candidates) {
+    } else if (data.candidates) {
       truncated = data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
       const parts = data.candidates?.[0]?.content?.parts || [];
       parts.forEach((p: { thought?: boolean; text?: string }) => {
@@ -1738,7 +1959,10 @@ async function performLlmRequestDetailed(
       if (typeof reasoning === 'string' && reasoning.trim()) {
         collectedThoughts.push(reasoning.trim());
       }
-      replyText = msg?.content?.trim() || data.message?.content?.trim() || '';
+      replyText =
+        extractOpenAiContentString(msg?.content).trim() ||
+        extractOpenAiContentString(data.message?.content).trim() ||
+        (typeof data.choices?.[0]?.text === 'string' ? data.choices[0].text.trim() : '');
     }
 
     // 捕获各类思考链标签（<think> / <thought> / <thinking> / <cot> 等），并剥离 <type>non</type> 等预设控制标签
@@ -1752,16 +1976,26 @@ async function performLlmRequestDetailed(
       replyText = stripped.text;
     }
 
+    const thoughtContent = collectedThoughts.filter(Boolean).join('\n\n') || undefined;
+
     if (!replyText) {
+      if (params.allowThoughtOnly && thoughtContent) {
+        return { text: '', thoughtContent, truncated, hadOnlyThought: true };
+      }
+      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, '模型返回内容为空或格式不匹配');
       addLog('error', 'LLM', '模型返回内容为空或格式不匹配', data);
       throw new Error('模型返回内容为空或格式不匹配');
     }
 
-    const thoughtContent = collectedThoughts.filter(Boolean).join('\n\n') || undefined;
+    recordModelCallStat(endpoint, model || apiType, true, Date.now() - reqStart);
     addLog('info', 'LLM', `模型返回 (${model || apiType})${truncated ? ' [检测到截断]' : ''}`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
     return { text: replyText, thoughtContent, truncated };
   } catch (err) {
     clearTimeout(timeoutId);
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (!errMsg.includes('HTTP ') && !errMsg.includes('模型返回内容为空')) {
+      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, errMsg);
+    }
     addLog('error', 'LLM', `接口调用异常 (${model || apiType})`, err);
     throw err;
   }
@@ -1848,10 +2082,21 @@ export async function sendChatMessage(
   });
 
   const purpose = options?.purpose || 'chat';
+  const minChatFloor =
+    purpose === 'chat'
+      ? includeThoughtChain && activeMode === 'novel'
+        ? 4096
+        : includeThoughtChain
+        ? 3000
+        : activeMode === 'novel'
+        ? 2600
+        : 2048
+      : resolvedPreset.maxTokens || 1200;
+
   const resolvedMaxTokens = options?.maxTokensOverride
     ? Math.max(resolvedPreset.maxTokens || 1800, options.maxTokensOverride)
     : purpose === 'chat'
-    ? Math.max(1200, resolvedPreset.maxTokens || 1800)
+    ? Math.max(minChatFloor, resolvedPreset.maxTokens || 2048)
     : resolvedPreset.maxTokens || 1200;
 
   const baseParams = {
@@ -1863,6 +2108,7 @@ export async function sendChatMessage(
     presencePenalty: resolvedPreset.presencePenalty,
     maxTokens: resolvedMaxTokens,
     stripThoughtTags: resolvedPreset.stripThoughtTags,
+    allowThoughtOnly: purpose === 'chat' && includeThoughtChain,
   };
 
   const allowCodeBlocks =
@@ -1870,15 +2116,54 @@ export async function sendChatMessage(
     activeMode !== 'novel' &&
     (detectWorkbenchOrCodeIntent(latestUserText) || Boolean(options?.referencedWorkbenchIds?.length) || Boolean(state.pinnedWidgetId));
 
-  const stitchContinuationIfTruncated = async (
-    initialReply: { text: string; thoughtContent?: string; truncated?: boolean },
+  const completeAfterThoughtIfNeeded = async (
+    initialReply: { text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean },
     baseMsgs: LlmMessage[]
   ) => {
+    if (initialReply.text.trim()) return initialReply;
+    const thoughtSeed = initialReply.thoughtContent || '';
+    const cont = await performLlmRequestDetailed(
+      apiConfig.chatEndpoint,
+      apiConfig.apiType || 'openai',
+      apiConfig.modelName,
+      apiConfig.apiKey,
+      [
+        ...baseMsgs,
+        {
+          role: 'assistant',
+          content: thoughtSeed ? `<think>${thoughtSeed}</think>` : '（内心推理完成）',
+        },
+        {
+          role: 'user',
+          content:
+            '你刚才只输出了内心思考过程，还没有输出正式回复给对话对象的正文。请立刻紧接上文直接输出正式回复正文（不要再输出<think>标签或重复思考内容）。',
+        },
+      ],
+      {
+        ...baseParams,
+        stripThoughtTags: true,
+        allowThoughtOnly: false,
+        maxTokens: Math.max(2048, resolvedMaxTokens),
+      },
+      25000
+    );
+    return {
+      text: cont.text,
+      thoughtContent: thoughtSeed || cont.thoughtContent,
+      truncated: cont.truncated,
+    };
+  };
+
+  const stitchContinuationIfTruncated = async (
+    initialReply: { text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean },
+    baseMsgs: LlmMessage[]
+  ) => {
+    const ensured = await completeAfterThoughtIfNeeded(initialReply, baseMsgs);
     const looksMidClause =
-      Boolean(initialReply.truncated) ||
-      (/\[SING:[^\]]+\][\s\S]+$/i.test(initialReply.text) && !/\[\/SING\]/i.test(initialReply.text)) ||
-      (/[，、：；,;（(\[「“]$/.test(initialReply.text.trim()) && initialReply.text.trim().length > 16);
-    if (!looksMidClause) return initialReply;
+      Boolean(ensured.truncated) ||
+      (/\[SING:[^\]]+\][\s\S]+$/i.test(ensured.text) && !/\[\/SING\]/i.test(ensured.text)) ||
+      (/[，、：；,;（(\[「“]$/.test(ensured.text.trim()) && ensured.text.trim().length > 16);
+    if (!looksMidClause) return ensured;
     try {
       const cont = await performLlmRequestDetailed(
         apiConfig.chatEndpoint,
@@ -1887,17 +2172,17 @@ export async function sendChatMessage(
         apiConfig.apiKey,
         [
           ...baseMsgs,
-          { role: 'assistant', content: initialReply.text },
+          { role: 'assistant', content: ensured.text },
           {
             role: 'user',
             content: '你刚才的话说到一半被截断了，请紧接着最后一个字把没说完的句子自然接完，不要重复前文已说过的内容。',
           },
         ],
-        { ...baseParams, maxTokens: Math.max(800, Math.min(1800, resolvedMaxTokens)) },
+        { ...baseParams, allowThoughtOnly: false, maxTokens: Math.max(1000, Math.min(2000, resolvedMaxTokens)) },
         20000
       );
       let tail = cont.text.trim();
-      const headEnd = initialReply.text.trim();
+      const headEnd = ensured.text.trim();
       for (let len = Math.min(18, headEnd.length, tail.length); len >= 2; len--) {
         const suffix = headEnd.slice(-len);
         if (tail.startsWith(suffix)) {
@@ -1905,14 +2190,14 @@ export async function sendChatMessage(
           break;
         }
       }
-      if (!tail) return initialReply;
+      if (!tail) return ensured;
       return {
         text: `${headEnd}${tail}`,
-        thoughtContent: initialReply.thoughtContent,
+        thoughtContent: ensured.thoughtContent,
         truncated: cont.truncated,
       };
     } catch {
-      return initialReply;
+      return ensured;
     }
   };
 
@@ -1929,15 +2214,16 @@ export async function sendChatMessage(
       : withoutAccidentalCode;
   };
 
-  // 若携带图片，优先尝试多模态；若模型不支持视觉则自动退回纯文本描述重试
+  // 若携带图片，自动标准化为高兼容 JPEG Data URL 后优先尝试多模态；若模型不支持视觉则退回纯文本通知重试
   if (options?.imageUrl) {
+    const safeVisionUrl = await ensureVisionSafeDataUrl(options.imageUrl);
     const multimodalMessages: LlmMessage[] = messagesToSend.map((m, idx) => {
       if (idx === messagesToSend.length - 1 && m.role === 'user') {
         return {
           role: 'user',
           content: [
             { type: 'text', text: m.content || '我给你发了一张照片，请用微信口吻自然夸奖或回应。' },
-            { type: 'image_url', image_url: { url: options.imageUrl! } },
+            { type: 'image_url', image_url: { url: safeVisionUrl } },
           ],
         };
       }
@@ -1952,12 +2238,13 @@ export async function sendChatMessage(
         apiConfig.apiKey,
         multimodalMessages,
         baseParams,
-        28000
+        32000
       );
       const replyData = await stitchContinuationIfTruncated(rawReplyData, multimodalMessages);
       return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
-    } catch {
-      // 模型可能不支持图片 payload，退回到纯文本通知再次请求同一 API
+    } catch (visionErr) {
+      const vMsg = visionErr instanceof Error ? visionErr.message : String(visionErr);
+      addLog('warn', 'Vision', `多模态识图直连未成功 (${apiConfig.modelName || 'model'})，自动切换纯文本回退`, vMsg);
     }
   }
 
@@ -1969,7 +2256,7 @@ export async function sendChatMessage(
       apiConfig.apiKey,
       messagesToSend,
       baseParams,
-      28000
+      32000
     );
     const replyData = await stitchContinuationIfTruncated(rawReplyData, messagesToSend);
     return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
@@ -2401,10 +2688,21 @@ export interface CharacterRichAction {
   moment?: { content: string; imagePrompt?: string };
   deleteMoment?: string;
   imageRequest?: { prompt: string; caption?: string };
+  location?: Message['locationData'];
+  route?: Message['routeData'];
+  amapPois?: Array<{ name: string; address?: string; city?: string; note?: string }>;
+  amapRoutes?: Array<{
+    title?: string;
+    origin: string;
+    destination: string;
+    mode?: 'driving' | 'walking' | 'transit';
+    note?: string;
+  }>;
+  weatherCities?: string[];
 }
 
 /**
- * 解析角色回复中的主动动作标签：[VOICE]、[VOICE:内容]、[POKE]、[MOMENT:正文|配图]、[IMAGE:提示词|说明]、[MEME:关键词]、[RED_PACKET:金额|祝福语]、[TRANSFER:金额|备注]、[SING:歌名|曲风]歌词[/SING]
+ * 解析角色回复中的主动动作标签：[VOICE]、[POKE]、[MOMENT:...]、[IMAGE:...]、[AMAP_POI:...]、[AMAP_ROUTE:...]、[MEME:...]、[RED_PACKET:...]、[TRANSFER:...]、[SING:...]
  */
 export function parseCharacterRichActions(rawText: string): CharacterRichAction {
   let text = sanitizeLeakedPromptTags((rawText || '').trim(), true);
@@ -2489,6 +2787,77 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
     }
   }
 
+  const amapPois: Array<{ name: string; address?: string; city?: string; note?: string }> = [];
+  for (const poiMatch of text.matchAll(/\[AMAP_POI:\s*([^\]]+)\]/gi)) {
+    const rawPoi = poiMatch[1]?.trim();
+    if (rawPoi) {
+      const parts = rawPoi.split(/[|｜]/).map(s => s.trim());
+      if (parts[0]) {
+        const cityOrAddr = parts[1] || undefined;
+        const address = parts.length >= 4 ? parts[1] || undefined : cityOrAddr;
+        const city = parts.length >= 4 ? parts[2] || undefined : cityOrAddr;
+        const noteParts = parts.length >= 4 ? parts.slice(3) : parts.slice(2);
+        amapPois.push({
+          name: parts[0],
+          address,
+          city,
+          note: noteParts.join(' · ').trim() || undefined,
+        });
+      }
+    }
+  }
+  text = text.replace(/\[AMAP_POI:\s*[^\]]*\]/gi, '').trim();
+  const location: Message['locationData'] | undefined = amapPois[0]
+    ? {
+        name: amapPois[0].name,
+        address: amapPois[0].address || amapPois[0].city,
+        city: amapPois[0].city,
+        note: amapPois[0].note,
+      }
+    : undefined;
+
+  const amapRoutes: Array<{
+    title?: string;
+    origin: string;
+    destination: string;
+    mode?: 'driving' | 'walking' | 'transit';
+    note?: string;
+  }> = [];
+  for (const routeMatch of text.matchAll(/\[AMAP_ROUTE:\s*([^\]]+)\]/gi)) {
+    const rawRoute = routeMatch[1]?.trim();
+    if (rawRoute) {
+      const parts = rawRoute.split(/[|｜]/).map(s => s.trim());
+      const looksLikeShortFormat = Boolean(parts[2] && /walk|transit|driv|步行|公交|地铁|驾车/i.test(parts[2]));
+      const rawMode = (looksLikeShortFormat ? parts[2] : parts[3] || 'driving').toLowerCase();
+      const mode: 'driving' | 'walking' | 'transit' =
+        rawMode.includes('walk') || rawMode.includes('步行')
+          ? 'walking'
+          : rawMode.includes('transit') || rawMode.includes('公交') || rawMode.includes('地铁')
+            ? 'transit'
+            : 'driving';
+      const origin = looksLikeShortFormat ? parts[0] || '当前出发地' : parts[1] || '当前出发地';
+      const destination = looksLikeShortFormat ? parts[1] || '目的地' : parts[2] || parts[0] || '目的地';
+      const title = looksLikeShortFormat
+        ? `${origin} → ${destination}`
+        : parts[0] || `${origin} → ${destination}`;
+      const note = (looksLikeShortFormat ? parts.slice(3) : parts.slice(4)).join(' · ').trim() || undefined;
+      if (origin || destination) {
+        amapRoutes.push({ title, origin, destination, mode, note });
+      }
+    }
+  }
+  text = text.replace(/\[AMAP_ROUTE:\s*[^\]]*\]/gi, '').trim();
+  const route: Message['routeData'] | undefined = amapRoutes[0]
+    ? {
+        title: amapRoutes[0].title || `${amapRoutes[0].origin} → ${amapRoutes[0].destination}`,
+        origin: amapRoutes[0].origin,
+        destination: amapRoutes[0].destination,
+        mode: amapRoutes[0].mode,
+        summary: amapRoutes[0].note,
+        note: amapRoutes[0].note,
+      }
+    : undefined;
+
   let deleteMoment: string | undefined;
   const delMomentMatch = text.match(/\[DELETE_MOMENT(?::\s*([^\]]*))?\]/i);
   if (delMomentMatch) {
@@ -2551,6 +2920,13 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
     text = text.replace(tfMatch[0], '').trim();
   }
 
+  const weatherCities: string[] = [];
+  for (const wMatch of text.matchAll(/\[WEATHER:\s*([^\]]+)\]/gi)) {
+    const cityName = (wMatch[1] || '').trim();
+    if (cityName) weatherCities.push(cityName);
+  }
+  text = text.replace(/\[WEATHER:\s*[^\]]*\]/gi, '').trim();
+
   // 兜底清除孤立的 voice 标记与前缀残留，保留正常英文语句
   text = text
     .replace(/\[\/?\s*voice\s*\]?/gi, ' ')
@@ -2574,7 +2950,365 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
     moment,
     deleteMoment,
     imageRequest,
+    location,
+    route,
+    amapPois: amapPois.length > 0 ? amapPois : undefined,
+    amapRoutes: amapRoutes.length > 0 ? amapRoutes : undefined,
+    weatherCities: weatherCities.length > 0 ? weatherCities : undefined,
   };
+}
+
+export async function queryWeather(city: string, amapKey?: string): Promise<{
+  ok: boolean;
+  weather?: NonNullable<Message['weatherData']>;
+  error?: string;
+}> {
+  const cleanCity = (city || '').trim();
+  if (!cleanCity) return { ok: false, error: '请输入要查询的城市名称' };
+  try {
+    const qs = new URLSearchParams({ city: cleanCity });
+    if (amapKey && amapKey.trim()) {
+      qs.set('amapKey', amapKey.trim());
+    }
+    const res = await fetch(`/api/weather?${qs.toString()}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.weather) {
+      return { ok: false, error: data.error || `未能查询到「${cleanCity}」的天气` };
+    }
+    return { ok: true, weather: data.weather as NonNullable<Message['weatherData']> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export function buildBaiduMapMarkerUrl(loc: NonNullable<Message['locationData']>): {
+  appUrl: string;
+  webUrl: string;
+} {
+  const title = encodeURIComponent(loc.name || '定位地点');
+  const content = encodeURIComponent(loc.address || loc.name || '');
+  if (typeof loc.lat === 'number' && typeof loc.lng === 'number' && Number.isFinite(loc.lat) && Number.isFinite(loc.lng)) {
+    const coords = `${loc.lat},${loc.lng}`;
+    return {
+      appUrl: `baidumap://map/marker?location=${coords}&title=${title}&content=${content}&coord_type=wgs84&src=andr.weimian.companion`,
+      webUrl: `https://api.map.baidu.com/marker?location=${coords}&title=${title}&content=${content}&coord_type=wgs84&output=html&src=webapp.weimian.companion`,
+    };
+  }
+  const q = encodeURIComponent([loc.city, loc.name].filter(Boolean).join(' '));
+  return {
+    appUrl: `baidumap://map/place/search?query=${q}&src=andr.weimian.companion`,
+    webUrl: `https://map.baidu.com/search/${q}`,
+  };
+}
+
+export function buildBaiduMapDirectionUrl(rd: NonNullable<Message['routeData']>): {
+  appUrl: string;
+  webUrl: string;
+} {
+  const mode = rd.mode === 'walking' ? 'walking' : rd.mode === 'transit' ? 'transit' : 'driving';
+  const origSplit = rd.originCoord ? rd.originCoord.split(',').map(Number) : null;
+  const destSplit = rd.destCoord ? rd.destCoord.split(',').map(Number) : null;
+  const originStr =
+    origSplit && origSplit.length === 2 && Number.isFinite(origSplit[0]) && Number.isFinite(origSplit[1])
+      ? `name:${rd.origin}|latlng:${origSplit[1]},${origSplit[0]}`
+      : rd.origin;
+  const destStr =
+    destSplit && destSplit.length === 2 && Number.isFinite(destSplit[0]) && Number.isFinite(destSplit[1])
+      ? `name:${rd.destination}|latlng:${destSplit[1]},${destSplit[0]}`
+      : rd.destination;
+  return {
+    appUrl: `baidumap://map/direction?origin=${encodeURIComponent(originStr)}&destination=${encodeURIComponent(destStr)}&mode=${mode}&coord_type=gcj02&src=andr.weimian.companion`,
+    webUrl: `https://api.map.baidu.com/direction?origin=${encodeURIComponent(originStr)}&destination=${encodeURIComponent(destStr)}&mode=${mode}&output=html&src=webapp.weimian.companion`,
+  };
+}
+
+export function buildAmapMarkerUrl(loc: NonNullable<Message['locationData']>): string {
+  return loc.lng && loc.lat
+    ? `https://uri.amap.com/marker?position=${loc.lng},${loc.lat}&name=${encodeURIComponent(loc.name)}`
+    : `https://uri.amap.com/search?query=${encodeURIComponent(loc.name)}`;
+}
+
+export function buildAmapDirectionUrl(rd: NonNullable<Message['routeData']>): string {
+  const navMode = rd.mode === 'walking' ? 'walk' : rd.mode === 'transit' ? 'bus' : 'car';
+  const destParam = rd.destCoord ? `${rd.destCoord},${encodeURIComponent(rd.destination)}` : encodeURIComponent(rd.destination);
+  return rd.destCoord
+    ? `https://uri.amap.com/navigation?to=${destParam}&mode=${navMode}&coordinate=gaode`
+    : `https://uri.amap.com/search?query=${encodeURIComponent(rd.destination)}`;
+}
+
+export interface AmapPlaceResult {
+  id: string;
+  name: string;
+  address: string;
+  cityname?: string;
+  adname?: string;
+  location?: string;
+  lng?: number;
+  lat?: number;
+  type?: string;
+}
+
+export async function searchAmapPlaces(
+  amapKey: string,
+  keywords: string,
+  city?: string
+): Promise<{ success: boolean; pois: AmapPlaceResult[]; error?: string }> {
+  const key = (amapKey || '').trim();
+  const kw = (keywords || '').trim();
+  if (!kw) return { success: false, pois: [], error: '请输入搜索关键词' };
+  try {
+    const res = await fetch('/api/place/search', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, keywords: kw, city: city?.trim() || '' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, pois: [], error: data.error || `HTTP ${res.status}` };
+    }
+    const pois: AmapPlaceResult[] = (Array.isArray(data.pois) ? data.pois : []).map(
+      (p: Record<string, unknown>, idx: number) => {
+        const locStr = typeof p.location === 'string' ? p.location : '';
+        const [lngStr, latStr] = locStr.split(',');
+        const parsedLng = typeof p.lng === 'number' ? p.lng : Number(lngStr);
+        const parsedLat = typeof p.lat === 'number' ? p.lat : Number(latStr);
+        const cityname = typeof p.cityname === 'string' ? p.cityname : undefined;
+        const adname = typeof p.adname === 'string' ? p.adname : undefined;
+        const rawAddr = typeof p.address === 'string' ? p.address : '';
+        return {
+          id: typeof p.id === 'string' && p.id ? p.id : `poi_${idx}`,
+          name: typeof p.name === 'string' && p.name ? p.name : kw,
+          address: rawAddr || [cityname, adname].filter(Boolean).join('') || kw,
+          cityname,
+          adname,
+          location: locStr || (Number.isFinite(parsedLng) && Number.isFinite(parsedLat) ? `${parsedLng},${parsedLat}` : undefined),
+          lng: Number.isFinite(parsedLng) ? parsedLng : undefined,
+          lat: Number.isFinite(parsedLat) ? parsedLat : undefined,
+          type: typeof p.type === 'string' ? p.type : undefined,
+        };
+      }
+    );
+    return { success: true, pois };
+  } catch (err) {
+    return { success: false, pois: [], error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function geocodeAmapPlace(
+  amapKey: string,
+  address: string,
+  city?: string
+): Promise<{ lng?: number; lat?: number; formattedAddress?: string; locationStr?: string; city?: string } | null> {
+  const key = (amapKey || '').trim();
+  if (!address.trim()) return null;
+  if (!key) {
+    const freeRes = await searchAmapPlaces('', address, city);
+    const p = freeRes.pois[0];
+    if (p?.lng && p?.lat) {
+      return {
+        lng: p.lng,
+        lat: p.lat,
+        formattedAddress: p.address,
+        locationStr: `${p.lng},${p.lat}`,
+        city: p.cityname || city?.trim() || undefined,
+      };
+    }
+    return null;
+  }
+  try {
+    const res = await fetch('/api/amap/geocode', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, address: address.trim(), city: city?.trim() || '' }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.found && data.lng !== undefined && data.lat !== undefined) {
+      const lng = Number(data.lng);
+      const lat = Number(data.lat);
+      return {
+        lng: Number.isFinite(lng) ? lng : undefined,
+        lat: Number.isFinite(lat) ? lat : undefined,
+        formattedAddress: typeof data.address === 'string' ? data.address : undefined,
+        locationStr: Number.isFinite(lng) && Number.isFinite(lat) ? `${lng},${lat}` : undefined,
+        city: typeof data.city === 'string' && data.city ? data.city : city?.trim() || undefined,
+      };
+    }
+    const first = Array.isArray(data.geocodes) ? data.geocodes[0] : null;
+    if (first?.location) {
+      const [lngStr, latStr] = String(first.location).split(',');
+      const lng = Number(lngStr);
+      const lat = Number(latStr);
+      return {
+        lng: Number.isFinite(lng) ? lng : undefined,
+        lat: Number.isFinite(lat) ? lat : undefined,
+        formattedAddress: first.formatted_address,
+        locationStr: String(first.location),
+        city: typeof first.city === 'string' && first.city ? first.city : city?.trim() || undefined,
+      };
+    }
+    const poiRes = await searchAmapPlaces(key, address, city);
+    const p = poiRes.pois[0];
+    if (p?.lng && p?.lat) {
+      return {
+        lng: p.lng,
+        lat: p.lat,
+        formattedAddress: p.address,
+        locationStr: `${p.lng},${p.lat}`,
+        city: p.cityname || city?.trim() || undefined,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function resolveAmapRoute(
+  amapKey: string,
+  origin: string,
+  destination: string,
+  mode: 'driving' | 'walking' | 'transit' = 'driving'
+): Promise<{
+  originCoord?: string;
+  destCoord?: string;
+  distanceText?: string;
+  durationText?: string;
+  distanceMeters?: number;
+  durationSeconds?: number;
+  steps?: string[];
+} | null> {
+  const key = (amapKey || '').trim();
+  if (!key || !destination.trim()) return null;
+  try {
+    const [origGeo, destGeo] = await Promise.all([
+      origin.trim() ? geocodeAmapPlace(key, origin.trim()) : Promise.resolve(null),
+      geocodeAmapPlace(key, destination.trim()),
+    ]);
+    const originParam = origGeo?.locationStr || origin.trim();
+    const destParam = destGeo?.locationStr || destination.trim();
+    if (!originParam || !destParam) {
+      return destGeo?.locationStr ? { destCoord: destGeo.locationStr } : null;
+    }
+    const res = await fetch('/api/amap/direction', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key, origin: originParam, destination: destParam, mode }),
+    });
+    const data = await res.json().catch(() => ({}));
+    const distMeters = typeof data.distanceMeters === 'number' ? data.distanceMeters : undefined;
+    const durSeconds = typeof data.durationSeconds === 'number' ? data.durationSeconds : undefined;
+    return {
+      originCoord: typeof data.originCoord === 'string' ? data.originCoord : origGeo?.locationStr,
+      destCoord: typeof data.destCoord === 'string' ? data.destCoord : destGeo?.locationStr,
+      distanceText:
+        (typeof data.distanceText === 'string' && data.distanceText) ||
+        (distMeters
+          ? distMeters >= 1000
+            ? `${(distMeters / 1000).toFixed(1)} 公里`
+            : `${distMeters} 米`
+          : undefined),
+      durationText:
+        (typeof data.durationText === 'string' && data.durationText) ||
+        (durSeconds ? `约 ${Math.max(1, Math.round(durSeconds / 60))} 分钟` : undefined),
+      distanceMeters: distMeters,
+      durationSeconds: durSeconds,
+      steps: Array.isArray(data.steps) ? data.steps.filter((s: unknown) => typeof s === 'string') : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function autoSummarizeConversationMemory(
+  state: AppState,
+  targetCharId: string
+): Promise<{ memory: MemoryEntry; newLastMsgTs: number } | null> {
+  if (state.apiConfig.enableAutoSummarize === false) return null;
+  const char = state.characters?.find(c => c.id === targetCharId);
+  if (!char) return null;
+
+  const charMsgs = (state.messages || []).filter(
+    m =>
+      !m.groupId &&
+      m.characterId === targetCharId &&
+      (m.type === 'text' ||
+        m.type === 'voice' ||
+        m.type === 'location' ||
+        m.type === 'amap_route' ||
+        m.type === 'sing' ||
+        m.type === 'red_packet' ||
+        m.type === 'transfer')
+  );
+  const windowSize = Math.max(8, state.apiConfig.contextWindowSize || 40);
+  const keepRecentCount = Math.max(12, windowSize - 8);
+  if (charMsgs.length <= keepRecentCount + 6) return null;
+
+  const olderPool = charMsgs.slice(0, charMsgs.length - keepRecentCount);
+  const lastMarker = char.autoSummaryLastMsgTs || 0;
+  const unsummarized = olderPool.filter(m => m.timestamp > lastMarker).slice(-24);
+  if (unsummarized.length < 8) return null;
+
+  const userName = state.userProfile?.name || '玩家';
+  const digestLines = unsummarized
+    .map(m => `${m.sender === 'user' ? userName : char.name}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 120)}`)
+    .join('\n');
+
+  const newLastMsgTs = unsummarized[unsummarized.length - 1].timestamp;
+  let summaryContent = '';
+
+  if (
+    state.apiConfig.mode === 'api' &&
+    state.apiConfig.chatEndpoint &&
+    state.apiConfig.autoSummaryMode !== 'local'
+  ) {
+    try {
+      const aiSummary = await performLlmRequest(
+        state.apiConfig.chatEndpoint,
+        state.apiConfig.apiType || 'openai',
+        state.apiConfig.modelName,
+        state.apiConfig.apiKey,
+        [
+          {
+            role: 'system',
+            content:
+              '你是对话长期记忆整理助手。请将即将超出上下文窗口的对话提炼成 1 段简洁准确的中文核心摘要（60~140字），保留重要约定、人物状态、情感进展与关键事实。只输出纯摘要内容，不要前缀或列表编号。',
+          },
+          {
+            role: 'user',
+            content: `以下是「${userName}」与「${char.name}」的对话片段，请提炼永久记忆摘要：\n${digestLines}`,
+          },
+        ],
+        { temperature: 0.3, maxTokens: 320, stripThoughtTags: true },
+        18000
+      );
+      summaryContent = aiSummary.trim();
+    } catch {
+      // fall back to local digest below
+    }
+  }
+
+  if (!summaryContent) {
+    const sampleUser = unsummarized.filter(m => m.sender === 'user').slice(-2).map(m => m.content.slice(0, 32));
+    const sampleChar = unsummarized.filter(m => m.sender === 'character').slice(-2).map(m => m.content.slice(0, 32));
+    summaryContent = `[自动阶段记忆·${unsummarized.length}条对话] ${userName}曾聊到：${sampleUser.join(' / ') || '日常交流'}；${char.name}回应：${sampleChar.join(' / ') || '陪伴互动'}。`;
+  }
+
+  const now = Date.now();
+  const memory: MemoryEntry = {
+    id: `mem_auto_${now}_${Math.random().toString(36).slice(2, 6)}`,
+    characterId: targetCharId,
+    content: summaryContent.slice(0, 260),
+    category: '重要事件',
+    importance: 'high',
+    createdAt: now,
+    lastReviewedAt: now,
+    reviewCount: 1,
+    stabilityHours: 168,
+    isPinned: false,
+  };
+
+  addLog('info', 'Memory', `已自动总结 ${char.name} 的 ${unsummarized.length} 条历史对话存入长期记忆`, memory.content);
+  return { memory, newLastMsgTs };
 }
 
 /**

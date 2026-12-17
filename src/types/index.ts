@@ -63,6 +63,9 @@ export interface CharacterCard {
   isPinned?: boolean;
   lastMessage?: string;
   lastMessageTime?: number;
+  enableAmap?: boolean; // 是否允许该角色接入高德地图规划行程与导航
+  jailbreakPrompt?: string; // 角色专属破限指令（可与全局破限同时生效）
+  autoSummaryLastMsgTs?: number; // 自动总结进长期记忆的最后消息时间戳
 }
 
 export interface GroupChat {
@@ -79,6 +82,7 @@ export interface GroupChat {
 }
 
 export type PromptMode = 'wechat' | 'novel';
+export type GlobalPresetScope = 'none' | 'wechat' | 'novel' | 'both';
 export type WorldBookPosition =
   | 'before_char'
   | 'after_char'
@@ -87,8 +91,15 @@ export type WorldBookPosition =
   | 'at_depth';
 export type WorldBookSelectiveLogic = 'AND_ANY' | 'NOT_ALL' | 'NOT_ANY' | 'AND_ALL';
 
+export interface WorldBookBook {
+  id: string;
+  name: string;
+  createdAt: number;
+}
+
 export interface WorldBookEntry {
   id: string;
+  bookId?: string; // 所属全局世界书名称分组 ID（如 A世界书 / B世界书）
   title: string;
   keywords: string[];
   secondaryKeys?: string[];
@@ -143,7 +154,7 @@ export interface Message {
   senderAvatarUrl?: string;
   senderAvatarColor?: string;
   sender: 'user' | 'character' | 'system';
-  type: 'text' | 'image' | 'voice' | 'transfer' | 'red_packet' | 'call_log' | 'poke' | 'meme' | 'sing';
+  type: 'text' | 'image' | 'voice' | 'transfer' | 'red_packet' | 'call_log' | 'poke' | 'meme' | 'sing' | 'location' | 'amap_route' | 'weather';
   content: string;
   thoughtContent?: string; // 模型思考链内容（仅在该角色开启思考链时展示）
   translatedContent?: string; // 非中文消息的中文译文缓存
@@ -173,6 +184,56 @@ export interface Message {
   callType?: 'voice' | 'video';
   callDurationSeconds?: number;
   callStatus?: 'completed' | 'missed' | 'rejected';
+  locationData?: {
+    name: string;
+    address?: string;
+    city?: string;
+    lng?: number;
+    lat?: number;
+    note?: string;
+  };
+  routeData?: {
+    title?: string;
+    origin: string;
+    destination: string;
+    mode?: 'driving' | 'walking' | 'transit';
+    summary?: string;
+    note?: string;
+    originCoord?: string;
+    destCoord?: string;
+    distanceText?: string;
+    durationText?: string;
+    distanceMeters?: number;
+    durationSeconds?: number;
+    steps?: string[];
+    stops?: {
+      name: string;
+      address?: string;
+      lng?: number;
+      lat?: number;
+      note?: string;
+    }[];
+  };
+  weatherData?: {
+    city: string;
+    condition: string;
+    tempC: number;
+    feelsLikeC?: number;
+    humidity?: number;
+    windKmh?: number;
+    windText?: string;
+    aqi?: string;
+    tempMin?: number;
+    tempMax?: number;
+    source?: string;
+    forecast?: Array<{
+      date: string;
+      condition: string;
+      minC: number;
+      maxC: number;
+    }>;
+    queriedAt: number;
+  };
 }
 
 export interface CustomMemeSticker {
@@ -284,6 +345,7 @@ export interface ModeSamplingPreset {
   authorNoteDepth: number;
   enableJailbreak: boolean;
   activeJailbreakPresetId: string;
+  jailbreakContent?: string;
   stripThoughtTags: boolean;
   promptBlocks?: PromptBlockItem[];
 }
@@ -313,14 +375,16 @@ export interface ApiConfig {
   authorNote?: string;
   authorNoteDepth?: number;
   stripThoughtTags?: boolean;
-  // 分模式独立预设（微信模式 vs 小说模式）
+  // 分模式独立预设（微信模式 vs 小说模式 vs 全局预设）
   wechatPreset?: ModeSamplingPreset;
   novelPreset?: ModeSamplingPreset;
+  globalPreset?: ModeSamplingPreset;
+  globalPresetScope?: GlobalPresetScope;
   // 自定义命名采样与破限预设列表
   savedSamplingPresets?: {
     id: string;
     name: string;
-    baseMode: PromptMode;
+    baseMode: PromptMode | 'global';
     preset: ModeSamplingPreset;
     updatedAt: number;
   }[];
@@ -368,10 +432,18 @@ export interface ApiConfig {
   callBgmEnabled?: boolean;
   callBgmTrackId?: string;
   callBgmVolume?: number;
+  // 命名全局世界书与破限协同设置
+  worldBooks?: WorldBookBook[];
+  activeWorldBookId?: string;
+  combineCharacterAndGlobalJailbreak?: boolean; // 角色破限与全局破限同时生效
+  // 高德地图服务配置
+  mapProvider?: 'amap' | 'baidu';
+  amapKey?: string;
   // 模型记忆与上下文参数
-  contextWindowSize: number; // 最近保留条数，默认 10
+  contextWindowSize: number; // 最近保留条数，默认 40
   maxMemoryCount: number; // 记忆上限
   enableAutoSummarize: boolean; // 压缩摘要
+  autoSummaryMode?: 'ai' | 'local'; // 自动总结模式
   enableEbbinghausMemory?: boolean; // 艾宾浩斯遗忘曲线记忆机制
   enableProactiveMessage: boolean; // 主动发信息
   proactiveIntervalMinutes: number; // 主动发信平均时间间隔
@@ -508,8 +580,11 @@ export type ThemeComponentId =
   | 'chatCharBubble'
   | 'chatVoiceBar'
   | 'chatMemeCard'
+  | 'chatLocationCard'
+  | 'chatWeatherCard'
   | 'chatInputBar'
-  | 'chatToolboxPanel';
+  | 'chatToolboxPanel'
+  | 'chatContextMenu';
 
 export interface ComponentBoxStyle {
   bgColor?: string;
@@ -642,4 +717,26 @@ export interface AppState {
   favorites: Message[];
   chatBackground?: string;
   migratedCleanPresetsV1?: boolean;
+  migratedContextDefaultV2?: boolean;
+}
+
+export interface BackupExportSelection {
+  all: boolean;
+  worldBook: boolean;
+  presets: boolean;
+  theme: boolean;
+  apiAndVoice: boolean;
+  memories: boolean;
+  bootSplash: boolean;
+  charactersAndChats: boolean;
+}
+
+export interface ModelCallStat {
+  endpoint: string;
+  modelName: string;
+  totalCalls: number;
+  successCalls: number;
+  avgLatencyMs: number;
+  lastError?: string;
+  lastCalledAt: number;
 }

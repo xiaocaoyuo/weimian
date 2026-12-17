@@ -360,6 +360,67 @@ export const MemorySettingsView: React.FC<Props> = ({
         <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 space-y-4 shadow-sm">
           <h3 className="font-semibold text-xs text-slate-700 tracking-wide">上下文与工作记忆微调</h3>
 
+          {(() => {
+            const wechatLimit =
+              state.apiConfig.wechatPreset?.maxContextTokens ?? state.apiConfig.maxContextTokens ?? 32768;
+            const novelLimit =
+              state.apiConfig.novelPreset?.maxContextTokens ?? 65536;
+            return (
+              <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-indigo-900">上下文 Token 上限 (对话记忆容量)</span>
+                  <span className="font-mono font-bold text-indigo-600">
+                    微信 {Math.round(wechatLimit / 1024)}K · 小说 {Math.round(novelLimit / 1024)}K
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {[
+                    { label: '16K', val: 16384 },
+                    { label: '32K 默认', val: 32768 },
+                    { label: '64K 长聊', val: 65536 },
+                    { label: '128K 超长', val: 131072 },
+                  ].map(opt => {
+                    const active = wechatLimit === opt.val;
+                    return (
+                      <button
+                        key={opt.val}
+                        type="button"
+                        onClick={() =>
+                          onUpdateConfig({
+                            maxContextTokens: opt.val,
+                            ...(state.apiConfig.wechatPreset
+                              ? {
+                                  wechatPreset: {
+                                    ...state.apiConfig.wechatPreset,
+                                    maxContextTokens: opt.val,
+                                  },
+                                }
+                              : {}),
+                            ...(state.apiConfig.novelPreset
+                              ? {
+                                  novelPreset: {
+                                    ...state.apiConfig.novelPreset,
+                                    maxContextTokens: Math.max(opt.val, 65536),
+                                  },
+                                }
+                              : {}),
+                          })
+                        }
+                        className={`py-1.5 px-1 rounded-xl text-[11px] font-semibold border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                            : 'bg-white/85 text-slate-700 border-white hover:border-indigo-300'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })()}
+
           <div>
             <div className="flex items-center justify-between text-xs mb-1.5">
               <span className="text-slate-600">每次对话带上的最近聊天条数:</span>
@@ -367,17 +428,17 @@ export const MemorySettingsView: React.FC<Props> = ({
             </div>
             <input
               type="range"
-              min={2}
-              max={24}
-              step={1}
+              min={4}
+              max={120}
+              step={2}
               value={state.apiConfig.contextWindowSize}
               onChange={e => onUpdateConfig({ contextWindowSize: Number(e.target.value) })}
               className="w-full accent-indigo-600 cursor-pointer"
             />
             <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
-              <span>极简省Token (2条)</span>
-              <span>默认推荐 (10条)</span>
-              <span>深厚上下文 (24条)</span>
+              <span>极简 (4条)</span>
+              <span>默认推荐 (40条)</span>
+              <span>超长上下文 (120条)</span>
             </div>
           </div>
 
@@ -400,7 +461,7 @@ export const MemorySettingsView: React.FC<Props> = ({
           <div className="pt-2 border-t border-white/60 flex items-center justify-between">
             <div>
               <div className="text-xs font-medium text-slate-700">旧长聊自动压缩成摘要</div>
-              <div className="text-[11px] text-slate-400">超出窗口的历史对话自动浓缩进记忆储备</div>
+              <div className="text-[11px] text-slate-400">自动总结并保存进长期记忆</div>
             </div>
             <label className="relative inline-flex items-center cursor-pointer">
               <input

@@ -1,11 +1,11 @@
 import React from 'react';
-import { AppState, ThemeColors } from '../types';
+import { AppState, BackupExportSelection, ThemeColors } from '../types';
 import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTriangle, Database, MessageSquareOff, CloudUpload, KeyRound, Copy, Link2 } from 'lucide-react';
 import {
+  DEFAULT_BACKUP_SELECTION,
   exportBackup,
-  buildBackupPayload,
-  importBackupFromFile,
-  importBackupFromData,
+  buildSelectiveBackupPayload,
+  importSelectiveBackupData,
   getStorageMetrics,
   getDefaultState,
   getRealStorageQuota,
@@ -40,7 +40,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
     persisted: boolean;
     engine: 'indexeddb' | 'localstorage';
   } | null>(null);
-  const [includeApiConfig, setIncludeApiConfig] = React.useState(true);
+  const [selection, setSelection] = React.useState<BackupExportSelection>({ ...DEFAULT_BACKUP_SELECTION });
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
   useBackHandler(clearConfirmOpen !== 'none', () => setClearConfirmOpen('none'), 100);
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -53,6 +53,40 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const feedbackTimerRef = React.useRef<number | null>(null);
   const bars = resolveThemeBars(theme || state.theme);
+
+  const BACKUP_MODULE_ITEMS: { key: Exclude<keyof BackupExportSelection, 'all'>; label: string }[] = [
+    { key: 'charactersAndChats', label: '角色与聊天记录' },
+    { key: 'worldBook', label: '世界书' },
+    { key: 'presets', label: '采样与破限预设' },
+    { key: 'theme', label: '外观美化' },
+    { key: 'apiAndVoice', label: '接口与语音配置' },
+    { key: 'memories', label: '长期记忆' },
+    { key: 'bootSplash', label: '开机动画配置' },
+  ];
+
+  const hasAnySelected =
+    selection.all || BACKUP_MODULE_ITEMS.some(item => selection[item.key]);
+
+  const toggleAllSelection = (checked: boolean) => {
+    setSelection({
+      all: checked,
+      worldBook: checked,
+      presets: checked,
+      theme: checked,
+      apiAndVoice: checked,
+      memories: checked,
+      bootSplash: checked,
+      charactersAndChats: checked,
+    });
+  };
+
+  const toggleSingleSelection = (key: Exclude<keyof BackupExportSelection, 'all'>) => {
+    setSelection(prev => {
+      const next = { ...prev, [key]: !prev[key] };
+      const allChecked = BACKUP_MODULE_ITEMS.every(item => next[item.key]);
+      return { ...next, all: allChecked };
+    });
+  };
 
   React.useEffect(() => {
     setMetrics(getStorageMetrics(state));
@@ -75,9 +109,11 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const restored = await importBackupFromFile(file);
-      onRestoreState(restored);
-      showFeedback('success', '备份数据已全部成功还原！');
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      const { nextState, importedModules } = importSelectiveBackupData(state, parsed);
+      onRestoreState(nextState);
+      showFeedback('success', `已导入并还原：${importedModules.join('、')}`);
     } catch {
       showFeedback('error', '导入失败，请检查备份文件是否为合法的 JSON 格式。');
     }
@@ -85,9 +121,13 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   };
 
   const handleGenerateRelayCode = async () => {
+    if (!hasAnySelected) {
+      showFeedback('error', '请至少勾选一项要打包的内容');
+      return;
+    }
     setRelayGenerating(true);
     try {
-      const { filename, payload } = buildBackupPayload(state, includeApiConfig);
+      const { filename, payload } = buildSelectiveBackupPayload(state, selection);
       const res = await fetch('/api/backup/relay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -128,10 +168,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
       if (!res.ok || !json.data) {
         throw new Error(json.error || `还原失败 (HTTP ${res.status})`);
       }
-      const restored = importBackupFromData(json.data);
-      onRestoreState(restored);
+      const { nextState, importedModules } = importSelectiveBackupData(state, json.data);
+      onRestoreState(nextState);
       setRestoreCodeInput('');
-      showFeedback('success', '已通过转移码成功还原全部聊天、朋友圈、API、世界书与预设！');
+      showFeedback('success', `已通过转移码成功还原：${importedModules.join('、')}`);
     } catch (err) {
       showFeedback('error', err instanceof Error ? err.message : '转移码还原失败');
     } finally {
@@ -248,48 +288,64 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
           </div>
         </div>
 
-        {/* 导入与导出 JSON */}
+        {/* 勾选导出备份与导入备份 */}
         <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-slate-700">全量 JSON 备份与恢复</h3>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold text-slate-700">备份与导出（按需勾选导出内容）</h3>
+            <label className="flex items-center gap-1.5 text-[11px] font-semibold text-purple-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={selection.all}
+                onChange={e => toggleAllSelection(e.target.checked)}
+                className="w-3.5 h-3.5 accent-purple-600 cursor-pointer"
+              />
+              <span>全部导出</span>
+            </label>
           </div>
 
-          <label className="flex items-center gap-2.5 px-3 py-2.5 rounded-2xl bg-white/75 border border-slate-200/80 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={includeApiConfig}
-              onChange={e => setIncludeApiConfig(e.target.checked)}
-              className="w-4 h-4 accent-purple-600 cursor-pointer shrink-0"
-            />
-            <div className="min-w-0">
-              <div className="text-xs font-medium text-slate-800">导出时包含 API、语音与全部采样预设配置</div>
-            </div>
-          </label>
+          <div className="grid grid-cols-2 gap-2">
+            {BACKUP_MODULE_ITEMS.map(item => (
+              <label
+                key={item.key}
+                className={`flex items-center gap-2 px-2.5 py-2 rounded-xl border text-xs cursor-pointer transition-colors ${
+                  selection[item.key]
+                    ? 'bg-purple-50/75 border-purple-200 text-slate-800 font-medium'
+                    : 'bg-white/65 border-slate-200/80 text-slate-500'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={selection[item.key]}
+                  onChange={() => toggleSingleSelection(item.key)}
+                  className="w-3.5 h-3.5 accent-purple-600 cursor-pointer shrink-0"
+                />
+                <span className="truncate">{item.label}</span>
+              </label>
+            ))}
+          </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 gap-3 pt-1">
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || !hasAnySelected}
               onClick={async () => {
                 setExporting(true);
                 try {
-                  const res = await exportBackup(state, includeApiConfig);
+                  const res = await exportBackup(state, selection);
                   setLastExportResult(res.detail);
                   showFeedback(res.ok ? 'success' : 'error', res.detail);
                 } finally {
                   setExporting(false);
                 }
               }}
-              className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer disabled:opacity-60"
+              className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer disabled:opacity-50"
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">
                 <Download className="w-4 h-4 text-purple-600" />
-                {exporting ? '正在导出...' : '导出全量备份 JSON'}
+                {exporting ? '正在导出...' : '导出备份'}
               </div>
-              <p className="text-[10px] text-slate-500 leading-relaxed">
-                {includeApiConfig
-                  ? '导出聊天、朋友圈、API、世界书、预设、人设与外观等全部数据至 Download/weimian'
-                  : '导出聊天、朋友圈、人设、记忆、钱包与世界书等数据（不含 API 密钥）'}
+              <p className="text-[10px] text-slate-500">
+                {selection.all ? '导出全部勾选数据' : '仅导出勾选模块'}
               </p>
             </button>
 
@@ -307,9 +363,11 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
             >
               <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">
                 <Upload className="w-4 h-4 text-purple-600" />
-                导入备份 JSON
+                导入备份
               </div>
-              <p className="text-[10px] text-slate-500 leading-relaxed">选择历史备份文件，一键还原所有聊天、配置与预设</p>
+              <p className="text-[10px] text-slate-500">
+                支持全量或局部导入
+              </p>
             </button>
           </div>
 
@@ -324,11 +382,8 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
         <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
           <div className="flex items-center gap-1.5">
             <CloudUpload className="w-4 h-4 text-sky-600" />
-            <h3 className="text-xs font-semibold text-slate-700">换包 / 跨设备无损迁移（6 位转移码）</h3>
+            <h3 className="text-xs font-semibold text-slate-700">6 位云端转移码</h3>
           </div>
-          <p className="text-[11px] text-slate-500 leading-relaxed">
-            如果当前手机客户端无法覆盖安装新版本，或找不到导出的文件，可先点下方生成 6 位转移码暂存全部数据（15 分钟内有效）；卸载重装新版后输入该转移码即可一键恢复，缓存零丢失。
-          </p>
 
           <button
             type="button"
@@ -371,9 +426,6 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
                   </button>
                 </div>
               </div>
-              <p className="text-[10px] text-sky-700/90 leading-relaxed">
-                请先记下或复制转移码，再卸载旧版并安装新版；在新版「备份与导出」输入此码即可还原。也可点「下载链」复制到手机浏览器下载备份 JSON。
-              </p>
             </div>
           )}
 

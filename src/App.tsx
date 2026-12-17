@@ -18,13 +18,17 @@ import {
 import { materializeThemeComponents } from './utils/themeStyle';
 import { reinforceMemoryEntry } from './utils/memory';
 import {
+  autoSummarizeConversationMemory,
   decideTransferOrRedPacket,
   generateGroupMemberReply,
   generateImageFromConfig,
   generateMomentPostContent,
   generateMutualMomentInteractions,
+  geocodeAmapPlace,
   parseCharacterRichActions,
   pickGroupResponders,
+  queryWeather,
+  resolveAmapRoute,
   sendChatMessage,
   stripBracketedDescriptions,
 } from './utils/ai';
@@ -97,6 +101,7 @@ export default function App() {
   const activeCallRef = React.useRef(activeCall);
   activeCallRef.current = activeCall;
   const proactiveInFlightRef = React.useRef(false);
+  const autoSummaryInFlightRef = React.useRef<Set<string>>(new Set());
   const prevProactiveCfgRef = React.useRef<{ enabled: boolean; interval: number } | null>(null);
 
   React.useEffect(() => {
@@ -503,11 +508,26 @@ export default function App() {
       moment?: { content: string; imagePrompt?: string };
       deleteMoment?: string;
       imageRequest?: { prompt: string; caption?: string };
+      location?: Message['locationData'];
+      route?: Message['routeData'];
       cleanText: string;
     } => {
       const isNovelMode = targetChar.chatDisplayMode === 'novel';
-      const { cleanText: parsedCleanText, isVoice, hasPoke, memeTag, redPacket, transfer, sing, moment, deleteMoment, imageRequest } =
-        parseCharacterRichActions(rawReply);
+      const {
+        cleanText: parsedCleanText,
+        isVoice,
+        hasPoke,
+        memeTag,
+        redPacket,
+        transfer,
+        sing,
+        moment,
+        deleteMoment,
+        imageRequest,
+        location,
+        route,
+        weatherCities,
+      } = parseCharacterRichActions(rawReply);
       const isNaturalPureChat = !isNovelMode && (targetChar.roleplayStyle || 'natural') === 'natural';
       const cleanText = isNaturalPureChat
         ? stripBracketedDescriptions(parsedCleanText)
@@ -613,6 +633,51 @@ export default function App() {
         });
       }
 
+      if (location && !isNovelMode) {
+        msgs.push({
+          id: `${prefix}loc_${now + 5}`,
+          characterId: targetChar.id,
+          sender: 'character',
+          type: 'location',
+          content: `[定位] ${location.name}${location.address ? ` · ${location.address}` : ''}`,
+          locationData: location,
+          thoughtContent: msgs.length === 0 ? thoughtContent : undefined,
+          timestamp: now + 5,
+        });
+      }
+
+      if (route && !isNovelMode) {
+        msgs.push({
+          id: `${prefix}rt_${now + 6}`,
+          characterId: targetChar.id,
+          sender: 'character',
+          type: 'amap_route',
+          content: `[行程导航] ${route.title}: ${route.origin} → ${route.destination}`,
+          routeData: route,
+          thoughtContent: msgs.length === 0 ? thoughtContent : undefined,
+          timestamp: now + 6,
+        });
+      }
+
+      if (weatherCities && weatherCities.length > 0 && !isNovelMode) {
+        weatherCities.forEach((cityName, idx) => {
+          msgs.push({
+            id: `${prefix}wth_${now + 30 + idx}`,
+            characterId: targetChar.id,
+            sender: 'character',
+            type: 'weather',
+            content: `[天气查询] ${cityName}`,
+            weatherData: {
+              city: cityName,
+              condition: '查询中...',
+              tempC: 0,
+              queriedAt: now,
+            },
+            timestamp: now + 30 + idx,
+          });
+        });
+      }
+
       if (moment && msgs.length === 0) {
         msgs.push({
           id: `${prefix}mom_${now + 5}`,
@@ -657,21 +722,27 @@ export default function App() {
 
       const snippet = sing
         ? `[唱歌] 《${sing.title}》`
-        : transfer
-          ? `[转账] ¥${transfer.amount.toFixed(2)}`
-          : redPacket
-            ? `[红包] ${redPacket.wish}`
-            : moment && !cleanText
-              ? `[朋友圈] ${moment.content.slice(0, 24)}`
-              : imageRequest && !cleanText
-                ? `[准备发图] ${imageRequest.caption || '待确认生成'}`
-                : isVoice && !isNovelMode
-                  ? `[语音] ${cleanText}`
-                  : memeTag && !cleanText
-                    ? `[表情包] ${memeTag}`
-                    : cleanText || (hasPoke ? `${targetChar.name || 'TA'} 拍了拍你` : '嗯哼。');
+        : weatherCities && weatherCities.length > 0 && !isNovelMode
+          ? `[天气] ${weatherCities[0]}`
+          : route
+            ? `[行程导航] ${route.title}`
+            : location
+              ? `[位置] ${location.name}`
+              : transfer
+                ? `[转账] ¥${transfer.amount.toFixed(2)}`
+                : redPacket
+                  ? `[红包] ${redPacket.wish}`
+                  : moment && !cleanText
+                    ? `[朋友圈] ${moment.content.slice(0, 24)}`
+                    : imageRequest && !cleanText
+                      ? `[准备发图] ${imageRequest.caption || '待确认生成'}`
+                      : isVoice && !isNovelMode
+                        ? `[语音] ${cleanText}`
+                        : memeTag && !cleanText
+                          ? `[表情包] ${memeTag}`
+                          : cleanText || (hasPoke ? `${targetChar.name || 'TA'} 拍了拍你` : '嗯哼。');
 
-      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, cleanText };
+      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText };
     },
     []
   );
@@ -742,7 +813,7 @@ export default function App() {
         await new Promise(resolve => window.setTimeout(resolve, 680));
       }
 
-      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, cleanText } = buildCharReplyMessages(
+      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText } = buildCharReplyMessages(
         targetChar,
         finalRaw,
         options?.prefix || 'msg_r_',
@@ -762,6 +833,98 @@ export default function App() {
             : c
         ),
       }));
+
+      // 异步补全天气数据与地理坐标/路程信息
+      msgs.forEach(m => {
+        if (m.type === 'weather' && m.weatherData) {
+          void queryWeather(m.weatherData.city, stateRef.current.apiConfig.amapKey).then(wRes => {
+            if (!wRes.ok || !wRes.weather) return;
+            const w = wRes.weather;
+            setState(prev => ({
+              ...prev,
+              messages: prev.messages.map(msgItem =>
+                msgItem.id === m.id
+                  ? {
+                      ...msgItem,
+                      content: `[实时天气] ${w.city} ${w.condition} ${w.tempC}°C`,
+                      weatherData: w,
+                    }
+                  : msgItem
+              ),
+            }));
+          });
+        }
+      });
+
+      const amapKey = stateRef.current.apiConfig.amapKey?.trim() || '';
+      if (location) {
+        const locMsgId = msgs.find(m => m.type === 'location')?.id;
+        if (locMsgId) {
+          void geocodeAmapPlace(amapKey, location.address ? `${location.address} ${location.name}` : location.name).then(geo => {
+            if (!geo) return;
+            setState(prev => ({
+              ...prev,
+              messages: prev.messages.map(m =>
+                m.id === locMsgId && m.locationData
+                  ? {
+                      ...m,
+                      locationData: {
+                        ...m.locationData,
+                        lng: geo.lng ?? m.locationData.lng,
+                        lat: geo.lat ?? m.locationData.lat,
+                        address: m.locationData.address || geo.formattedAddress,
+                      },
+                    }
+                  : m
+              ),
+            }));
+          });
+        }
+      }
+      if (amapKey && route) {
+        const rtMsgId = msgs.find(m => m.type === 'amap_route')?.id;
+        if (rtMsgId) {
+          void resolveAmapRoute(amapKey, route.origin, route.destination, route.mode || 'driving').then(rtInfo => {
+            if (!rtInfo) return;
+            setState(prev => ({
+              ...prev,
+              messages: prev.messages.map(m =>
+                m.id === rtMsgId && m.routeData
+                  ? {
+                      ...m,
+                      routeData: {
+                        ...m.routeData,
+                        originCoord: rtInfo.originCoord ?? m.routeData.originCoord,
+                        destCoord: rtInfo.destCoord ?? m.routeData.destCoord,
+                        distanceText: rtInfo.distanceText ?? m.routeData.distanceText,
+                        durationText: rtInfo.durationText ?? m.routeData.durationText,
+                      },
+                    }
+                  : m
+              ),
+            }));
+          });
+        }
+      }
+
+      // 上下文溢出自动总结存入长期记忆
+      if (stateRef.current.apiConfig.enableAutoSummarize !== false && !autoSummaryInFlightRef.current.has(targetId)) {
+        autoSummaryInFlightRef.current.add(targetId);
+        void autoSummarizeConversationMemory(stateRef.current, targetId)
+          .then(sumRes => {
+            if (!sumRes) return;
+            setState(prev => ({
+              ...prev,
+              memories: [sumRes.memory, ...prev.memories],
+              characters: prev.characters.map(c =>
+                c.id === targetId ? { ...c, autoSummaryLastMsgTs: sumRes.newLastMsgTs } : c
+              ),
+            }));
+          })
+          .finally(() => {
+            autoSummaryInFlightRef.current.delete(targetId);
+          });
+      }
 
       if (moment) {
         void handleCharacterPostMomentFromChat(targetChar, moment.content, moment.imagePrompt);
@@ -2398,6 +2561,15 @@ export default function App() {
                     favorites: prev.favorites.some(f => f.id === msg.id) ? prev.favorites : [msg, ...prev.favorites],
                   }));
                 }}
+                onBatchAddFavorites={msgsToAdd => {
+                  if (!msgsToAdd.length) return;
+                  sounds.playCoin();
+                  setState(prev => {
+                    const existing = new Set(prev.favorites.map(f => f.id));
+                    const fresh = msgsToAdd.filter(m => !existing.has(m.id));
+                    return fresh.length ? { ...prev, favorites: [...fresh, ...prev.favorites] } : prev;
+                  });
+                }}
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}
                 onOpenWorkbench={() => setActiveSettingsTab('workbench')}
                 onOpenMusic={() => setMusicModalOpen(true)}
@@ -2444,6 +2616,15 @@ export default function App() {
                     ...prev,
                     favorites: prev.favorites.some(f => f.id === msg.id) ? prev.favorites : [msg, ...prev.favorites],
                   }));
+                }}
+                onBatchAddFavorites={msgsToAdd => {
+                  if (!msgsToAdd.length) return;
+                  sounds.playCoin();
+                  setState(prev => {
+                    const existing = new Set(prev.favorites.map(f => f.id));
+                    const fresh = msgsToAdd.filter(m => !existing.has(m.id));
+                    return fresh.length ? { ...prev, favorites: [...fresh, ...prev.favorites] } : prev;
+                  });
                 }}
                 onUpdateCharacterSnippet={(lastMsg, charId) => handleUpdateCharacterSnippet(lastMsg, charId || activeChar.id)}
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}

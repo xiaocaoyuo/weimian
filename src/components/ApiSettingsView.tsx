@@ -3,10 +3,11 @@ import { ApiConfig, ApiProviderType, AppState, ConnectionProfile, ImageGenProvid
 import {
   ArrowLeft, Cpu, Globe, Key, CheckCircle2, AlertCircle, Loader2,
   Zap, Volume2, Image as ImageIcon, RefreshCw,
-  BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw, Pencil, Check, X
+  BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw, Pencil, Check, X, MapPin
 } from 'lucide-react';
 import { testApiConnection, normalizeApiUrl, fetchAvailableModels, generateImageFromConfig } from '../utils/ai';
 import { DEFAULT_MINIMAX_VOICE_RULE } from '../utils/stDefaults';
+import { getModelCallStats } from '../utils/storage';
 import {
   sounds,
   fetchEdgeVoices,
@@ -74,12 +75,16 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     enableTestAssistant: Boolean(config.enableTestAssistant),
     enableProactiveMessage: Boolean(config.enableProactiveMessage),
     proactiveIntervalMinutes: config.proactiveIntervalMinutes || 15,
+    amapKey: config.amapKey || '',
   });
   const [customMmVoiceLabel, setCustomMmVoiceLabel] = React.useState('');
   const [editingMmVoiceId, setEditingMmVoiceId] = React.useState<string | null>(null);
   const [editingMmVoiceName, setEditingMmVoiceName] = React.useState('');
   const [activeTab, setActiveTab] = React.useState<'chat' | 'voice' | 'vision'>('chat');
   const [testing, setTesting] = React.useState(false);
+  const [statsTick, setStatsTick] = React.useState(0);
+  const [testingAmap, setTestingAmap] = React.useState(false);
+  const [amapTestResult, setAmapTestResult] = React.useState<{ ok: boolean; msg: string } | null>(null);
   const [fetchingModels, setFetchingModels] = React.useState(false);
   const [availableModels, setAvailableModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
@@ -91,6 +96,12 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     latencyMs: number;
   } | null>(null);
   const [savedTip, setSavedTip] = React.useState(false);
+
+  const endpointModelStats = React.useMemo(
+    () => getModelCallStats(formData.chatEndpoint),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [formData.chatEndpoint, statsTick]
+  );
 
   // TTS 状态
   const [edgeVoices, setEdgeVoices] = React.useState<EdgeVoiceItem[]>([]);
@@ -328,6 +339,46 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     );
     setTestResult(result);
     setTesting(false);
+    setStatsTick(t => t + 1);
+  };
+
+  const handleTestAmap = async () => {
+    const key = (formData.amapKey || '').trim();
+    if (!key) {
+      setAmapTestResult({ ok: false, msg: '请先填写高德地图 Web 服务 Key' });
+      return;
+    }
+    setTestingAmap(true);
+    setAmapTestResult(null);
+    try {
+      const res = await fetch('/api/amap/search', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, keywords: '西湖', city: '杭州' }),
+      });
+      const json = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        pois?: Array<{ name: string; address: string }>;
+        error?: string;
+      };
+      if (!res.ok || !json.ok) {
+        throw new Error(json.error || `请求失败 (${res.status})`);
+      }
+      const first = json.pois?.[0];
+      setAmapTestResult({
+        ok: true,
+        msg: first
+          ? `高德地图连接成功，返回 ${json.pois?.length || 0} 条地点（如：${first.name}）`
+          : '高德 Key 验证成功',
+      });
+    } catch (err) {
+      setAmapTestResult({
+        ok: false,
+        msg: err instanceof Error ? err.message : '高德测试失败',
+      });
+    } finally {
+      setTestingAmap(false);
+    }
   };
 
   const handleSave = () => {
@@ -634,14 +685,83 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     className="w-full px-3 py-1.5 rounded-xl border border-blue-200 bg-blue-50/75 text-xs font-mono text-blue-900 outline-none"
                   >
                     <option value="">-- 从拉取到的 {availableModels.length} 个模型中选择 --</option>
-                    {availableModels.map(m => (
-                      <option key={m} value={m}>
-                        {m}
-                      </option>
-                    ))}
+                    {availableModels.map(m => {
+                      const st = endpointModelStats[m];
+                      const rateText =
+                        st && st.totalCalls > 0
+                          ? ` · 成功率 ${Math.round((st.successCalls / st.totalCalls) * 100)}% (${st.totalCalls}次)`
+                          : '';
+                      return (
+                        <option key={m} value={m}>
+                          {m}{rateText}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
+
+              {(() => {
+                const currentStat = endpointModelStats[formData.modelName?.trim()];
+                const recordedList = Object.values(endpointModelStats)
+                  .sort((a, b) => b.lastCalledAt - a.lastCalledAt)
+                  .slice(0, 6);
+                if (!currentStat && recordedList.length === 0) {
+                  return null;
+                }
+                const currentRate = currentStat && currentStat.totalCalls > 0
+                  ? Math.round((currentStat.successCalls / currentStat.totalCalls) * 100)
+                  : null;
+                return (
+                  <div className="mt-2 p-2.5 rounded-xl bg-white/75 border border-white/90 space-y-1.5">
+                    {currentStat && currentRate !== null && (
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold text-slate-700 truncate">
+                          当前模型本机近期成功率
+                        </span>
+                        <span
+                          className={`font-mono font-bold px-2 py-0.5 rounded-lg shrink-0 ${
+                            currentRate >= 85
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : currentRate >= 50
+                              ? 'bg-amber-50 text-amber-700'
+                              : 'bg-rose-50 text-rose-700'
+                          }`}
+                        >
+                          {currentRate}% ({currentStat.successCalls}/{currentStat.totalCalls}) · {currentStat.avgLatencyMs}ms
+                        </span>
+                      </div>
+                    )}
+                    {currentStat?.lastError && currentRate !== null && currentRate < 100 && (
+                      <div className="text-[10px] text-rose-600 truncate">
+                        最近异常：{currentStat.lastError}
+                      </div>
+                    )}
+                    {recordedList.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {recordedList.map(st => {
+                          const rate = st.totalCalls > 0 ? Math.round((st.successCalls / st.totalCalls) * 100) : 0;
+                          const isCur = st.modelName === formData.modelName?.trim();
+                          return (
+                            <button
+                              key={st.modelName}
+                              type="button"
+                              onClick={() => handleChange('modelName', st.modelName)}
+                              className={`px-2 py-0.5 rounded-lg border text-[10px] font-mono cursor-pointer transition-colors ${
+                                isCur
+                                  ? 'bg-blue-600 text-white border-blue-600'
+                                  : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                              }`}
+                            >
+                              {st.modelName} · {rate}%({st.totalCalls})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {modelsError && (
                 <div className="mt-1.5 text-[11px] text-rose-600 bg-rose-50/90 px-2.5 py-1.5 rounded-lg">
@@ -763,6 +883,50 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                       </div>
                     );
                   })}
+                </div>
+              )}
+            </div>
+
+            {/* 高德地图与导航设置 */}
+            <div className="pt-3 border-t border-white/60 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-600" />
+                  高德地图与行程导航
+                </label>
+                <span className="text-[10px] font-medium text-emerald-700">支持免费定位与高德导航跳转</span>
+              </div>
+              <div>
+                <div className="text-[11px] font-medium text-slate-600 mb-1">
+                  高德 Web 服务 Key（选填，不填也可使用免费定位检索；填入后解锁精确 POI 与高德实时天气/路程）
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={formData.amapKey || ''}
+                    onChange={e => handleChange('amapKey', e.target.value)}
+                    placeholder="选填：高德开放平台 Web服务 API Key..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    disabled={testingAmap || !(formData.amapKey || '').trim()}
+                    onClick={handleTestAmap}
+                    className="px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-45"
+                  >
+                    {testingAmap ? '测试中...' : '测试高德'}
+                  </button>
+                </div>
+              </div>
+              {amapTestResult && (
+                <div
+                  className={`px-3 py-2 rounded-xl text-[11px] border ${
+                    amapTestResult.ok
+                      ? 'bg-emerald-50/90 text-emerald-800 border-emerald-200'
+                      : 'bg-rose-50/90 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  {amapTestResult.msg}
                 </div>
               )}
             </div>
@@ -1423,9 +1587,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                       {isTestingSing ? <Square className="w-3 h-3 fill-current" /> : <Music className="w-3.5 h-3.5" />}
                       <span>{isTestingSing ? '停止试听唱歌' : '试听 MiniMax 唱歌'}</span>
                     </button>
-                    <span className="text-[10px] text-slate-500">
-                      若账号未开通 music 模型将自动回退 MiniMax 语音吟唱
-                    </span>
                   </div>
                 </div>
               </div>

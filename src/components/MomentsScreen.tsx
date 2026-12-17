@@ -58,7 +58,6 @@ export const MomentsScreen: React.FC<Props> = ({
   );
   const momentsRef = React.useRef(moments);
   momentsRef.current = moments;
-  const topBarStyle = resolveComponentStyle(theme, 'momentsTopBar');
   const coverStyle = resolveComponentStyle(theme, 'momentsCoverArea');
   const emptyBoxStyle = resolveComponentStyle(theme, 'momentsEmptyBox');
   const postCardStyle = resolveComponentStyle(theme, 'momentsPostCard');
@@ -304,83 +303,11 @@ export const MomentsScreen: React.FC<Props> = ({
 
   return (
     <div className="flex flex-col h-full bg-transparent select-none overflow-hidden">
-      {/* 极简顶栏（独立组件：momentsTopBar） */}
-      <div
-        data-ui-component="momentsTopBar"
-        className="min-h-[48px] flex items-center justify-between sticky top-0 z-20 shrink-0 transition-colors"
-        style={topBarStyle.boxStyle}
-      >
-        <span className="font-semibold text-[16px]" style={{ color: topBarStyle.textColor }}>
-          朋友圈
-        </span>
-        <div className="flex items-center gap-1.5">
-          {moments.length > 0 && (
-            confirmClearAll ? (
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={handleClearAllMoments}
-                  className="h-8 px-2.5 rounded-full bg-rose-500 text-white text-[11px] font-medium cursor-pointer"
-                >
-                  确认清空
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearAll(false)}
-                  className="h-8 px-2.5 rounded-full text-[11px] cursor-pointer"
-                  style={topBarStyle.pillButtonStyle}
-                >
-                  取消
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setConfirmClearAll(true)}
-                className="h-8 flex items-center gap-1 px-2.5 rounded-full text-[11px] font-medium cursor-pointer transition-colors"
-                style={{
-                  ...topBarStyle.pillButtonStyle,
-                  color: '#f43f5e',
-                }}
-                title="一键清空朋友圈"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>清空</span>
-              </button>
-            )
-          )}
-          <button
-            type="button"
-            onClick={handleCharacterPostClick}
-            disabled={isGeneratingPost}
-            className="h-8 flex items-center gap-1 px-3 rounded-full text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60"
-            style={topBarStyle.pillButtonStyle}
-            title="让随机角色发一条动态"
-          >
-            {isGeneratingPost ? (
-              <Loader2 className="w-3.5 h-3.5 text-sky-600 animate-spin" />
-            ) : (
-              <Feather className="w-3.5 h-3.5 text-sky-600" />
-            )}
-            <span>{isGeneratingPost ? '发布中...' : 'TA发动态'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setCreateModalOpen(true)}
-            className="w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer"
-            style={topBarStyle.pillButtonStyle}
-            title="发动态"
-          >
-            <Camera className="w-4 h-4" />
-          </button>
-        </div>
-      </div>
-
       <div className="flex-1 overflow-y-auto">
-        {/* 顶部封面（独立组件：momentsCoverArea，空与有动态共用） */}
+        {/* 顶部封面贴顶展示（独立组件：momentsCoverArea，空与有动态共用），右上角悬浮胶囊操作 */}
         <div
           data-ui-component="momentsCoverArea"
-          className="relative h-48 overflow-hidden group"
+          className="relative h-52 overflow-hidden group"
           style={coverStyle.surfaceStyle}
         >
           {state.momentsCoverImage && (
@@ -391,8 +318,65 @@ export const MomentsScreen: React.FC<Props> = ({
             />
           )}
 
-          {/* 封面渐变遮罩保证名字清晰 */}
+          {/* 顶部轻量渐变遮罩保证悬浮按钮与名字清晰 */}
+          <div className="absolute inset-x-0 top-0 h-16 bg-gradient-to-b from-black/30 to-transparent pointer-events-none" />
           <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 via-black/10 to-transparent pointer-events-none" />
+
+          {/* 悬浮右上角动作胶囊：清空 / TA发动态 / 相机发动态 */}
+          <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+            {moments.length > 0 && (
+              confirmClearAll ? (
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={handleClearAllMoments}
+                    className="h-8 px-2.5 rounded-full bg-rose-500 text-white text-[11px] font-medium shadow-sm cursor-pointer"
+                  >
+                    确认清空
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearAll(false)}
+                    className="h-8 px-2.5 rounded-full bg-black/45 text-white text-[11px] backdrop-blur-md border border-white/25 cursor-pointer"
+                  >
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearAll(true)}
+                  className="h-8 flex items-center gap-1 px-2.5 rounded-full bg-black/40 hover:bg-black/60 text-rose-200 text-[11px] font-medium backdrop-blur-md border border-white/25 cursor-pointer transition-colors"
+                  title="一键清空朋友圈"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>清空</span>
+                </button>
+              )
+            )}
+            <button
+              type="button"
+              onClick={handleCharacterPostClick}
+              disabled={isGeneratingPost}
+              className="h-8 flex items-center gap-1 px-3 rounded-full bg-black/40 hover:bg-black/60 text-white text-[11px] font-medium backdrop-blur-md border border-white/25 transition-colors cursor-pointer disabled:opacity-60"
+              title="让随机角色发一条动态"
+            >
+              {isGeneratingPost ? (
+                <Loader2 className="w-3.5 h-3.5 text-sky-300 animate-spin" />
+              ) : (
+                <Feather className="w-3.5 h-3.5 text-sky-300" />
+              )}
+              <span>{isGeneratingPost ? '发布中...' : 'TA发动态'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(true)}
+              className="w-8 h-8 rounded-full bg-black/40 hover:bg-black/60 text-white backdrop-blur-md border border-white/25 flex items-center justify-center transition-colors cursor-pointer"
+              title="发动态"
+            >
+              <Camera className="w-4 h-4" />
+            </button>
+          </div>
 
           {/* 封面上传与恢复按钮 */}
           <div className="absolute left-3 bottom-3 z-10 flex items-center gap-1.5">

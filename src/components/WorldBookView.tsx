@@ -1,7 +1,35 @@
 import React from 'react';
-import { CharacterCard, PromptMode, ThemeColors, WorldBookEntry, WorldBookPosition, WorldBookSelectiveLogic } from '../types';
-import { ArrowLeft, Plus, Trash2, Edit2, BookOpen, Download, Upload, Check, Power, FlaskConical, ChevronDown, ChevronUp } from 'lucide-react';
-import { exportWorldBookJson } from '../utils/storage';
+import {
+  ApiConfig,
+  CharacterCard,
+  PromptMode,
+  ThemeColors,
+  WorldBookBook,
+  WorldBookEntry,
+  WorldBookPosition,
+  WorldBookSelectiveLogic,
+} from '../types';
+import {
+  ArrowLeft,
+  Plus,
+  Trash2,
+  Edit2,
+  BookOpen,
+  Download,
+  Upload,
+  Check,
+  Power,
+  FlaskConical,
+  ChevronDown,
+  ChevronUp,
+  Pencil,
+  X,
+} from 'lucide-react';
+import {
+  dedupeWorldBookEntries,
+  DEFAULT_WORLD_BOOK_ID,
+  exportWorldBookJson,
+} from '../utils/storage';
 import { getActiveWorldBookEntries } from '../utils/ai';
 import { resolveThemeBars } from '../utils/themeStyle';
 
@@ -9,8 +37,10 @@ interface Props {
   worldBook: WorldBookEntry[];
   characters?: CharacterCard[];
   activeCharacterId?: string;
+  apiConfig?: ApiConfig;
   theme?: ThemeColors;
   onUpdate: (entries: WorldBookEntry[]) => void;
+  onUpdateApiConfig?: (config: ApiConfig) => void;
   onClose: () => void;
 }
 
@@ -18,11 +48,32 @@ export const WorldBookView: React.FC<Props> = ({
   worldBook,
   characters = [],
   activeCharacterId,
+  apiConfig,
   theme,
   onUpdate,
+  onUpdateApiConfig,
   onClose,
 }) => {
   const bars = resolveThemeBars(theme);
+  const cleanWorldBook = React.useMemo(() => dedupeWorldBookEntries(worldBook), [worldBook]);
+
+  const globalBooks = React.useMemo<WorldBookBook[]>(() => {
+    const raw = apiConfig?.worldBooks;
+    if (Array.isArray(raw) && raw.length > 0) return raw;
+    return [{ id: DEFAULT_WORLD_BOOK_ID, name: '默认全局世界书', createdAt: 0 }];
+  }, [apiConfig?.worldBooks]);
+
+  const activeGlobalBookId = React.useMemo(() => {
+    if (apiConfig?.activeWorldBookId && globalBooks.some(b => b.id === apiConfig.activeWorldBookId)) {
+      return apiConfig.activeWorldBookId;
+    }
+    return globalBooks[0]?.id || DEFAULT_WORLD_BOOK_ID;
+  }, [apiConfig?.activeWorldBookId, globalBooks]);
+
+  const activeGlobalBook =
+    globalBooks.find(b => b.id === activeGlobalBookId) ||
+    globalBooks[0] || { id: DEFAULT_WORLD_BOOK_ID, name: '默认全局世界书', createdAt: 0 };
+
   const defaultCharScope = activeCharacterId || characters[0]?.id || 'global';
   const [selectedScopeCharId, setSelectedScopeCharId] = React.useState<string>(defaultCharScope);
   const [selectedModeFilter, setSelectedModeFilter] = React.useState<'all' | PromptMode>('all');
@@ -52,13 +103,86 @@ export const WorldBookView: React.FC<Props> = ({
   const [importFeedback, setImportFeedback] = React.useState<string | null>(null);
   const [expandedIds, setExpandedIds] = React.useState<Record<string, boolean>>({});
   const [editorExpanded, setEditorExpanded] = React.useState<boolean>(true);
+  const [newBookName, setNewBookName] = React.useState('');
+  const [showNewBookInput, setShowNewBookInput] = React.useState(false);
+  const [renamingBook, setRenamingBook] = React.useState(false);
+  const [renameBookDraft, setRenameBookDraft] = React.useState('');
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
 
   const selectedCharName =
     selectedScopeCharId === 'global'
-      ? '全局通用'
+      ? activeGlobalBook.name
       : characters.find(c => c.id === selectedScopeCharId)?.name || '当前角色';
+
+  const commitWorldBookUpdate = (nextEntries: WorldBookEntry[]) => {
+    onUpdate(dedupeWorldBookEntries(nextEntries));
+  };
+
+  const handleSelectGlobalBook = (bookId: string) => {
+    if (!apiConfig || !onUpdateApiConfig) return;
+    setRenamingBook(false);
+    onUpdateApiConfig({
+      ...apiConfig,
+      worldBooks: globalBooks,
+      activeWorldBookId: bookId,
+    });
+  };
+
+  const handleCreateGlobalBook = () => {
+    if (!apiConfig || !onUpdateApiConfig) return;
+    const cleanName = newBookName.trim() || `全局世界书 ${globalBooks.length + 1}`;
+    const newId = 'wb_book_' + Date.now();
+    const nextBooks: WorldBookBook[] = [
+      ...globalBooks,
+      { id: newId, name: cleanName, createdAt: Date.now() },
+    ];
+    onUpdateApiConfig({
+      ...apiConfig,
+      worldBooks: nextBooks,
+      activeWorldBookId: newId,
+    });
+    setNewBookName('');
+    setShowNewBookInput(false);
+    setImportFeedback(`已新建并切换至全局世界书「${cleanName}」`);
+    setTimeout(() => setImportFeedback(null), 2600);
+  };
+
+  const handleCommitRenameBook = () => {
+    if (!apiConfig || !onUpdateApiConfig) return;
+    const clean = renameBookDraft.trim();
+    if (!clean) {
+      setRenamingBook(false);
+      return;
+    }
+    const nextBooks = globalBooks.map(b =>
+      b.id === activeGlobalBook.id ? { ...b, name: clean } : b
+    );
+    onUpdateApiConfig({
+      ...apiConfig,
+      worldBooks: nextBooks,
+      activeWorldBookId: activeGlobalBook.id,
+    });
+    setRenamingBook(false);
+  };
+
+  const handleDeleteGlobalBook = (bookId: string) => {
+    if (!apiConfig || !onUpdateApiConfig || globalBooks.length <= 1) return;
+    const remaining = globalBooks.filter(b => b.id !== bookId);
+    const nextActiveId =
+      activeGlobalBookId === bookId ? remaining[0]?.id || DEFAULT_WORLD_BOOK_ID : activeGlobalBookId;
+    onUpdateApiConfig({
+      ...apiConfig,
+      worldBooks: remaining,
+      activeWorldBookId: nextActiveId,
+    });
+    const nextEntries = cleanWorldBook.filter(w => {
+      const isGlobal = !w.characterId || w.characterId === 'global';
+      if (!isGlobal) return true;
+      return (w.bookId || DEFAULT_WORLD_BOOK_ID) !== bookId;
+    });
+    commitWorldBookUpdate(nextEntries);
+  };
 
   const resetForm = (scopeOverride?: string, modeOverride?: 'all' | PromptMode) => {
     setEditingId(null);
@@ -99,11 +223,15 @@ export const WorldBookView: React.FC<Props> = ({
 
     const parsedScanDepth = scanDepthOverride.trim() ? Math.max(1, Number(scanDepthOverride)) : undefined;
 
+    const targetIsGlobal = !characterId || characterId === 'global';
+    const targetBookId = targetIsGlobal ? activeGlobalBookId : undefined;
+
     if (editingId) {
-      const updated = worldBook.map(w =>
+      const updated = cleanWorldBook.map(w =>
         w.id === editingId
           ? {
               ...w,
+              bookId: targetIsGlobal ? (w.bookId || targetBookId) : undefined,
               title: title.trim(),
               keywords,
               secondaryKeys,
@@ -128,11 +256,12 @@ export const WorldBookView: React.FC<Props> = ({
             }
           : w
       );
-      onUpdate(updated);
+      commitWorldBookUpdate(updated);
       setExpandedIds(prev => ({ ...prev, [editingId]: true }));
     } else {
       const newEntry: WorldBookEntry = {
         id: 'wb_' + Date.now(),
+        bookId: targetBookId,
         title: title.trim(),
         keywords,
         secondaryKeys,
@@ -156,7 +285,7 @@ export const WorldBookView: React.FC<Props> = ({
         matchWholeWords,
         updatedAt: Date.now(),
       };
-      onUpdate([newEntry, ...worldBook]);
+      commitWorldBookUpdate([newEntry, ...cleanWorldBook]);
       setExpandedIds(prev => ({ ...prev, [newEntry.id]: true }));
     }
     resetForm();
@@ -189,11 +318,11 @@ export const WorldBookView: React.FC<Props> = ({
   };
 
   const handleToggleEnabled = (id: string) => {
-    onUpdate(worldBook.map(w => (w.id === id ? { ...w, enabled: w.enabled === false } : w)));
+    commitWorldBookUpdate(cleanWorldBook.map(w => (w.id === id ? { ...w, enabled: w.enabled === false } : w)));
   };
 
   const handleDelete = (id: string) => {
-    onUpdate(worldBook.filter(w => w.id !== id));
+    commitWorldBookUpdate(cleanWorldBook.filter(w => w.id !== id));
     if (editingId === id) resetForm();
   };
 
@@ -239,6 +368,36 @@ export const WorldBookView: React.FC<Props> = ({
           throw new Error('不支持的 JSON 结构');
         }
 
+        const importedScopeIsGlobal = selectedScopeCharId === 'global';
+        const importedBookName =
+          !Array.isArray(parsed) && parsed && typeof parsed === 'object' && typeof parsed.name === 'string'
+            ? parsed.name.trim()
+            : '';
+
+        let targetImportBookId = activeGlobalBookId;
+        let targetScopeLabel = selectedCharName;
+        if (importedScopeIsGlobal && importedBookName && apiConfig && onUpdateApiConfig) {
+          const existingBook = globalBooks.find(b => b.name === importedBookName);
+          if (existingBook) {
+            targetImportBookId = existingBook.id;
+            onUpdateApiConfig({
+              ...apiConfig,
+              worldBooks: globalBooks,
+              activeWorldBookId: existingBook.id,
+            });
+            targetScopeLabel = existingBook.name;
+          } else {
+            const newBkId = 'wb_book_' + Date.now();
+            targetImportBookId = newBkId;
+            onUpdateApiConfig({
+              ...apiConfig,
+              worldBooks: [...globalBooks, { id: newBkId, name: importedBookName, createdAt: Date.now() }],
+              activeWorldBookId: newBkId,
+            });
+            targetScopeLabel = importedBookName;
+          }
+        }
+
         const valid: WorldBookEntry[] = rawList.map((item, idx) => {
           const rawKey = item.key ?? item.keys ?? item.keywords;
           const keywords = Array.isArray(rawKey)
@@ -254,8 +413,19 @@ export const WorldBookView: React.FC<Props> = ({
             ? rawSec.split(/[,，\n]+/).map(s => s.trim()).filter(Boolean)
             : [];
 
+          const resolvedCharId =
+            typeof item.characterId === 'string' && item.characterId
+              ? item.characterId
+              : selectedScopeCharId;
+          const resolvedIsGlobal = !resolvedCharId || resolvedCharId === 'global';
+
           return {
             id: String(item.id || `wb_imp_${Date.now()}_${idx}`),
+            bookId: resolvedIsGlobal
+              ? typeof item.bookId === 'string' && item.bookId
+                ? item.bookId
+                : targetImportBookId
+              : undefined,
             title: String(item.comment || item.title || keywords[0] || `酒馆条目 #${idx + 1}`),
             keywords,
             secondaryKeys,
@@ -277,14 +447,17 @@ export const WorldBookView: React.FC<Props> = ({
             cooldown: typeof item.cooldown === 'number' ? item.cooldown : 0,
             delay: typeof item.delay === 'number' ? item.delay : 0,
             recursive: item.excludeRecursion === true ? false : item.recursive !== false,
-            characterId: typeof item.characterId === 'string' && item.characterId ? item.characterId : selectedScopeCharId,
+            characterId: resolvedCharId,
             caseSensitive: Boolean(item.caseSensitive),
             matchWholeWords: Boolean(item.matchWholeWords),
             updatedAt: Date.now(),
           };
         });
 
-        onUpdate([...valid, ...worldBook]);
+        const mergedDeduped = dedupeWorldBookEntries([...valid, ...cleanWorldBook]);
+        const actualAdded = Math.max(0, mergedDeduped.length - cleanWorldBook.length);
+        onUpdate(mergedDeduped);
+        e.target.value = '';
         if (valid.length <= 3) {
           setExpandedIds(prev => {
             const next = { ...prev };
@@ -294,7 +467,11 @@ export const WorldBookView: React.FC<Props> = ({
             return next;
           });
         }
-        setImportFeedback(`成功为「${selectedCharName}」导入 ${valid.length} 条世界书设定（兼容 SillyTavern 格式）`);
+        setImportFeedback(
+          actualAdded < valid.length
+            ? `已为「${targetScopeLabel}」同步 ${actualAdded} 条新设定（自动去重跳过 ${valid.length - actualAdded} 条重复条目）`
+            : `成功为「${targetScopeLabel}」导入 ${valid.length} 条世界书设定（兼容 SillyTavern 格式）`
+        );
         setTimeout(() => setImportFeedback(null), 3500);
       } catch {
         setImportFeedback('导入失败：请确认文件是有效的 SillyTavern 世界书 JSON 或数组 JSON。');
@@ -304,29 +481,33 @@ export const WorldBookView: React.FC<Props> = ({
   };
 
   const scopedEntries = React.useMemo(() => {
-    return worldBook.filter(w => {
-      const matchChar =
-        selectedScopeCharId === 'global'
-          ? !w.characterId || w.characterId === 'global'
-          : w.characterId === selectedScopeCharId;
-      if (!matchChar) return false;
+    return cleanWorldBook.filter(w => {
+      if (selectedScopeCharId === 'global') {
+        const isGlobal = !w.characterId || w.characterId === 'global';
+        if (!isGlobal) return false;
+        const entryBookId = w.bookId || DEFAULT_WORLD_BOOK_ID;
+        if (entryBookId !== activeGlobalBookId) return false;
+      } else {
+        if (w.characterId !== selectedScopeCharId) return false;
+      }
       if (selectedModeFilter === 'all') return true;
       const scope = w.modeScope || 'all';
       return scope === 'all' || scope === selectedModeFilter;
     });
-  }, [worldBook, selectedScopeCharId, selectedModeFilter]);
+  }, [cleanWorldBook, selectedScopeCharId, activeGlobalBookId, selectedModeFilter]);
 
   const simulatedMatchedIds = React.useMemo(() => {
     if (!testScanInput.trim()) return new Set<string>();
     const active = getActiveWorldBookEntries(
-      worldBook,
+      cleanWorldBook,
       testScanInput,
       selectedScopeCharId === 'global' ? undefined : selectedScopeCharId,
       true,
-      selectedModeFilter === 'all' ? undefined : selectedModeFilter
+      selectedModeFilter === 'all' ? undefined : selectedModeFilter,
+      { activeGlobalBookId }
     );
     return new Set(active.map(e => e.id));
-  }, [worldBook, testScanInput, selectedScopeCharId, selectedModeFilter]);
+  }, [cleanWorldBook, testScanInput, selectedScopeCharId, activeGlobalBookId, selectedModeFilter]);
 
   const filteredEntries = scopedEntries.filter(w =>
     w.title.toLowerCase().includes(search.toLowerCase()) ||
@@ -399,7 +580,7 @@ export const WorldBookView: React.FC<Props> = ({
         style={bars.subBarStyle}
       >
         {characters.map(c => {
-          const count = worldBook.filter(w => w.characterId === c.id).length;
+          const count = cleanWorldBook.filter(w => w.characterId === c.id).length;
           const active = selectedScopeCharId === c.id;
           return (
             <button
@@ -446,9 +627,132 @@ export const WorldBookView: React.FC<Props> = ({
           }`}
           style={selectedScopeCharId === 'global' ? undefined : bars.inputStyle}
         >
-          全局通用 ({worldBook.filter(w => !w.characterId || w.characterId === 'global').length})
+          全局世界书 ({cleanWorldBook.filter(w => (!w.characterId || w.characterId === 'global') && (w.bookId || DEFAULT_WORLD_BOOK_ID) === activeGlobalBookId).length})
         </button>
       </div>
+
+      {/* 全局世界书命名分册切换区：选中哪本即启用哪本，下方仅显示该书条目 */}
+      {selectedScopeCharId === 'global' && (
+        <div
+          className="px-4 py-2 space-y-2 border-b border-white/40 shrink-0"
+          style={bars.subBarStyle}
+        >
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-semibold" style={{ color: bars.navTextColor }}>
+              当前生效全局世界书：{activeGlobalBook.name}
+            </span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setRenameBookDraft(activeGlobalBook.name);
+                  setRenamingBook(v => !v);
+                }}
+                className="px-2 py-1 rounded-lg border text-[10px] font-medium flex items-center gap-1 cursor-pointer hover:opacity-85"
+                style={bars.inputStyle}
+              >
+                <Pencil className="w-3 h-3" />
+                <span>重命名</span>
+              </button>
+              {globalBooks.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteGlobalBook(activeGlobalBook.id)}
+                  className="px-2 py-1 rounded-lg border border-rose-200 bg-rose-50/90 text-rose-600 text-[10px] font-medium flex items-center gap-1 cursor-pointer hover:bg-rose-100"
+                >
+                  <Trash2 className="w-3 h-3" />
+                  <span>删本册</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowNewBookInput(v => !v)}
+                className="px-2 py-1 rounded-lg bg-amber-600 text-white text-[10px] font-semibold flex items-center gap-1 cursor-pointer hover:bg-amber-700"
+              >
+                <Plus className="w-3 h-3" />
+                <span>新建世界书</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto hide-scrollbar pb-0.5">
+            {globalBooks.map(book => {
+              const isAct = book.id === activeGlobalBookId;
+              const bookCount = cleanWorldBook.filter(
+                w => (!w.characterId || w.characterId === 'global') && (w.bookId || DEFAULT_WORLD_BOOK_ID) === book.id
+              ).length;
+              return (
+                <button
+                  key={book.id}
+                  type="button"
+                  onClick={() => handleSelectGlobalBook(book.id)}
+                  className={`px-2.5 py-1 rounded-xl text-[11px] font-medium border shrink-0 transition-all cursor-pointer flex items-center gap-1 ${
+                    isAct
+                      ? 'bg-amber-600 text-white border-amber-500 shadow-xs'
+                      : 'hover:opacity-90'
+                  }`}
+                  style={isAct ? undefined : bars.inputStyle}
+                >
+                  <span>{book.name}</span>
+                  <span className={`text-[10px] ${isAct ? 'text-amber-100' : 'opacity-65'}`}>({bookCount})</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {showNewBookInput && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={newBookName}
+                onChange={e => setNewBookName(e.target.value)}
+                placeholder="输入世界书名称（如：古风仙侠 / 现代都市）..."
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-amber-500"
+              />
+              <button
+                type="button"
+                onClick={handleCreateGlobalBook}
+                className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                创建
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowNewBookInput(false)}
+                className="p-1.5 rounded-xl bg-white/70 text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {renamingBook && (
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={renameBookDraft}
+                onChange={e => setRenameBookDraft(e.target.value)}
+                placeholder="输入新的世界书名称..."
+                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl border border-amber-300 bg-white text-xs text-slate-800 outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleCommitRenameBook}
+                className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-[11px] font-semibold cursor-pointer shrink-0"
+              >
+                确定
+              </button>
+              <button
+                type="button"
+                onClick={() => setRenamingBook(false)}
+                className="p-1.5 rounded-xl bg-white/70 text-slate-500 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 适用模式分栏：全部 / 微信模式 / 小说模式 */}
       <div

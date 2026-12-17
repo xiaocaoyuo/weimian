@@ -5,7 +5,8 @@ import {
   Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart,
   Search, Camera, Phone, Video, MoreVertical, Mic, Smile, Plus, Volume2,
   MessageSquarePlus, MoreHorizontal, ChevronLeft, ChevronRight, CreditCard, Star,
-  BookOpen, Brain, Wrench, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2
+  BookOpen, Brain, Wrench, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2,
+  MapPin, CloudSun
 } from 'lucide-react';
 import { defaultTheme, compressImageFile } from '../utils/storage';
 import {
@@ -80,6 +81,68 @@ function toHexColor(val: string | undefined, fallback: string): string {
   }
   return fallback;
 }
+
+function parseHexCandidate(raw: string): string | null {
+  const s = raw.trim();
+  const body = s.startsWith('#') ? s.slice(1) : s;
+  if (/^[0-9a-fA-F]{6}$/.test(body)) {
+    return `#${body.toLowerCase()}`;
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(body)) {
+    return `#${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toLowerCase();
+  }
+  return null;
+}
+
+const ColorWithHexField: React.FC<{
+  label: string;
+  hexValue: string;
+  onChangeHex: (hex: string) => void;
+}> = ({ label, hexValue, onChangeHex }) => {
+  const [draft, setDraft] = React.useState(hexValue);
+  React.useEffect(() => {
+    setDraft(hexValue);
+  }, [hexValue]);
+
+  return (
+    <div>
+      <label className="text-[10.5px] text-slate-500 block mb-1 truncate">{label}</label>
+      <div className="flex items-center gap-1.5 h-9 px-1.5 rounded-xl border border-slate-200 bg-white">
+        <input
+          type="color"
+          value={hexValue}
+          onChange={e => onChangeHex(e.target.value)}
+          className="w-6 h-6 rounded-lg border-0 bg-transparent cursor-pointer p-0 shrink-0"
+        />
+        <input
+          type="text"
+          maxLength={7}
+          value={draft}
+          onChange={e => {
+            const next = e.target.value;
+            setDraft(next);
+            const parsed = parseHexCandidate(next);
+            if (parsed && next.replace('#', '').length === 6) {
+              onChangeHex(parsed);
+            }
+          }}
+          onBlur={() => {
+            const parsed = parseHexCandidate(draft);
+            if (parsed) {
+              setDraft(parsed);
+              onChangeHex(parsed);
+            } else {
+              setDraft(hexValue);
+            }
+          }}
+          placeholder="#000000"
+          spellCheck={false}
+          className="w-full min-w-0 bg-transparent text-[11px] font-mono text-slate-800 outline-none"
+        />
+      </div>
+    </div>
+  );
+};
 
 export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
   const committed = React.useMemo(
@@ -236,7 +299,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const contactsGroupStyle = resolveComponentStyle(current, 'contactsGroupCard');
   const contactsFriendStyle = resolveComponentStyle(current, 'contactsFriendCard');
 
-  const momentsTopStyle = resolveComponentStyle(current, 'momentsTopBar');
   const momentsCoverStyle = resolveComponentStyle(current, 'momentsCoverArea');
   const momentsEmptyStyle = resolveComponentStyle(current, 'momentsEmptyBox');
   const momentsPostStyle = resolveComponentStyle(current, 'momentsPostCard');
@@ -261,8 +323,11 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const chatCharStyle = resolveComponentStyle(current, 'chatCharBubble');
   const chatVoiceStyle = resolveComponentStyle(current, 'chatVoiceBar');
   const chatMemeStyle = resolveComponentStyle(current, 'chatMemeCard');
+  const chatLocationStyle = resolveComponentStyle(current, 'chatLocationCard');
+  const chatWeatherStyle = resolveComponentStyle(current, 'chatWeatherCard');
   const chatInputStyle = resolveComponentStyle(current, 'chatInputBar');
   const chatToolboxStyle = resolveComponentStyle(current, 'chatToolboxPanel');
+  const chatContextMenuStyle = resolveComponentStyle(current, 'chatContextMenu');
   const chatPreviewRedPacket = resolveRedPacketCardStyle(
     current,
     specialPreviewStatus === 'done' ? 'opened' : specialPreviewStatus === 'rejected' ? 'rejected' : 'unread'
@@ -282,7 +347,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const selectedMeta = THEME_COMPONENT_META_MAP[selectedId];
   const selectedResolved = resolveComponentStyle(current, selectedId);
   const selectedCfg = selectedResolved.config;
-  const groupComponents = THEME_COMPONENT_META.filter(m => m.group === activeGroup);
+  const groupComponents = THEME_COMPONENT_META.filter(m => m.group === activeGroup && m.id !== 'momentsTopBar');
 
   const titleFontSize = current.titleFontSizePx ?? 15;
   const subtitleFontSize = current.subtitleFontSizePx ?? 11;
@@ -608,37 +673,31 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               </div>
             )}
 
-            {/* 第3张 & 第4张：发现页（空状态 / 有动态共用 momentsTopBar + momentsCoverArea） */}
+            {/* 第3张 & 第4张：发现页（无顶栏，封面贴顶 + 右上角悬浮胶囊） */}
             {(previewTab === 'moments_empty' || previewTab === 'moments') && (
               <div className="relative z-10 flex flex-col">
-                <div
-                  onClick={() => selectComponent('momentsTopBar')}
-                  className={`flex items-center justify-between cursor-pointer ${selectRing('momentsTopBar')}`}
-                  style={{ ...momentsTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
-                >
-                  <span className="font-bold text-sm" style={{ color: momentsTopStyle.textColor }}>朋友圈</span>
-                  <div className="flex items-center gap-1.5">
-                    {previewTab === 'moments' && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px]" style={momentsTopStyle.pillButtonStyle}>
-                        清空
-                      </span>
-                    )}
-                    <span className="px-2 py-0.5 rounded-full text-[10px] flex items-center gap-1 font-medium" style={momentsTopStyle.pillButtonStyle}>
-                      <Feather className="w-2.5 h-2.5 text-sky-600" />
-                      TA 发动态
-                    </span>
-                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={momentsTopStyle.pillButtonStyle}>
-                      <Camera className="w-3 h-3" />
-                    </span>
-                  </div>
-                </div>
-
                 {/* 封面区域（第3、4张共用组件 momentsCoverArea） */}
                 <div
                   onClick={() => selectComponent('momentsCoverArea')}
-                  className={`relative h-24 overflow-hidden cursor-pointer flex items-end justify-between p-2.5 ${selectRing('momentsCoverArea')}`}
+                  className={`relative h-28 overflow-hidden cursor-pointer flex items-end justify-between p-2.5 ${selectRing('momentsCoverArea')}`}
                   style={momentsCoverStyle.boxStyle}
                 >
+                  {/* 悬浮右上角动作胶囊：清空 / TA发动态 / 相机 */}
+                  <div className="absolute right-2.5 top-2.5 z-10 flex items-center gap-1">
+                    {previewTab === 'moments' && (
+                      <span className="px-2 py-0.5 rounded-full bg-black/40 text-rose-200 border border-white/25 text-[9.5px]">
+                        清空
+                      </span>
+                    )}
+                    <span className="px-2 py-0.5 rounded-full bg-black/40 text-white border border-white/25 text-[9.5px] flex items-center gap-1 font-medium">
+                      <Feather className="w-2.5 h-2.5 text-sky-300" />
+                      TA 发动态
+                    </span>
+                    <span className="w-5.5 h-5.5 rounded-full bg-black/40 text-white border border-white/25 flex items-center justify-center">
+                      <Camera className="w-2.5 h-2.5" />
+                    </span>
+                  </div>
+
                   <span className="px-2 py-0.5 rounded-full bg-black/35 text-white text-[9.5px] flex items-center gap-1">
                     <Camera className="w-2.5 h-2.5" />
                     更换封面
@@ -929,6 +988,85 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                           </span>
                         </div>
                       </div>
+
+                      {/* 定位卡片预览 chatLocationCard */}
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('chatLocationCard');
+                        }}
+                        className={`w-[186px] cursor-pointer transition-all space-y-1.5 ${selectRing('chatLocationCard')}`}
+                        style={{
+                          ...chatLocationStyle.boxStyle,
+                          color: chatLocationStyle.textColor,
+                        }}
+                        title="点击调节定位与导航卡片的颜色、透明、模糊与文字颜色"
+                      >
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                            <MapPin className="w-3 h-3" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10.5px] font-bold truncate">外滩观景台</div>
+                            <div className="text-[9px] opacity-70 truncate">上海市黄浦区中山东一路</div>
+                          </div>
+                        </div>
+                        <div
+                          className="pt-1 flex items-center justify-between text-[9px] opacity-75"
+                          style={{
+                            borderTopWidth: '1px',
+                            borderTopStyle: 'solid',
+                            borderTopColor: colorWithAlpha(
+                              chatLocationStyle.config.borderColor || '#cbd5e1',
+                              Math.max(0.18, chatLocationStyle.config.borderOpacity * 0.6)
+                            ),
+                          }}
+                        >
+                          <span>位置卡片</span>
+                          <span className="font-semibold text-sky-600">高德打开</span>
+                        </div>
+                      </div>
+
+                      {/* 天气卡片预览 chatWeatherCard */}
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('chatWeatherCard');
+                        }}
+                        className={`w-[186px] cursor-pointer transition-all space-y-1.5 ${selectRing('chatWeatherCard')}`}
+                        style={{
+                          ...chatWeatherStyle.boxStyle,
+                          color: chatWeatherStyle.textColor,
+                        }}
+                        title="点击调节天气卡片的颜色、透明、模糊与文字颜色"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="w-6 h-6 rounded-lg bg-sky-500 text-white flex items-center justify-center shrink-0">
+                              <CloudSun className="w-3.5 h-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[10.5px] font-bold truncate">北京</div>
+                              <div className="text-[9px] opacity-75">晴 · 优 28</div>
+                            </div>
+                          </div>
+                          <div className="text-base font-bold font-mono">12°</div>
+                        </div>
+                        <div
+                          className="pt-1 flex items-center justify-between text-[9px] opacity-75"
+                          style={{
+                            borderTopWidth: '1px',
+                            borderTopStyle: 'solid',
+                            borderTopColor: colorWithAlpha(
+                              chatWeatherStyle.config.borderColor || '#cbd5e1',
+                              Math.max(0.18, chatWeatherStyle.config.borderOpacity * 0.6)
+                            ),
+                          }}
+                        >
+                          <span>实时天气</span>
+                          <span>腾讯天气</span>
+                        </div>
+                      </div>
                     </div>
                   </div>
 
@@ -978,6 +1116,32 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     </div>
                     <div className="w-7 h-7 rounded-md bg-rose-400 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
                       椿
+                    </div>
+                  </div>
+
+                  {/* 长按操作菜单浮动预览 chatContextMenu */}
+                  <div className="flex justify-center pt-0.5">
+                    <div
+                      onClick={e => {
+                        e.stopPropagation();
+                        selectComponent('chatContextMenu');
+                      }}
+                      className={`inline-flex items-center gap-2 text-[10px] font-medium cursor-pointer shadow-lg ${selectRing('chatContextMenu')}`}
+                      style={{
+                        ...chatContextMenuStyle.boxStyle,
+                        color: chatContextMenuStyle.textColor,
+                      }}
+                      title="点击调节长按操作菜单的背景色、模糊、圆角与文字颜色"
+                    >
+                      <span>回复</span>
+                      <span className="opacity-30">|</span>
+                      <span>复制</span>
+                      <span className="opacity-30">|</span>
+                      <span>多选</span>
+                      <span className="opacity-30">|</span>
+                      <span>收藏</span>
+                      <span className="opacity-30">|</span>
+                      <span className="text-rose-300">删除</span>
                     </div>
                   </div>
                 </div>
@@ -1085,7 +1249,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                 onClick={() => {
                   setActiveGroup(g.id);
                   setPreviewTab(g.previewTab);
-                  const first = THEME_COMPONENT_META.find(m => m.group === g.id);
+                  const first = THEME_COMPONENT_META.find(m => m.group === g.id && m.id !== 'momentsTopBar');
                   if (first) setSelectedId(first.id);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 cursor-pointer transition-colors ${
@@ -1246,34 +1410,22 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           </div>
 
           {/* 当前组件专属色彩 */}
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">当前框底色</label>
-              <input
-                type="color"
-                value={toHexColor(selectedCfg.bgColor, selectedMeta.defaultBgColor)}
-                onChange={e => updateComponent(selectedId, { bgColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">当前框边框色</label>
-              <input
-                type="color"
-                value={toHexColor(selectedCfg.borderColor, selectedMeta.defaultBorderColor)}
-                onChange={e => updateComponent(selectedId, { borderColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">当前框文字色</label>
-              <input
-                type="color"
-                value={toHexColor(selectedCfg.textColor || selectedResolved.textColor, '#1e293b')}
-                onChange={e => updateComponent(selectedId, { textColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <ColorWithHexField
+              label="当前框底色"
+              hexValue={toHexColor(selectedCfg.bgColor, selectedMeta.defaultBgColor)}
+              onChangeHex={hex => updateComponent(selectedId, { bgColor: hex })}
+            />
+            <ColorWithHexField
+              label="当前框边框色"
+              hexValue={toHexColor(selectedCfg.borderColor, selectedMeta.defaultBorderColor)}
+              onChangeHex={hex => updateComponent(selectedId, { borderColor: hex })}
+            />
+            <ColorWithHexField
+              label="当前框文字色"
+              hexValue={toHexColor(selectedCfg.textColor || selectedResolved.textColor, '#1e293b')}
+              onChangeHex={hex => updateComponent(selectedId, { textColor: hex })}
+            />
           </div>
         </div>
 
@@ -1388,34 +1540,22 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             </div>
           ) : (
             <div className="space-y-2.5">
-              <div className="grid grid-cols-3 gap-2.5">
-                <div>
-                  <label className="text-[11px] text-slate-500 block mb-1">起始色</label>
-                  <input
-                    type="color"
-                    value={toHexColor(current.gradientStart, '#cde7ff')}
-                    onChange={e => updateGradientPart({ gradientStart: e.target.value })}
-                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-slate-500 block mb-1">过渡色</label>
-                  <input
-                    type="color"
-                    value={toHexColor(current.gradientMid, '#f6d5f7')}
-                    onChange={e => updateGradientPart({ gradientMid: e.target.value })}
-                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                  />
-                </div>
-                <div>
-                  <label className="text-[11px] text-slate-500 block mb-1">结束色</label>
-                  <input
-                    type="color"
-                    value={toHexColor(current.gradientEnd, '#d2dbff')}
-                    onChange={e => updateGradientPart({ gradientEnd: e.target.value })}
-                    className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                  />
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <ColorWithHexField
+                  label="起始色"
+                  hexValue={toHexColor(current.gradientStart, '#cde7ff')}
+                  onChangeHex={hex => updateGradientPart({ gradientStart: hex })}
+                />
+                <ColorWithHexField
+                  label="过渡色"
+                  hexValue={toHexColor(current.gradientMid, '#f6d5f7')}
+                  onChangeHex={hex => updateGradientPart({ gradientMid: hex })}
+                />
+                <ColorWithHexField
+                  label="结束色"
+                  hexValue={toHexColor(current.gradientEnd, '#d2dbff')}
+                  onChangeHex={hex => updateGradientPart({ gradientEnd: hex })}
+                />
               </div>
               <div>
                 <div className="flex justify-between text-[11px] text-slate-500 mb-1">
@@ -1576,34 +1716,22 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">全局主文字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.titleColor, '#1e293b')}
-                onChange={e => applyUpdate({ titleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">副标题/时间色</label>
-              <input
-                type="color"
-                value={toHexColor(current.subtitleColor, '#475569')}
-                onChange={e => applyUpdate({ subtitleColor: e.target.value })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
-            <div>
-              <label className="text-[11px] text-slate-500 block mb-1">占位提示字色</label>
-              <input
-                type="color"
-                value={toHexColor(current.placeholderColor, '#64748b')}
-                onChange={e => applyUpdate({ placeholderColor: colorWithAlpha(e.target.value, 0.72) })}
-                className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-              />
-            </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+            <ColorWithHexField
+              label="全局主文字色"
+              hexValue={toHexColor(current.titleColor, '#1e293b')}
+              onChangeHex={hex => applyUpdate({ titleColor: hex })}
+            />
+            <ColorWithHexField
+              label="副标题/时间色"
+              hexValue={toHexColor(current.subtitleColor, '#475569')}
+              onChangeHex={hex => applyUpdate({ subtitleColor: hex })}
+            />
+            <ColorWithHexField
+              label="占位提示字色"
+              hexValue={toHexColor(current.placeholderColor, '#64748b')}
+              onChangeHex={hex => applyUpdate({ placeholderColor: colorWithAlpha(hex, 0.72) })}
+            />
           </div>
         </div>
 
@@ -1927,58 +2055,42 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">红包底色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.redPacketBgColor, '#fa9d3b')}
-                      onChange={e =>
-                        applyUpdate({
-                          redPacketBgColor: e.target.value,
-                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">图标底色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.redPacketAccentColor, '#f44b42')}
-                      onChange={e =>
-                        applyUpdate({
-                          redPacketAccentColor: e.target.value,
-                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">文字颜色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(chatPreviewRedPacket.textColor, '#ffffff')}
-                      onChange={e =>
-                        applyUpdate({
-                          redPacketTextColor: e.target.value,
-                          redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">边框颜色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.redPacketBorderColor || current.bubbleBorderColor, '#ffffff')}
-                      onChange={e => applyUpdate({ redPacketBorderColor: e.target.value })}
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
+                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                  <ColorWithHexField
+                    label="红包底色"
+                    hexValue={toHexColor(current.redPacketBgColor, '#fa9d3b')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        redPacketBgColor: hex,
+                        redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="图标底色"
+                    hexValue={toHexColor(current.redPacketAccentColor, '#f44b42')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        redPacketAccentColor: hex,
+                        redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="文字颜色"
+                    hexValue={toHexColor(chatPreviewRedPacket.textColor, '#ffffff')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        redPacketTextColor: hex,
+                        redPacketMode: rpMode === 'classic' ? 'custom' : rpMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="边框颜色"
+                    hexValue={toHexColor(current.redPacketBorderColor || current.bubbleBorderColor, '#ffffff')}
+                    onChangeHex={hex => applyUpdate({ redPacketBorderColor: hex })}
+                  />
                 </div>
               </div>
             );
@@ -2097,58 +2209,42 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   </div>
                 </div>
 
-                <div className="grid grid-cols-4 gap-2 pt-2 border-t border-slate-100">
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">转账底色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.transferBgColor, '#fa9d3b')}
-                      onChange={e =>
-                        applyUpdate({
-                          transferBgColor: e.target.value,
-                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">图标圆圈色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.transferAccentColor, '#f59e0b')}
-                      onChange={e =>
-                        applyUpdate({
-                          transferAccentColor: e.target.value,
-                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">文字颜色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(chatPreviewTransfer.textColor, '#ffffff')}
-                      onChange={e =>
-                        applyUpdate({
-                          transferTextColor: e.target.value,
-                          transferMode: tfMode === 'classic' ? 'custom' : tfMode,
-                        })
-                      }
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10.5px] text-slate-500 block mb-1">边框颜色</label>
-                    <input
-                      type="color"
-                      value={toHexColor(current.transferBorderColor || current.bubbleBorderColor, '#ffffff')}
-                      onChange={e => applyUpdate({ transferBorderColor: e.target.value })}
-                      className="w-full h-8 rounded-xl border border-slate-200 cursor-pointer p-0.5"
-                    />
-                  </div>
+                <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
+                  <ColorWithHexField
+                    label="转账底色"
+                    hexValue={toHexColor(current.transferBgColor, '#fa9d3b')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        transferBgColor: hex,
+                        transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="图标圆圈色"
+                    hexValue={toHexColor(current.transferAccentColor, '#f59e0b')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        transferAccentColor: hex,
+                        transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="文字颜色"
+                    hexValue={toHexColor(chatPreviewTransfer.textColor, '#ffffff')}
+                    onChangeHex={hex =>
+                      applyUpdate({
+                        transferTextColor: hex,
+                        transferMode: tfMode === 'classic' ? 'custom' : tfMode,
+                      })
+                    }
+                  />
+                  <ColorWithHexField
+                    label="边框颜色"
+                    hexValue={toHexColor(current.transferBorderColor || current.bubbleBorderColor, '#ffffff')}
+                    onChangeHex={hex => applyUpdate({ transferBorderColor: hex })}
+                  />
                 </div>
               </div>
             );

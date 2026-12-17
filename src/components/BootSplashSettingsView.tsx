@@ -34,6 +34,58 @@ const EASE_OPTIONS: { label: string; value: BootSplashConfig['easeCurve']; hint:
   { label: '自然缓出', value: 'ease-out', hint: '标准平滑' },
 ];
 
+function normalizeHexCandidate(raw: string): string | null {
+  const s = raw.trim();
+  const body = s.startsWith('#') ? s.slice(1) : s;
+  if (/^[0-9a-fA-F]{6}$/.test(body)) {
+    return `#${body.toLowerCase()}`;
+  }
+  if (/^[0-9a-fA-F]{3}$/.test(body)) {
+    return `#${body[0]}${body[0]}${body[1]}${body[1]}${body[2]}${body[2]}`.toLowerCase();
+  }
+  return null;
+}
+
+const BootHexInput: React.FC<{
+  value: string;
+  onChange: (hex: string) => void;
+  style?: React.CSSProperties;
+  className?: string;
+}> = ({ value, onChange, style, className = 'w-full min-w-0 bg-transparent text-[10px] font-mono outline-none' }) => {
+  const [draft, setDraft] = React.useState(value);
+  React.useEffect(() => {
+    setDraft(value);
+  }, [value]);
+  return (
+    <input
+      type="text"
+      maxLength={7}
+      value={draft}
+      onChange={e => {
+        const next = e.target.value;
+        setDraft(next);
+        const parsed = normalizeHexCandidate(next);
+        if (parsed && next.replace('#', '').length === 6) {
+          onChange(parsed);
+        }
+      }}
+      onBlur={() => {
+        const parsed = normalizeHexCandidate(draft);
+        if (parsed) {
+          setDraft(parsed);
+          onChange(parsed);
+        } else {
+          setDraft(value);
+        }
+      }}
+      placeholder="#000000"
+      spellCheck={false}
+      style={style}
+      className={className}
+    />
+  );
+};
+
 export const BootSplashSettingsView: React.FC<Props> = ({
   config,
   theme,
@@ -656,7 +708,7 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                   { key: 'bgGradientMid' as const, label: '过渡色' },
                   { key: 'bgGradientEnd' as const, label: '收尾色' },
                 ].map(item => (
-                  <label key={item.key} className="block space-y-1 cursor-pointer">
+                  <div key={item.key} className="space-y-1">
                     <span className="text-[11px] block" style={{ color: theme.subtitleColor }}>
                       {item.label}
                     </span>
@@ -668,13 +720,15 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                         type="color"
                         value={current[item.key]}
                         onChange={e => patchConfig({ [item.key]: e.target.value })}
-                        className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                        className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0 shrink-0"
                       />
-                      <span className="text-[10px] font-mono truncate" style={{ color: bars.inputTextColor }}>
-                        {current[item.key]}
-                      </span>
+                      <BootHexInput
+                        value={current[item.key]}
+                        onChange={hex => patchConfig({ [item.key]: hex })}
+                        style={{ color: bars.inputTextColor }}
+                      />
                     </div>
-                  </label>
+                  </div>
                 ))}
               </div>
               <div>
@@ -696,25 +750,28 @@ export const BootSplashSettingsView: React.FC<Props> = ({
           )}
 
           {current.backgroundMode === 'solid' && (
-            <label className="flex items-center justify-between gap-3 pt-1 cursor-pointer">
+            <div className="flex items-center justify-between gap-3 pt-1">
               <span className="text-xs" style={{ color: theme.subtitleColor }}>
-                选择纯色背景
+                选择或输入十六进制颜色
               </span>
               <div
-                className="min-h-[42px] px-3 rounded-xl border flex items-center gap-2"
+                className="min-h-[42px] px-3 rounded-xl border flex items-center gap-2 w-40"
                 style={{ ...bars.inputStyle, borderColor: bars.inputBorderColor }}
               >
                 <input
                   type="color"
                   value={current.bgSolidColor}
                   onChange={e => patchConfig({ bgSolidColor: e.target.value })}
-                  className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0"
+                  className="w-7 h-7 rounded cursor-pointer border-0 bg-transparent p-0 shrink-0"
                 />
-                <span className="text-xs font-mono" style={{ color: bars.inputTextColor }}>
-                  {current.bgSolidColor}
-                </span>
+                <BootHexInput
+                  value={current.bgSolidColor}
+                  onChange={hex => patchConfig({ bgSolidColor: hex })}
+                  style={{ color: bars.inputTextColor }}
+                  className="w-full min-w-0 bg-transparent text-xs font-mono outline-none"
+                />
               </div>
-            </label>
+            </div>
           )}
 
           {current.backgroundMode === 'image' && (
@@ -806,7 +863,7 @@ export const BootSplashSettingsView: React.FC<Props> = ({
               { key: 'subtitleColor' as const, label: '副标题颜色' },
               { key: 'accentColor' as const, label: '花体与光晕' },
             ].map(item => (
-              <label key={item.key} className="block space-y-1 cursor-pointer">
+              <div key={item.key} className="space-y-1">
                 <span className="text-[11px] block truncate" style={{ color: theme.subtitleColor }}>
                   {item.label}
                 </span>
@@ -818,13 +875,15 @@ export const BootSplashSettingsView: React.FC<Props> = ({
                     type="color"
                     value={current[item.key]}
                     onChange={e => patchConfig({ [item.key]: e.target.value })}
-                    className="w-6 h-6 rounded cursor-pointer border-0 bg-transparent p-0"
+                    className="w-5 h-5 rounded cursor-pointer border-0 bg-transparent p-0 shrink-0"
                   />
-                  <span className="text-[10px] font-mono truncate" style={{ color: bars.inputTextColor }}>
-                    {current[item.key]}
-                  </span>
+                  <BootHexInput
+                    value={current[item.key]}
+                    onChange={hex => patchConfig({ [item.key]: hex })}
+                    style={{ color: bars.inputTextColor }}
+                  />
                 </div>
-              </label>
+              </div>
             ))}
           </div>
         </section>

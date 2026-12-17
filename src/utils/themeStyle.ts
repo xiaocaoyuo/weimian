@@ -494,6 +494,32 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBorderColor: '#ffffff',
   },
   {
+    id: 'chatLocationCard',
+    group: 'chat',
+    label: '聊天 · 定位与导航卡片',
+    desc: '高德位置卡片与行程路线导航卡片的底色、透明、模糊与文字颜色',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 20,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatWeatherCard',
+    group: 'chat',
+    label: '聊天 · 实时天气卡片',
+    desc: '实时天气查询与预报卡片的底色、透明、模糊与文字颜色',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 20,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
     id: 'chatInputBar',
     group: 'chat',
     label: '聊天 · 底部输入栏',
@@ -517,6 +543,19 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     maxPaddingX: 28,
     maxPaddingY: 24,
     defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatContextMenu',
+    group: 'chat',
+    label: '聊天 · 长按操作菜单',
+    desc: '长按气泡弹出的复制、收藏、多选、删除等快捷浮动菜单',
+    supportsRadius: true,
+    maxRadius: 28,
+    supportsPadding: true,
+    maxPaddingX: 16,
+    maxPaddingY: 16,
+    defaultBgColor: '#0f172a',
     defaultBorderColor: '#ffffff',
   },
 ];
@@ -776,6 +815,30 @@ export function getComponentSeed(
         paddingY: 8,
         textColor: t.titleColor || '#1e293b',
       };
+    case 'chatLocationCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: t.pureTransparent ? 0 : Math.max(0.76, bubbleOpacity),
+        blurPx: t.pureTransparent ? 0 : Math.max(12, bubbleBlur),
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: bubbleRadius,
+        paddingX: 12,
+        paddingY: 10,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'chatWeatherCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: t.pureTransparent ? 0 : Math.max(0.76, bubbleOpacity),
+        blurPx: t.pureTransparent ? 0 : Math.max(12, bubbleBlur),
+        borderColor: bubbleBorder.hex,
+        borderOpacity: bubbleBorder.alpha,
+        radiusPx: bubbleRadius,
+        paddingX: 12,
+        paddingY: 10,
+        textColor: t.titleColor || '#1e293b',
+      };
     case 'chatInputBar':
       return {
         bgColor: inputBg,
@@ -799,6 +862,18 @@ export function getComponentSeed(
         paddingX: 16,
         paddingY: 16,
         textColor: t.actionBarTextColor || t.titleColor || '#1e293b',
+      };
+    case 'chatContextMenu':
+      return {
+        bgColor: '#0f172a',
+        bgOpacity: 0.9,
+        blurPx: 14,
+        borderColor: '#ffffff',
+        borderOpacity: 0.18,
+        radiusPx: 16,
+        paddingX: 6,
+        paddingY: 6,
+        textColor: '#ffffff',
       };
   }
 }
@@ -892,6 +967,16 @@ export function applyPresetToAllComponents(
 
   for (const meta of THEME_COMPONENT_META) {
     const prev = mat.components?.[meta.id] || getComponentSeed(mat, meta.id);
+    if (meta.id === 'chatContextMenu') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#0f172a',
+        bgOpacity: preset === 'pure_transparent' ? 0.84 : preset === 'frosted_light' ? 0.88 : 0.92,
+        blurPx: 14,
+        borderOpacity: 0.2,
+      };
+      continue;
+    }
     if (preset === 'pure_transparent') {
       const keepBorderZero =
         meta.id === 'meProfileHeader' ||
@@ -1050,16 +1135,16 @@ export function resolveComponentStyle(
   const bgBase = config.bgColor || meta.defaultBgColor;
   const borderBase = config.borderColor || meta.defaultBorderColor;
   const blurCss = buildBlurCss(config.blurPx);
-  const borderCss = `${config.borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
-    borderBase,
-    config.borderOpacity
-  )}`;
+  const borderWidthCss = config.borderOpacity > 0.005 ? '1px' : '0px';
+  const borderColorCss = colorWithAlpha(borderBase, config.borderOpacity);
   const radiusVal = config.radiusPx ?? seed.radiusPx ?? 16;
 
   const surfaceStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(bgBase, config.bgOpacity),
     ...blurCss,
-    border: borderCss,
+    borderWidth: borderWidthCss,
+    borderStyle: 'solid',
+    borderColor: borderColorCss,
     borderTopLeftRadius: `${radiusVal}px`,
     borderTopRightRadius: `${radiusVal}px`,
     borderBottomRightRadius: `${radiusVal}px`,
@@ -1103,7 +1188,9 @@ export function resolveComponentStyle(
   const pillButtonStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(bgBase, btnBgOpacity),
     ...buildBlurCss(config.blurPx),
-    border: `1px solid ${colorWithAlpha(borderBase, btnBorderOpacity)}`,
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: colorWithAlpha(borderBase, btnBorderOpacity),
     color: textColor,
   };
 
@@ -1175,10 +1262,12 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
   const topNavStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(navBgColor, navBgOpacity),
     ...buildBlurCss(navBlurPx),
-    borderBottom:
+    borderBottomWidth: '1px',
+    borderBottomStyle: 'solid',
+    borderBottomColor:
       navBgOpacity > 0.04 || navBlurPx > 0
-        ? `1px solid ${borderColor}`
-        : '1px solid transparent',
+        ? borderColor
+        : 'transparent',
   };
 
   const bottomNavStyle: React.CSSProperties = {
@@ -1191,10 +1280,12 @@ export function resolveThemeBars(rawTheme?: ThemeColors): ResolvedThemeBars {
   const subBarStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(navBgColor, navBgOpacity),
     ...buildBlurCss(navBlurPx),
-    borderBottom:
+    borderBottomWidth: '1px',
+    borderBottomStyle: 'solid',
+    borderBottomColor:
       navBgOpacity > 0.04 || navBlurPx > 0
-        ? `1px solid ${borderColor}`
-        : '1px solid transparent',
+        ? borderColor
+        : 'transparent',
   };
 
   const inputStyle: React.CSSProperties = {
@@ -1339,10 +1430,9 @@ export function resolveRedPacketCardStyle(
     borderBottomLeftRadius: `${radiusPx}px`,
     backgroundColor: colorWithAlpha(bgColor, opacity),
     color: textColor,
-    border: `${borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
-      borderColor,
-      borderOpacity
-    )}`,
+    borderWidth: borderOpacity > 0.005 ? '1px' : '0px',
+    borderStyle: 'solid',
+    borderColor: colorWithAlpha(borderColor, borderOpacity),
     ...buildBlurCss(blurPx),
     boxShadow: opacity > 0.08 ? '0 4px 14px rgba(15, 23, 42, 0.10)' : 'none',
   };
@@ -1358,10 +1448,13 @@ export function resolveRedPacketCardStyle(
 
   const iconBoxStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(accentColor, iconBgAlpha),
-    border:
-      mode === 'transparent'
-        ? `1px solid ${colorWithAlpha(borderColor, Math.max(0.28, borderOpacity))}`
-        : undefined,
+    ...(mode === 'transparent'
+      ? {
+          borderWidth: '1px',
+          borderStyle: 'solid',
+          borderColor: colorWithAlpha(borderColor, Math.max(0.28, borderOpacity)),
+        }
+      : {}),
   };
 
   const iconTextColor =
@@ -1446,10 +1539,9 @@ export function resolveTransferCardStyle(
     borderBottomLeftRadius: `${radiusPx}px`,
     backgroundColor: colorWithAlpha(bgColor, opacity),
     color: textColor,
-    border: `${borderOpacity > 0.005 ? '1px solid' : '0px solid'} ${colorWithAlpha(
-      borderColor,
-      borderOpacity
-    )}`,
+    borderWidth: borderOpacity > 0.005 ? '1px' : '0px',
+    borderStyle: 'solid',
+    borderColor: colorWithAlpha(borderColor, borderOpacity),
     ...buildBlurCss(blurPx),
     boxShadow: opacity > 0.08 ? '0 4px 14px rgba(15, 23, 42, 0.10)' : 'none',
   };
@@ -1467,10 +1559,13 @@ export function resolveTransferCardStyle(
 
   const iconBoxStyle: React.CSSProperties = {
     backgroundColor: colorWithAlpha(accentColor, iconBgAlpha),
-    border:
-      mode === 'transparent'
-        ? `1px solid ${colorWithAlpha(borderColor, Math.max(0.28, borderOpacity))}`
-        : undefined,
+    ...(mode === 'transparent'
+      ? {
+          borderWidth: '1px',
+          borderStyle: 'solid',
+          borderColor: colorWithAlpha(borderColor, Math.max(0.28, borderOpacity)),
+        }
+      : {}),
   };
 
   const iconTextColor =

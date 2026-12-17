@@ -6,13 +6,16 @@ import {
   Send, Plus, Image as ImageIcon, Smile, Mic, MessageSquarePlus,
   Users, ChevronLeft, Bookmark, Copy, Trash2, Reply, Star, RefreshCw,
   AlertCircle, Volume2, RotateCcw, CheckCircle2, FileText, Square,
-  Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages, BookOpen
+  Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages, BookOpen,
+  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import {
   detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   pickGroupResponders, generateGroupMemberReply, sendChatMessage, stripBracketedDescriptions,
-  isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags
+  isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags,
+  searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, AmapPlaceResult,
+  queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl
 } from '../utils/ai';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
@@ -65,6 +68,7 @@ interface Props {
   onOpenRedPacket: (msg: Message) => void;
   onSendGroupRedPacketDialog: () => void;
   onAddFavorite: (msg: Message) => void;
+  onBatchAddFavorites?: (msgs: Message[]) => void;
   onSaveWorkbenchItems?: (items: WorkbenchItem[]) => void;
   onOpenWorkbench?: () => void;
   onOpenMusic?: () => void;
@@ -109,6 +113,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   onOpenRedPacket,
   onSendGroupRedPacketDialog,
   onAddFavorite,
+  onBatchAddFavorites,
   onSaveWorkbenchItems,
   onOpenWorkbench,
   onOpenMusic,
@@ -153,8 +158,25 @@ export const GroupChatScreen: React.FC<Props> = ({
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
-  const [activeMenuMsgId, setActiveMenuMsgId] = React.useState<string | null>(null);
-  const [activeMenuPlacement, setActiveMenuPlacement] = React.useState<'top' | 'bottom'>('top');
+  const [menuState, setMenuState] = React.useState<{ msgId: string; x: number; y: number } | null>(null);
+  const activeMenuMsgId = menuState?.msgId || null;
+  const setActiveMenuMsgId = React.useCallback((id: string | null) => {
+    if (!id) setMenuState(null);
+  }, []);
+  const [multiSelectMode, setMultiSelectMode] = React.useState(false);
+  const [selectedMsgIds, setSelectedMsgIds] = React.useState<Set<string>>(() => new Set());
+  const [amapLocationModalOpen, setAmapLocationModalOpen] = React.useState(false);
+  const [amapQuery, setAmapQuery] = React.useState('');
+  const [amapCity, setAmapCity] = React.useState('');
+  const [amapCustomNote, setAmapCustomNote] = React.useState('');
+  const [amapResults, setAmapResults] = React.useState<AmapPlaceResult[]>([]);
+  const [amapSearching, setAmapSearching] = React.useState(false);
+  const [amapSearchError, setAmapSearchError] = React.useState<string | null>(null);
+  const [weatherModalOpen, setWeatherModalOpen] = React.useState(false);
+  const [weatherCityInput, setWeatherCityInput] = React.useState('北京');
+  const [weatherLoading, setWeatherLoading] = React.useState(false);
+  const [weatherError, setWeatherError] = React.useState<string | null>(null);
+  const [weatherPreview, setWeatherPreview] = React.useState<Message['weatherData'] | null>(null);
   const [selectTextModalContent, setSelectTextModalContent] = React.useState<string | null>(null);
   const selectTextAreaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
@@ -182,11 +204,17 @@ export const GroupChatScreen: React.FC<Props> = ({
   } | null>(null);
 
   useBackHandler(Boolean(previewImage), () => setPreviewImage(null), 105);
+  useBackHandler(amapLocationModalOpen, () => setAmapLocationModalOpen(false), 100);
+  useBackHandler(weatherModalOpen, () => setWeatherModalOpen(false), 100);
   useBackHandler(Boolean(selectTextModalContent), () => setSelectTextModalContent(null), 100);
   useBackHandler(Boolean(pendingTransferModalMsg), () => setPendingTransferModalMsg(null), 100);
   useBackHandler(Boolean(pendingVoiceDraft), () => setPendingVoiceDraft(null), 95);
+  useBackHandler(multiSelectMode, () => {
+    setMultiSelectMode(false);
+    setSelectedMsgIds(new Set());
+  }, 92);
   useBackHandler(voiceModeOpen, () => setVoiceModeOpen(false), 90);
-  useBackHandler(Boolean(activeMenuMsgId), () => setActiveMenuMsgId(null), 85);
+  useBackHandler(Boolean(menuState), () => setMenuState(null), 85);
   useBackHandler(toolboxOpen || emojiDrawerOpen, () => {
     setToolboxOpen(false);
     setEmojiDrawerOpen(false);
@@ -261,6 +289,9 @@ export const GroupChatScreen: React.FC<Props> = ({
 
   React.useEffect(() => {
     setVisibleMsgLimit(50);
+    setMenuState(null);
+    setMultiSelectMode(false);
+    setSelectedMsgIds(new Set());
     scrollToBottom(false);
   }, [group.id]);
 
@@ -275,7 +306,7 @@ export const GroupChatScreen: React.FC<Props> = ({
       prefix = 'gmsg_',
       thoughtContent?: string
     ): { msgs: Message[]; snippet: string; artifacts: WorkbenchItem[] } => {
-      const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing } = parseCharacterRichActions(rawReply);
+      const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing, amapPois, amapRoutes, weatherCities } = parseCharacterRichActions(rawReply);
       const cleanText =
         !isNovelMode && (member.roleplayStyle || 'natural') === 'natural'
           ? stripBracketedDescriptions(parsedCleanText) || parsedCleanText
@@ -391,6 +422,64 @@ export const GroupChatScreen: React.FC<Props> = ({
         });
       }
 
+      if (amapPois && amapPois.length > 0) {
+        amapPois.forEach((poi, idx) => {
+          msgs.push({
+            id: `${prefix}loc_${now + 10 + idx}_${Math.random().toString(36).slice(2, 5)}`,
+            ...senderMeta,
+            sender: 'character',
+            type: 'location',
+            content: `[定位] ${poi.name}${poi.address ? ` · ${poi.address}` : ''}`,
+            locationData: {
+              name: poi.name,
+              address: poi.address || poi.city,
+              city: poi.city,
+              note: poi.note,
+            },
+            timestamp: now + 10 + idx,
+          });
+        });
+      }
+
+      if (amapRoutes && amapRoutes.length > 0) {
+        amapRoutes.forEach((route, idx) => {
+          msgs.push({
+            id: `${prefix}route_${now + 20 + idx}_${Math.random().toString(36).slice(2, 5)}`,
+            ...senderMeta,
+            sender: 'character',
+            type: 'amap_route',
+            content: `[导航] ${route.origin} → ${route.destination}`,
+            routeData: {
+              title: route.title || `${route.origin} → ${route.destination}`,
+              origin: route.origin,
+              destination: route.destination,
+              mode: route.mode,
+              note: route.note,
+            },
+            timestamp: now + 20 + idx,
+          });
+        });
+      }
+
+      if (weatherCities && weatherCities.length > 0) {
+        weatherCities.forEach((cityName, idx) => {
+          msgs.push({
+            id: `${prefix}wth_${now + 30 + idx}_${Math.random().toString(36).slice(2, 5)}`,
+            ...senderMeta,
+            sender: 'character',
+            type: 'weather',
+            content: `[天气查询] ${cityName}`,
+            weatherData: {
+              city: cityName,
+              condition: '查询中...',
+              tempC: 0,
+              queriedAt: now,
+            },
+            timestamp: now + 30 + idx,
+          });
+        });
+      }
+
       if (msgs.length === 0) {
         msgs.push({
           id: `${prefix}${now}`,
@@ -403,17 +492,23 @@ export const GroupChatScreen: React.FC<Props> = ({
         });
       }
 
-      const rawSnip = transfer
-        ? `[转账] ¥${transfer.amount.toFixed(2)}`
-        : redPacket
-          ? `[红包] ${redPacket.wish}`
-          : sing
-            ? `[唱歌] 《${sing.title}》`
-            : isVoice
-              ? `[语音] ${cleanText}`
-              : memeTag && !cleanText
-                ? `[表情包] ${memeTag}`
-                : cleanText || rawReply;
+      const rawSnip = weatherCities && weatherCities.length > 0
+        ? `[天气] ${weatherCities[0]}`
+        : amapRoutes && amapRoutes.length > 0
+          ? `[导航] ${amapRoutes[0].destination}`
+          : amapPois && amapPois.length > 0
+            ? `[定位] ${amapPois[0].name}`
+            : transfer
+              ? `[转账] ¥${transfer.amount.toFixed(2)}`
+              : redPacket
+                ? `[红包] ${redPacket.wish}`
+                : sing
+                  ? `[唱歌] 《${sing.title}》`
+                  : isVoice
+                    ? `[语音] ${cleanText}`
+                    : memeTag && !cleanText
+                      ? `[表情包] ${memeTag}`
+                      : cleanText || rawReply;
 
       return {
         msgs,
@@ -479,6 +574,68 @@ export const GroupChatScreen: React.FC<Props> = ({
 
         onUpdateMessages(prev => [...prev, ...msgs]);
         onUpdateGroupSnippet(group.id, snippet);
+
+        const amapKey = state.apiConfig.amapKey?.trim() || '';
+        msgs.forEach(m => {
+          if (m.type === 'weather' && m.weatherData) {
+            void queryWeather(m.weatherData.city, amapKey).then(wRes => {
+              if (!wRes.ok || !wRes.weather || !mountedRef.current) return;
+              const w = wRes.weather;
+              onUpdateMessages(prev =>
+                prev.map(item =>
+                  item.id === m.id
+                    ? {
+                        ...item,
+                        content: `[实时天气] ${w.city} ${w.condition} ${w.tempC}°C`,
+                        weatherData: w,
+                      }
+                    : item
+                )
+              );
+            });
+          } else if (m.type === 'location' && m.locationData && !m.locationData.lng) {
+            void geocodeAmapPlace(amapKey, m.locationData.name, m.locationData.city).then(geo => {
+              if (!geo || !mountedRef.current) return;
+              onUpdateMessages(prev =>
+                prev.map(item =>
+                  item.id === m.id && item.locationData
+                    ? {
+                        ...item,
+                        locationData: {
+                          ...item.locationData,
+                          address: geo.formattedAddress || item.locationData.address,
+                          lat: geo.lat,
+                          lng: geo.lng,
+                          city: geo.city || item.locationData.city,
+                        },
+                      }
+                    : item
+                )
+              );
+            });
+          } else if (amapKey && m.type === 'amap_route' && m.routeData && !m.routeData.distanceMeters) {
+            void resolveAmapRoute(amapKey, m.routeData.origin, m.routeData.destination, m.routeData.mode).then(r => {
+              if (!r || !mountedRef.current) return;
+              onUpdateMessages(prev =>
+                prev.map(item =>
+                  item.id === m.id && item.routeData
+                    ? {
+                        ...item,
+                        routeData: {
+                          ...item.routeData,
+                          distanceMeters: r.distanceMeters,
+                          durationSeconds: r.durationSeconds,
+                          originCoord: r.originCoord,
+                          destCoord: r.destCoord,
+                          steps: r.steps,
+                        },
+                      }
+                    : item
+                )
+              );
+            });
+          }
+        });
 
         if (res.source === 'local_fallback' && res.errorMessage) {
           setApiFallbackNotice(`已回退本地群聊 (${res.errorMessage})`);
@@ -1040,11 +1197,17 @@ export const GroupChatScreen: React.FC<Props> = ({
     }
   };
 
-  // 长按菜单（自适应上方/下方弹出，避免被顶栏遮挡）
-  const computeMenuPlacement = (targetEl: HTMLElement | null): 'top' | 'bottom' => {
-    if (!targetEl || !scrollRef.current) return 'top';
-    const offsetFromTop = targetEl.getBoundingClientRect().top - scrollRef.current.getBoundingClientRect().top;
-    return offsetFromTop < 120 ? 'bottom' : 'top';
+  // 长按或右键弹出视口安全定位菜单（防溢出顶部/侧边）
+  const openContextMenuForMsg = (
+    msgId: string,
+    clientX?: number,
+    clientY?: number,
+    targetEl?: HTMLElement | null
+  ) => {
+    const rect = targetEl?.getBoundingClientRect();
+    const x = typeof clientX === 'number' && clientX > 0 ? clientX : rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+    const y = typeof clientY === 'number' && clientY > 0 ? clientY : rect ? rect.top : window.innerHeight / 2;
+    setMenuState({ msgId, x, y });
   };
 
   const clearLongPressTimer = () => {
@@ -1056,17 +1219,18 @@ export const GroupChatScreen: React.FC<Props> = ({
   };
 
   const handleBubblePointerDown = (msgId: string, e: React.PointerEvent) => {
+    if (multiSelectMode) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     clearLongPressTimer();
     longPressedMsgIdRef.current = null;
-    longPressStartPosRef.current = { x: e.clientX, y: e.clientY };
+    const cx = e.clientX;
+    const cy = e.clientY;
+    longPressStartPosRef.current = { x: cx, y: cy };
     const targetEl = e.currentTarget as HTMLElement;
-    const placement = computeMenuPlacement(targetEl);
 
     longPressTimerRef.current = window.setTimeout(() => {
       longPressedMsgIdRef.current = msgId;
-      setActiveMenuPlacement(placement);
-      setActiveMenuMsgId(msgId);
+      openContextMenuForMsg(msgId, cx, cy, targetEl);
       longPressTimerRef.current = null;
     }, 450);
   };
@@ -1088,6 +1252,164 @@ export const GroupChatScreen: React.FC<Props> = ({
         }
       }, 220);
     }
+  };
+
+  const toggleMultiSelectMsg = (msgId: string) => {
+    setSelectedMsgIds(prev => {
+      const next = new Set(prev);
+      if (next.has(msgId)) next.delete(msgId);
+      else next.add(msgId);
+      return next;
+    });
+  };
+
+  const handleEnterMultiSelect = (initialMsgId: string) => {
+    setMenuState(null);
+    setMultiSelectMode(true);
+    setSelectedMsgIds(new Set([initialMsgId]));
+    setToolboxOpen(false);
+    setEmojiDrawerOpen(false);
+  };
+
+  const handleBatchFavoriteSelected = () => {
+    const picked = groupMessages.filter(m => selectedMsgIds.has(m.id));
+    if (picked.length === 0) return;
+    if (onBatchAddFavorites) {
+      onBatchAddFavorites(picked);
+    } else {
+      picked.forEach(m => onAddFavorite(m));
+    }
+    showAppToast(`已收藏 ${picked.length} 条群聊记录`);
+    setMultiSelectMode(false);
+    setSelectedMsgIds(new Set());
+  };
+
+  const handleBatchDeleteSelected = () => {
+    if (selectedMsgIds.size === 0) return;
+    const count = selectedMsgIds.size;
+    onUpdateMessages(prev => prev.filter(m => !selectedMsgIds.has(m.id)));
+    showAppToast(`已删除 ${count} 条群聊记录`);
+    setMultiSelectMode(false);
+    setSelectedMsgIds(new Set());
+  };
+
+  const handleSearchAmap = async () => {
+    const q = amapQuery.trim();
+    if (!q) return;
+    const key = state.apiConfig.amapKey?.trim() || '';
+    setAmapSearching(true);
+    setAmapSearchError(null);
+    try {
+      const res = await searchAmapPlaces(key, q, amapCity.trim() || undefined);
+      if (!res.success) {
+        setAmapResults([]);
+        setAmapSearchError(res.error || '地点检索失败');
+      } else {
+        setAmapResults(res.pois);
+        if (res.pois.length === 0) {
+          setAmapSearchError('未找到匹配的地点，换个关键词或直接下方发送地点名');
+        }
+      }
+    } catch (err) {
+      setAmapSearchError(err instanceof Error ? err.message : '地点检索失败');
+      setAmapResults([]);
+    } finally {
+      setAmapSearching(false);
+    }
+  };
+
+  const handleQueryWeather = async (cityOverride?: string) => {
+    const city = (cityOverride ?? weatherCityInput).trim();
+    if (!city) return;
+    setWeatherLoading(true);
+    setWeatherError(null);
+    try {
+      const res = await queryWeather(city, state.apiConfig.amapKey);
+      if (!res.ok || !res.weather) {
+        setWeatherPreview(null);
+        setWeatherError(res.error || '天气查询失败');
+      } else {
+        setWeatherPreview(res.weather);
+      }
+    } catch (err) {
+      setWeatherError(err instanceof Error ? err.message : '天气查询失败');
+      setWeatherPreview(null);
+    } finally {
+      setWeatherLoading(false);
+    }
+  };
+
+  const handleSendWeatherCard = async (weather: NonNullable<Message['weatherData']>) => {
+    sounds.playSend();
+    setWeatherModalOpen(false);
+    setToolboxOpen(false);
+    setApiFallbackNotice(null);
+
+    const wMsg: Message = {
+      id: 'g_wth_' + Date.now(),
+      groupId: group.id,
+      sender: 'user',
+      senderName: userName,
+      type: 'weather',
+      content: `[实时天气] ${weather.city} ${weather.condition} ${weather.tempC}°C`,
+      weatherData: weather,
+      timestamp: Date.now(),
+    };
+
+    const nextGroupSnapshot = [...groupMessages, wMsg];
+    onUpdateMessages(prev => [...prev, wMsg]);
+    onUpdateGroupSnippet(group.id, `${userName}: [天气] ${weather.city} ${weather.tempC}°C`);
+
+    const responders = pickGroupResponders(group, characters, nextGroupSnapshot, weather.city);
+    await runGroupRelayReplies(responders.slice(0, 2), nextGroupSnapshot, (member, idx) =>
+      idx === 0
+        ? `玩家「${userName}」在群里分享了「${weather.city}」的实时天气：${weather.condition}，气温 ${weather.tempC}°C。请以「${member.name}」的性格自然接话关心天气或讨论行程。`
+        : `玩家「${userName}」发了「${weather.city}」天气（${weather.condition} ${weather.tempC}°C），你也自然在群里接一句。`
+    );
+  };
+
+  const handleSendUserLocation = async (place: {
+    name: string;
+    address?: string;
+    city?: string;
+    lat?: number;
+    lng?: number;
+    note?: string;
+  }) => {
+    sounds.playSend();
+    setAmapLocationModalOpen(false);
+    setToolboxOpen(false);
+    setApiFallbackNotice(null);
+
+    const locMsg: Message = {
+      id: 'g_loc_' + Date.now(),
+      groupId: group.id,
+      sender: 'user',
+      senderName: userName,
+      type: 'location',
+      content: `[定位] ${place.name}${place.address ? ` · ${place.address}` : ''}`,
+      locationData: {
+        name: place.name,
+        address: place.address,
+        city: place.city,
+        lat: place.lat,
+        lng: place.lng,
+        note: place.note || amapCustomNote.trim() || undefined,
+      },
+      timestamp: Date.now(),
+    };
+
+    const nextGroupSnapshot = [...groupMessages, locMsg];
+    onUpdateMessages(prev => [...prev, locMsg]);
+    onUpdateGroupSnippet(group.id, `${userName}: [定位] ${place.name}`);
+    setAmapCustomNote('');
+
+    const responders = pickGroupResponders(group, characters, nextGroupSnapshot, place.name);
+    await runGroupRelayReplies(responders.slice(0, 2), nextGroupSnapshot, (member, idx) =>
+      idx === 0
+        ? `玩家「${userName}」在群里分享了定位：「${place.name}」${place.address ? `（${place.address}）` : ''}。请以「${member.name}」的性格自然接话或讨论去那里玩的路线。`
+        : `玩家「${userName}」发了定位「${place.name}」，你也自然在群里接一句。`
+    );
   };
 
   const handleMentionMember = (name: string) => {
@@ -1112,6 +1434,9 @@ export const GroupChatScreen: React.FC<Props> = ({
   const charBubbleStyleObj = resolveComponentStyle(theme, 'chatCharBubble');
   const voiceBarStyle = resolveComponentStyle(theme, 'chatVoiceBar');
   const memeCardStyle = resolveComponentStyle(theme, 'chatMemeCard');
+  const locationCardStyle = resolveComponentStyle(theme, 'chatLocationCard');
+  const weatherCardStyle = resolveComponentStyle(theme, 'chatWeatherCard');
+  const contextMenuStyle = resolveComponentStyle(theme, 'chatContextMenu');
   const inputBarStyle = resolveComponentStyle(theme, 'chatInputBar');
   const toolboxStyle = resolveComponentStyle(theme, 'chatToolboxPanel');
 
@@ -1344,7 +1669,7 @@ export const GroupChatScreen: React.FC<Props> = ({
             ? userAvatarText
             : senderChar?.avatarText || msg.senderAvatarText || displayName[0] || 'TA';
 
-          const showMenu = activeMenuMsgId === msg.id;
+          const isMsgSelected = selectedMsgIds.has(msg.id);
           const cleanMsgContent =
             !isUser && !isSystem
               ? sanitizeLeakedPromptTags(msg.content, true) || msg.content
@@ -1389,9 +1714,15 @@ export const GroupChatScreen: React.FC<Props> = ({
               <React.Fragment key={msg.id}>
                 {timeDividerNode}
                 <div
-                  className={`relative w-full transition-colors ${isUser ? 'pl-6' : ''}`}
+                  className={`relative w-full transition-colors ${isUser ? 'pl-6' : ''} ${
+                    multiSelectMode ? 'flex items-start gap-2.5 cursor-pointer rounded-2xl px-1.5 py-1' : ''
+                  } ${multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''}`}
                   onClick={e => {
                     e.stopPropagation();
+                    if (multiSelectMode) {
+                      toggleMultiSelectMsg(msg.id);
+                      return;
+                    }
                     if (activeMenuMsgId && activeMenuMsgId !== msg.id) {
                       setActiveMenuMsgId(null);
                     }
@@ -1401,12 +1732,24 @@ export const GroupChatScreen: React.FC<Props> = ({
                   onPointerUp={handleBubblePointerUp}
                   onPointerCancel={handleBubblePointerUp}
                   onContextMenu={e => {
+                    if (multiSelectMode) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    setActiveMenuPlacement(computeMenuPlacement(e.currentTarget as HTMLElement));
-                    setActiveMenuMsgId(msg.id);
+                    openContextMenuForMsg(msg.id, e.clientX, e.clientY, e.currentTarget as HTMLElement);
                   }}
                 >
+                  {multiSelectMode && (
+                    <div
+                      className={`mt-1 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                        isMsgSelected
+                          ? 'bg-sky-500 border-sky-500 text-white'
+                          : 'border-slate-300 bg-white/75 text-transparent'
+                      }`}
+                    >
+                      <Check className="w-3 h-3 stroke-[3]" />
+                    </div>
+                  )}
+                  <div className="flex-1 min-w-0">
                   {groupThoughtNode}
 
                   {msg.quote && (
@@ -1532,135 +1875,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {showMenu && (
-                    <div
-                      onPointerDown={e => e.stopPropagation()}
-                      className={`mt-2 min-w-[232px] max-w-[264px] rounded-2xl border border-white/15 bg-slate-900/88 backdrop-blur-2xl shadow-[0_14px_38px_rgba(15,23,42,0.42)] p-1.5 text-white animate-fade-in z-30 grid grid-cols-4 gap-0.5 ${
-                        isUser ? 'ml-auto' : ''
-                      }`}
-                    >
-                      {!isSystem && isTranslatableForeignText(cleanMsgContent, senderChar?.voiceLanguage) && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            void handleToggleTranslateMessage(msg, senderChar?.voiceLanguage);
-                          }}
-                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-emerald-300 transition-colors cursor-pointer"
-                        >
-                          <Languages className="w-3.5 h-3.5" />
-                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏译文' : '翻译'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setQuoteTarget({
-                            id: msg.id,
-                            senderName: displayName,
-                            content: cleanMsgContent,
-                          });
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
-                      >
-                        <Reply className="w-3.5 h-3.5" />
-                        <span>引用</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          const targetCharId = senderChar?.id || members[0]?.id;
-                          if (targetCharId) {
-                            onAddMemoryForChar(targetCharId, `[群聊·${group.name}] ${cleanMsgContent}`, '重要事件');
-                          }
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
-                      >
-                        <Bookmark className="w-3.5 h-3.5" />
-                        <span>存记忆</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          onAddFavorite(msg);
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-pink-300 transition-colors cursor-pointer"
-                      >
-                        <Star className="w-3.5 h-3.5" />
-                        <span>收藏</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          const sel = window.getSelection()?.toString()?.trim();
-                          void copyTextToClipboard(sel || cleanMsgContent);
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>复制</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          setSelectTextModalContent(cleanMsgContent);
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
-                      >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>选字</span>
-                      </button>
-                      {!isUser && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            handleRegenerateMemberMessage(msg);
-                          }}
-                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
-                        >
-                          <RefreshCw className="w-3.5 h-3.5" />
-                          <span>重写</span>
-                        </button>
-                      )}
-                      {onTruncateAfterMessage && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            onTruncateAfterMessage(msg.id);
-                            setActiveMenuMsgId(null);
-                          }}
-                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-violet-300 transition-colors cursor-pointer"
-                        >
-                          <History className="w-3.5 h-3.5" />
-                          <span>回溯</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          onUpdateMessages(prev => prev.filter(m => m.id !== msg.id));
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-rose-400 transition-colors cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        <span>删除</span>
-                      </button>
-                    </div>
-                  )}
+                  </div>
                 </div>
               </React.Fragment>
             );
@@ -1670,14 +1885,37 @@ export const GroupChatScreen: React.FC<Props> = ({
             <React.Fragment key={msg.id}>
               {timeDividerNode}
               <div
+                onClick={() => {
+                  if (multiSelectMode) toggleMultiSelectMsg(msg.id);
+                }}
                 className={`flex items-start gap-2 relative group ${
                   isUser ? 'flex-row-reverse' : 'flex-row'
+                } ${multiSelectMode ? 'cursor-pointer rounded-2xl px-1 py-0.5' : ''} ${
+                  multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''
                 }`}
               >
+                {multiSelectMode && (
+                  <div
+                    className={`mt-2 w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 transition-colors ${
+                      isMsgSelected
+                        ? 'bg-sky-500 border-sky-500 text-white'
+                        : 'border-slate-300 bg-white/75 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-3 h-3 stroke-[3]" />
+                  </div>
+                )}
+
                 {/* 头像 */}
                 <div
-                  onClick={e => e.stopPropagation()}
-                  onPointerUp={e => handleAvatarPointerUp(e, isUser, senderChar)}
+                  onClick={e => {
+                    if (multiSelectMode) return;
+                    e.stopPropagation();
+                  }}
+                  onPointerUp={e => {
+                    if (multiSelectMode) return;
+                    handleAvatarPointerUp(e, isUser, senderChar);
+                  }}
                   className={`w-9 h-9 rounded-md flex items-center justify-center font-bold text-xs shrink-0 shadow-xs cursor-pointer transition-transform overflow-hidden text-white border border-white/50 ${
                     !isUser && senderChar && pattedCharId === senderChar.id
                       ? 'scale-110 ring-2 ring-pink-300'
@@ -1697,6 +1935,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                 <div
                   className={`max-w-[82%] flex flex-col ${isUser ? 'items-end' : 'items-start'} relative`}
                 onClick={e => {
+                  if (multiSelectMode) return;
                   e.stopPropagation();
                   if (activeMenuMsgId && activeMenuMsgId !== msg.id) {
                     setActiveMenuMsgId(null);
@@ -1707,10 +1946,10 @@ export const GroupChatScreen: React.FC<Props> = ({
                 onPointerUp={handleBubblePointerUp}
                 onPointerCancel={handleBubblePointerUp}
                 onContextMenu={e => {
+                  if (multiSelectMode) return;
                   e.preventDefault();
                   e.stopPropagation();
-                  setActiveMenuPlacement(computeMenuPlacement(e.currentTarget as HTMLElement));
-                  setActiveMenuMsgId(msg.id);
+                  openContextMenuForMsg(msg.id, e.clientX, e.clientY, e.currentTarget as HTMLElement);
                 }}
               >
                 {/* 群成员昵称 */}
@@ -1962,6 +2201,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                 {msg.type === 'image' && msg.imageUrl && (
                   <div
                     onClick={e => {
+                      if (multiSelectMode) return;
                       e.stopPropagation();
                       if (longPressedMsgIdRef.current === msg.id) {
                         longPressedMsgIdRef.current = null;
@@ -1969,7 +2209,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                       }
                       setPreviewImage(msg.imageUrl || null);
                     }}
-                    className="overflow-hidden border border-white/60 shadow-md cursor-pointer hover:opacity-95 transition-opacity max-w-[220px]"
+                    className="overflow-hidden border border-white/75 bg-white/95 shadow-md cursor-pointer hover:opacity-95 transition-opacity w-[204px] max-w-[220px] min-h-[84px]"
                     style={{
                       borderTopLeftRadius: `${bubbleRadius}px`,
                       borderTopRightRadius: `${bubbleRadius}px`,
@@ -1977,7 +2217,11 @@ export const GroupChatScreen: React.FC<Props> = ({
                       borderBottomLeftRadius: `${bubbleRadius}px`,
                     }}
                   >
-                    <img src={msg.imageUrl} alt="Group photo" className="w-full h-auto object-cover max-h-60" />
+                    <img
+                      src={msg.imageUrl}
+                      alt="Group photo"
+                      className="block w-full h-auto min-h-[84px] max-h-60 object-cover bg-white"
+                    />
                   </div>
                 )}
 
@@ -2181,163 +2425,267 @@ export const GroupChatScreen: React.FC<Props> = ({
                   );
                 })()}
 
-                {/* 长按弹出的自适应毛玻璃四宫格悬浮菜单 */}
-                {showMenu && (
-                  <div
-                    onPointerDown={e => e.stopPropagation()}
-                    className={`absolute z-30 ${
-                      activeMenuPlacement === 'bottom' ? 'top-full mt-2' : 'bottom-full mb-2'
-                    } min-w-[232px] max-w-[264px] rounded-2xl border border-white/15 bg-slate-900/88 backdrop-blur-2xl shadow-[0_14px_38px_rgba(15,23,42,0.42)] p-1.5 text-white animate-fade-in grid grid-cols-4 gap-0.5 ${
-                      isUser ? 'right-0' : 'left-0'
-                    }`}
-                  >
-                    {msg.type === 'voice' && (
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          handleToggleTranscript(msg.id);
+                {/* 高德地图定位卡片 */}
+                {msg.type === 'location' && msg.locationData && (() => {
+                  const loc = msg.locationData;
+                  const amapHref = buildAmapMarkerUrl(loc);
+                  const dividerColor = colorWithAlpha(
+                    locationCardStyle.config.borderColor || '#cbd5e1',
+                    Math.max(0.18, locationCardStyle.config.borderOpacity * 0.65)
+                  );
+                  const chipBg = colorWithAlpha(
+                    locationCardStyle.config.bgColor || '#ffffff',
+                    Math.min(0.45, Math.max(0.1, locationCardStyle.config.bgOpacity * 0.4))
+                  );
+                  return (
+                    <div
+                      onPointerDown={e => e.stopPropagation()}
+                      onClick={e => {
+                        if (multiSelectMode) return;
+                        e.stopPropagation();
+                      }}
+                      data-ui-component="chatLocationCard"
+                      className="w-[234px] max-w-[258px] overflow-hidden space-y-2"
+                      style={{
+                        ...locationCardStyle.boxStyle,
+                        color: locationCardStyle.textColor,
+                      }}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start gap-2">
+                          <div className="w-7 h-7 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <MapPin className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold truncate" style={{ color: locationCardStyle.textColor }}>
+                              {loc.name}
+                            </div>
+                            {loc.address && (
+                              <div className="text-[10.5px] opacity-75 line-clamp-2 mt-0.5">{loc.address}</div>
+                            )}
+                          </div>
+                        </div>
+                        {loc.note && (
+                          <div
+                            className="text-[10.5px] opacity-90 rounded-lg px-2 py-1"
+                            style={{ backgroundColor: chipBg }}
+                          >
+                            {loc.note}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className="pt-1.5 flex items-center justify-between gap-2 text-[10.5px]"
+                        style={{
+                          borderTopWidth: '1px',
+                          borderTopStyle: 'solid',
+                          borderTopColor: dividerColor,
                         }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
                       >
-                        <FileText className="w-3.5 h-3.5" />
-                        <span>{msg.transcriptVisible ? '收起文字' : '转文字'}</span>
-                      </button>
-                    )}
+                        <span className="opacity-65 shrink-0">位置卡片</span>
+                        {!multiSelectMode && (
+                          <a
+                            href={amapHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={e => e.stopPropagation()}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          >
+                            <span>高德地图打开</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
-                    {!isSystem &&
-                      (msg.type === 'text' || msg.type === 'voice') &&
-                      isTranslatableForeignText(cleanMsgContent, senderChar?.voiceLanguage) && (
-                        <button
-                          type="button"
-                          onClick={e => {
-                            e.stopPropagation();
-                            void handleToggleTranslateMessage(msg, senderChar?.voiceLanguage);
-                          }}
-                          className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-emerald-300 transition-colors cursor-pointer"
-                        >
-                          <Languages className="w-3.5 h-3.5" />
-                          <span>{msg.showTranslation && msg.translatedContent ? '隐藏译文' : '翻译'}</span>
-                        </button>
-                      )}
-
-                    <button
-                      type="button"
+                {/* 高德行程路线导航卡片 */}
+                {msg.type === 'amap_route' && msg.routeData && (() => {
+                  const rd = msg.routeData;
+                  const amapNavHref = buildAmapDirectionUrl(rd);
+                  const dividerColor = colorWithAlpha(
+                    locationCardStyle.config.borderColor || '#cbd5e1',
+                    Math.max(0.18, locationCardStyle.config.borderOpacity * 0.65)
+                  );
+                  const chipBg = colorWithAlpha(
+                    locationCardStyle.config.bgColor || '#ffffff',
+                    Math.min(0.45, Math.max(0.1, locationCardStyle.config.bgOpacity * 0.4))
+                  );
+                  const distText =
+                    typeof rd.distanceMeters === 'number'
+                      ? rd.distanceMeters >= 1000
+                        ? `${(rd.distanceMeters / 1000).toFixed(1)} 公里`
+                        : `${rd.distanceMeters} 米`
+                      : rd.distanceText || null;
+                  const durText =
+                    typeof rd.durationSeconds === 'number'
+                      ? `${Math.max(1, Math.round(rd.durationSeconds / 60))} 分钟`
+                      : rd.durationText || null;
+                  const noteText = rd.note || rd.summary;
+                  const modeLabel = rd.mode === 'walking' ? '步行' : rd.mode === 'transit' ? '公交地铁' : '驾车';
+                  return (
+                    <div
+                      onPointerDown={e => e.stopPropagation()}
                       onClick={e => {
+                        if (multiSelectMode) return;
                         e.stopPropagation();
-                        setQuoteTarget({
-                          id: msg.id,
-                          senderName: displayName,
-                          content: cleanMsgContent,
-                        });
-                        setActiveMenuMsgId(null);
                       }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
-                    >
-                      <Reply className="w-3.5 h-3.5" />
-                      <span>引用</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        const targetCharId = senderChar?.id || members[0]?.id;
-                        if (targetCharId) {
-                          onAddMemoryForChar(targetCharId, `[群聊·${group.name}] ${cleanMsgContent}`, '重要事件');
-                        }
-                        setActiveMenuMsgId(null);
+                      data-ui-component="chatLocationCard"
+                      className="w-[244px] max-w-[266px] overflow-hidden space-y-2"
+                      style={{
+                        ...locationCardStyle.boxStyle,
+                        color: locationCardStyle.textColor,
                       }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-amber-300 transition-colors cursor-pointer"
                     >
-                      <Bookmark className="w-3.5 h-3.5" />
-                      <span>存记忆</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        onAddFavorite(msg);
-                        setActiveMenuMsgId(null);
-                      }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-pink-300 transition-colors cursor-pointer"
-                    >
-                      <Star className="w-3.5 h-3.5" />
-                      <span>收藏</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        const sel = window.getSelection()?.toString()?.trim();
-                        void copyTextToClipboard(sel || cleanMsgContent);
-                        setActiveMenuMsgId(null);
-                      }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>复制</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={e => {
-                        e.stopPropagation();
-                        setSelectTextModalContent(cleanMsgContent);
-                        setActiveMenuMsgId(null);
-                      }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-cyan-300 transition-colors cursor-pointer"
-                    >
-                      <FileText className="w-3.5 h-3.5" />
-                      <span>选字</span>
-                    </button>
-
-                    {!isUser && (msg.type === 'text' || msg.type === 'voice') && (
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          handleRegenerateMemberMessage(msg);
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-xl bg-sky-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                            <Navigation className="w-3.5 h-3.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-[10px] font-semibold text-sky-600">{modeLabel}行程规划</div>
+                            <div className="text-xs font-bold truncate" style={{ color: locationCardStyle.textColor }}>
+                              {rd.origin} → {rd.destination}
+                            </div>
+                          </div>
+                        </div>
+                        {(distText || durText) && (
+                          <div className="flex items-center gap-2 text-[10.5px] font-mono opacity-80">
+                            {distText && <span>全程 {distText}</span>}
+                            {durText && <span>约 {durText}</span>}
+                          </div>
+                        )}
+                        {noteText && (
+                          <div
+                            className="text-[10.5px] opacity-90 rounded-lg px-2 py-1 leading-relaxed"
+                            style={{ backgroundColor: chipBg }}
+                          >
+                            {noteText}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className="pt-1.5 flex items-center justify-between gap-2 text-[10.5px]"
+                        style={{
+                          borderTopWidth: '1px',
+                          borderTopStyle: 'solid',
+                          borderTopColor: dividerColor,
                         }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-sky-300 transition-colors cursor-pointer"
                       >
-                        <RefreshCw className="w-3.5 h-3.5" />
-                        <span>重说</span>
-                      </button>
-                    )}
+                        <span className="opacity-65 shrink-0">高德行程导航</span>
+                        {!multiSelectMode && (
+                          <a
+                            href={amapNavHref}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={e => e.stopPropagation()}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          >
+                            <span>高德导航</span>
+                            <ExternalLink className="w-2.5 h-2.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
-                    {onTruncateAfterMessage && (
-                      <button
-                        type="button"
-                        onClick={e => {
-                          e.stopPropagation();
-                          onTruncateAfterMessage(msg.id);
-                          setActiveMenuMsgId(null);
-                        }}
-                        className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-violet-300 transition-colors cursor-pointer"
-                        title="保留至这条消息，删除之后的后续消息"
-                      >
-                        <History className="w-3.5 h-3.5" />
-                        <span>回溯</span>
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
+                {/* 实时天气卡片 */}
+                {msg.type === 'weather' && msg.weatherData && (() => {
+                  const w = msg.weatherData;
+                  const dividerColor = colorWithAlpha(
+                    weatherCardStyle.config.borderColor || '#cbd5e1',
+                    Math.max(0.18, weatherCardStyle.config.borderOpacity * 0.65)
+                  );
+                  const chipBg = colorWithAlpha(
+                    weatherCardStyle.config.bgColor || '#ffffff',
+                    Math.min(0.45, Math.max(0.1, weatherCardStyle.config.bgOpacity * 0.4))
+                  );
+                  return (
+                    <div
+                      onPointerDown={e => e.stopPropagation()}
                       onClick={e => {
+                        if (multiSelectMode) return;
                         e.stopPropagation();
-                        onUpdateMessages(prev => prev.filter(m => m.id !== msg.id));
-                        setActiveMenuMsgId(null);
                       }}
-                      className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-rose-400 transition-colors cursor-pointer"
+                      data-ui-component="chatWeatherCard"
+                      className="w-[238px] max-w-[260px] overflow-hidden space-y-2"
+                      style={{
+                        ...weatherCardStyle.boxStyle,
+                        color: weatherCardStyle.textColor,
+                      }}
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>删除</span>
-                    </button>
-                  </div>
-                )}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <div className="w-7 h-7 rounded-xl bg-sky-500 text-white flex items-center justify-center shrink-0 shadow-xs">
+                              <CloudSun className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate" style={{ color: weatherCardStyle.textColor }}>
+                                {w.city}
+                              </div>
+                              <div className="text-[10.5px] text-sky-600 font-medium">
+                                {w.condition}{w.aqi ? ` · 空气${w.aqi}` : ''}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-2xl font-bold font-mono tabular-nums shrink-0" style={{ color: weatherCardStyle.textColor }}>
+                            {w.condition === '查询中...' ? '--' : `${w.tempC}°`}
+                          </div>
+                        </div>
+                        {w.condition !== '查询中...' && (
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] opacity-80">
+                            {w.tempMin !== undefined && w.tempMax !== undefined && (
+                              <span>{w.tempMin}~{w.tempMax}°C</span>
+                            )}
+                            {w.feelsLikeC !== undefined && <span>体感 {w.feelsLikeC}°C</span>}
+                            {w.humidity !== undefined && <span>湿度 {w.humidity}%</span>}
+                            {w.windText ? (
+                              <span>{w.windText}</span>
+                            ) : (
+                              w.windKmh !== undefined && <span>风速 {w.windKmh}km/h</span>
+                            )}
+                          </div>
+                        )}
+                        {w.forecast && w.forecast.length > 0 && (
+                          <div
+                            className="pt-1.5 grid grid-cols-3 gap-1 text-[10px]"
+                            style={{
+                              borderTopWidth: '1px',
+                              borderTopStyle: 'solid',
+                              borderTopColor: dividerColor,
+                            }}
+                          >
+                            {w.forecast.slice(0, 3).map(f => (
+                              <div
+                                key={f.date}
+                                className="rounded-lg px-1.5 py-1 text-center"
+                                style={{ backgroundColor: chipBg }}
+                              >
+                                <div className="text-[9.5px] opacity-65">{f.date.slice(5)}</div>
+                                <div className="font-medium truncate">{f.condition}</div>
+                                <div className="font-mono text-[9.5px] opacity-85">{f.minC}~{f.maxC}°</div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                      <div
+                        className="pt-1.5 flex items-center justify-between text-[10px] opacity-65"
+                        style={{
+                          borderTopWidth: '1px',
+                          borderTopStyle: 'solid',
+                          borderTopColor: dividerColor,
+                        }}
+                      >
+                        <span>实时天气</span>
+                        <span>{w.source || '中国天气'}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </div>
             </React.Fragment>
@@ -2373,8 +2721,47 @@ export const GroupChatScreen: React.FC<Props> = ({
         )}
       </div>
 
-      {/* 底部极简无框悬浮输入区（为底部悬浮导航胶囊预留安全空间） */}
+      {/* 底部极简无框悬浮输入区 / 多选操作栏 */}
       <div className="z-20 relative shrink-0 bg-transparent pb-[58px]">
+        {multiSelectMode ? (
+          <div className="mx-3 mb-2 px-3 py-2.5 rounded-2xl flex items-center justify-between gap-2 shadow-lg animate-fade-in" style={inputBarStyle.surfaceStyle}>
+            <span className="text-xs font-semibold pl-1" style={{ color: inputBarStyle.textColor }}>
+              已选 {selectedMsgIds.size} 条
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={selectedMsgIds.size === 0}
+                onClick={handleBatchFavoriteSelected}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 cursor-pointer"
+              >
+                <Star className="w-3.5 h-3.5" />
+                <span>收藏</span>
+              </button>
+              <button
+                type="button"
+                disabled={selectedMsgIds.size === 0}
+                onClick={handleBatchDeleteSelected}
+                className="px-3 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiSelectMode(false);
+                  setSelectedMsgIds(new Set());
+                }}
+                className="px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer"
+                style={inputBarStyle.pillButtonStyle}
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
         {/* SillyTavern 快捷回复条 (Quick Replies) */}
         {!voiceModeOpen && (() => {
           const enabledQRs = (state.apiConfig.quickReplies || []).filter(
@@ -2904,7 +3291,38 @@ export const GroupChatScreen: React.FC<Props> = ({
               </div>
               <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>群成员管理</span>
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                setAmapSearchError(null);
+                setAmapLocationModalOpen(true);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <MapPin className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>发送定位</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                setWeatherError(null);
+                setWeatherModalOpen(true);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <CloudSun className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>查天气</span>
+            </button>
           </div>
+        )}
+          </>
         )}
       </div>
 
@@ -3055,6 +3473,432 @@ export const GroupChatScreen: React.FC<Props> = ({
                 复制全文
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* 视口安全定位悬浮长按菜单（支持 chatContextMenu 外观自定义） */}
+      {menuState && (() => {
+        const menuMsg = displayedMessages.find(m => m.id === menuState.msgId);
+        if (!menuMsg) return null;
+        const isMenuUser = menuMsg.sender === 'user';
+        const isMenuSystem = menuMsg.sender === 'system';
+        const senderChar = !isMenuUser
+          ? characters.find(c => c.id === (menuMsg.senderCharacterId || menuMsg.characterId))
+          : undefined;
+        const displayName = isMenuUser ? userName : senderChar?.name || menuMsg.senderName || '群友';
+        const cleanMenuText =
+          !isMenuUser && !isMenuSystem
+            ? sanitizeLeakedPromptTags(menuMsg.content, true) || menuMsg.content
+            : menuMsg.content;
+
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 844;
+        const menuWidth = 256;
+        const menuHeight = 148;
+        const clampedLeft = Math.max(8, Math.min(vw - menuWidth - 8, menuState.x - menuWidth / 2));
+        const preferAbove = menuState.y > vh * 0.45;
+        const rawTop = preferAbove ? menuState.y - menuHeight - 14 : menuState.y + 18;
+        const clampedTop = Math.max(56, Math.min(vh - menuHeight - 72, rawTop));
+
+        return (
+          <div onClick={() => setMenuState(null)} className="fixed inset-0 z-[60]">
+            <div
+              data-ui-component="chatContextMenu"
+              onClick={e => e.stopPropagation()}
+              onPointerDown={e => e.stopPropagation()}
+              className="fixed w-[256px] p-1.5 shadow-[0_14px_38px_rgba(15,23,42,0.42)] animate-fade-in grid grid-cols-4 gap-0.5"
+              style={{
+                left: `${clampedLeft}px`,
+                top: `${clampedTop}px`,
+                ...contextMenuStyle.boxStyle,
+                color: contextMenuStyle.textColor,
+              }}
+            >
+              {menuMsg.type === 'voice' && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    handleToggleTranscript(menuMsg.id);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{menuMsg.transcriptVisible ? '收起文字' : '转文字'}</span>
+                </button>
+              )}
+
+              {!isMenuSystem &&
+                (menuMsg.type === 'text' || menuMsg.type === 'voice') &&
+                isTranslatableForeignText(cleanMenuText, senderChar?.voiceLanguage) && (
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      void handleToggleTranslateMessage(menuMsg, senderChar?.voiceLanguage);
+                    }}
+                    className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                  >
+                    <Languages className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{menuMsg.showTranslation && menuMsg.translatedContent ? '隐藏译文' : '翻译'}</span>
+                  </button>
+                )}
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  setQuoteTarget({
+                    id: menuMsg.id,
+                    senderName: displayName,
+                    content: cleanMenuText,
+                  });
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <Reply className="w-3.5 h-3.5" />
+                <span>引用</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  const targetCharId = senderChar?.id || members[0]?.id;
+                  if (targetCharId) {
+                    onAddMemoryForChar(targetCharId, `[群聊·${group.name}] ${cleanMenuText}`, '重要事件');
+                  }
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <Bookmark className="w-3.5 h-3.5 text-amber-400" />
+                <span>存记忆</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  onAddFavorite(menuMsg);
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <Star className="w-3.5 h-3.5 text-pink-400" />
+                <span>收藏</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  const sel = window.getSelection()?.toString()?.trim();
+                  void copyTextToClipboard(sel || cleanMenuText);
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>复制</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  setSelectTextModalContent(cleanMenuText);
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <FileText className="w-3.5 h-3.5 text-cyan-400" />
+                <span>选字</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  handleEnterMultiSelect(menuMsg.id);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+              >
+                <CheckSquare className="w-3.5 h-3.5 text-indigo-400" />
+                <span>多选</span>
+              </button>
+
+              {!isMenuUser && (menuMsg.type === 'text' || menuMsg.type === 'voice') && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    handleRegenerateMemberMessage(menuMsg);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-400" />
+                  <span>重说</span>
+                </button>
+              )}
+
+              {onTruncateAfterMessage && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    onTruncateAfterMessage(menuMsg.id);
+                    setMenuState(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                >
+                  <History className="w-3.5 h-3.5 text-violet-400" />
+                  <span>回溯</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  onUpdateMessages(prev => prev.filter(m => m.id !== menuMsg.id));
+                  setMenuState(null);
+                }}
+                className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium text-rose-400 transition-colors cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>删除</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* 群聊发送定位弹窗 */}
+      {amapLocationModalOpen && (
+        <div
+          onClick={() => setAmapLocationModalOpen(false)}
+          className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-emerald-600" />
+                <span>发送定位到群聊</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAmapLocationModalOpen(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={amapCity}
+                onChange={e => setAmapCity(e.target.value)}
+                placeholder="城市(选填)"
+                className="w-20 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
+              />
+              <input
+                type="text"
+                value={amapQuery}
+                onChange={e => setAmapQuery(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') void handleSearchAmap();
+                }}
+                placeholder="搜地点、餐厅、景点或手动输入地点名..."
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
+              />
+              <button
+                type="button"
+                disabled={amapSearching || !amapQuery.trim()}
+                onClick={() => void handleSearchAmap()}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
+              >
+                {amapSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>搜</span>
+              </button>
+            </div>
+
+            <input
+              type="text"
+              value={amapCustomNote}
+              onChange={e => setAmapCustomNote(e.target.value)}
+              placeholder="附言（如：约好在这里集合！）"
+              className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-700 outline-none focus:border-emerald-400"
+            />
+
+            {amapSearchError && (
+              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
+                {amapSearchError}
+              </div>
+            )}
+
+            <div className="flex-1 overflow-y-auto space-y-1.5 max-h-56">
+              {amapResults.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() =>
+                    void handleSendUserLocation({
+                      name: item.name,
+                      address: item.address,
+                      city: item.cityname,
+                      lat: item.lat,
+                      lng: item.lng,
+                    })
+                  }
+                  className="w-full text-left px-3 py-2 rounded-2xl border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-colors cursor-pointer"
+                >
+                  <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
+                  <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                    {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '点击发送该定位'}
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {amapQuery.trim() && (
+              <button
+                type="button"
+                onClick={() =>
+                  void handleSendUserLocation({
+                    name: amapQuery.trim(),
+                    city: amapCity.trim() || undefined,
+                  })
+                }
+                className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                直接发送地点「{amapQuery.trim()}」
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 群聊实时查天气弹窗 */}
+      {weatherModalOpen && (
+        <div
+          onClick={() => setWeatherModalOpen(false)}
+          className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+          >
+            <div className="flex items-center justify-between">
+              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                <CloudSun className="w-4 h-4 text-sky-600" />
+                <span>实时天气查询</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWeatherModalOpen(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                value={weatherCityInput}
+                onChange={e => setWeatherCityInput(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') void handleQueryWeather();
+                }}
+                placeholder="输入城市名（如 北京、上海、广州、东京）"
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-sky-400"
+              />
+              <button
+                type="button"
+                disabled={weatherLoading || !weatherCityInput.trim()}
+                onClick={() => void handleQueryWeather()}
+                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
+              >
+                {weatherLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                <span>查询</span>
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {['北京', '上海', '广州', '深圳', '杭州', '成都', '香港'].map(city => (
+                <button
+                  key={city}
+                  type="button"
+                  onClick={() => {
+                    setWeatherCityInput(city);
+                    void handleQueryWeather(city);
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 text-[11px] text-slate-700 hover:text-sky-700 cursor-pointer"
+                >
+                  {city}
+                </button>
+              ))}
+            </div>
+
+            {weatherError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
+                {weatherError}
+              </div>
+            )}
+
+            {weatherPreview && (
+              <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{weatherPreview.city}</div>
+                    <div className="text-xs text-sky-700 font-medium mt-0.5">
+                      {weatherPreview.condition}{weatherPreview.aqi ? ` · 空气${weatherPreview.aqi}` : ''}
+                    </div>
+                  </div>
+                  <div className="text-3xl font-bold font-mono tabular-nums text-slate-900">
+                    {weatherPreview.tempC}°C
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600">
+                  {weatherPreview.tempMin !== undefined && weatherPreview.tempMax !== undefined && (
+                    <span>今日 {weatherPreview.tempMin}~{weatherPreview.tempMax}°C</span>
+                  )}
+                  {weatherPreview.feelsLikeC !== undefined && <span>体感 {weatherPreview.feelsLikeC}°C</span>}
+                  {weatherPreview.humidity !== undefined && <span>湿度 {weatherPreview.humidity}%</span>}
+                  {weatherPreview.windText ? (
+                    <span>{weatherPreview.windText}</span>
+                  ) : (
+                    weatherPreview.windKmh !== undefined && <span>风速 {weatherPreview.windKmh}km/h</span>
+                  )}
+                  {weatherPreview.source && <span>来源：{weatherPreview.source}</span>}
+                </div>
+                {weatherPreview.forecast && weatherPreview.forecast.length > 0 && (
+                  <div className="grid grid-cols-3 gap-1.5 pt-1">
+                    {weatherPreview.forecast.slice(0, 3).map(f => (
+                      <div key={f.date} className="bg-white/85 rounded-xl px-2 py-1.5 text-center text-[10.5px]">
+                        <div className="text-slate-400 text-[10px]">{f.date.slice(5)}</div>
+                        <div className="font-medium text-slate-800 truncate">{f.condition}</div>
+                        <div className="font-mono text-slate-600">{f.minC}~{f.maxC}°</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void handleSendWeatherCard(weatherPreview)}
+                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  发送天气卡片到群聊
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

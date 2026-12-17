@@ -1213,6 +1213,16 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         t2aUrl += `${t2aUrl.includes('?') ? '&' : '?'}GroupId=${encodeURIComponent(String(groupId).trim())}`;
       }
 
+      let appliedBoost = normalizeMinimaxLanguageBoost(languageBoost);
+      const isCantonese = appliedBoost === 'Chinese,Yue';
+      const normalizedText = isCantonese
+        ? cleanText
+            .replace(/…+|\.{3,}/g, '，')
+            .replace(/[~～]{2,}/g, '～')
+            .replace(/\s{2,}/g, ' ')
+            .trim()
+        : cleanText;
+
       const targetVoiceId = String(voiceId || 'male-qn-qingse').trim() || 'male-qn-qingse';
       const voiceSetting: Record<string, unknown> = {
         voice_id: targetVoiceId,
@@ -1220,13 +1230,17 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         vol: typeof vol === 'number' ? vol : 1.0,
         pitch: typeof pitch === 'number' ? pitch : 0,
       };
-      if (emotion && String(emotion).trim() && String(emotion).trim() !== 'auto') {
-        voiceSetting.emotion = String(emotion).trim();
+      const rawEmotion = String(emotion || '').trim();
+      if (rawEmotion && rawEmotion !== 'auto') {
+        voiceSetting.emotion = rawEmotion;
+      } else if (isCantonese) {
+        // 粤语下开启“自动情绪”常导致部分字拖音过长，默认收敛为平稳自然语气
+        voiceSetting.emotion = 'neutral';
       }
 
       const payload: Record<string, unknown> = {
         model: String(model || 'speech-02-hd').trim(),
-        text: cleanText,
+        text: normalizedText || cleanText,
         stream: false,
         voice_setting: voiceSetting,
         audio_setting: {
@@ -1236,7 +1250,6 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
           channel: 1,
         },
       };
-      let appliedBoost = normalizeMinimaxLanguageBoost(languageBoost);
       if (appliedBoost) {
         payload.language_boost = appliedBoost;
       }
@@ -1270,16 +1283,29 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       const isFailed = (r: typeof result) =>
         !r.apiRes.ok || Boolean(r.data?.base_resp && r.data.base_resp.status_code !== 0);
 
-      // 若部分老旧模型或第三方中转不支持 language_boost，自动去掉该字段重发一次避免整条语音失败
-      if (isFailed(result) && payload.language_boost) {
+      // 若部分模型或中转拒绝 neutral 情绪或 language_boost，自动剥离兼容字段重发一次
+      if (isFailed(result) && (voiceSetting.emotion === 'neutral' || payload.language_boost)) {
         const rawErr = String(
           result.data?.base_resp?.status_msg || result.data?.error?.message || ''
         ).toLowerCase();
+        if (voiceSetting.emotion === 'neutral' && rawErr.includes('emotion')) {
+          const retryNoEmotion = {
+            ...payload,
+            voice_setting: { ...voiceSetting },
+          };
+          delete (retryNoEmotion.voice_setting as Record<string, unknown>).emotion;
+          const retryRes = await invokeMinimax(retryNoEmotion);
+          if (retryRes.data && !isFailed(retryRes)) {
+            result = retryRes;
+          }
+        }
         if (
-          rawErr.includes('language_boost') ||
-          rawErr.includes('language') ||
-          rawErr.includes('invalid param') ||
-          rawErr.includes('unsupported')
+          isFailed(result) &&
+          payload.language_boost &&
+          (rawErr.includes('language_boost') ||
+            rawErr.includes('language') ||
+            rawErr.includes('invalid param') ||
+            rawErr.includes('unsupported'))
         ) {
           const fallbackPayload = { ...payload };
           delete fallbackPayload.language_boost;
@@ -1344,7 +1370,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
   // 5.5 MiniMax 音乐/唱歌生成代理 (/v1/music_generation)
   app.post('/api/tts/minimax/sing', async (req, res) => {
     try {
-      const { lyrics, stylePrompt, apiKey, groupId, endpoint, musicModel, voiceId } = req.body || {};
+      const { lyrics, stylePrompt, apiKey, groupId, endpoint, musicModel, model, voiceId, languageBoost } = req.body || {};
       const cleanLyrics = String(lyrics || '').trim();
       if (!cleanLyrics) {
         return res.status(400).json({ error: '歌词内容不能为空' });
@@ -1382,37 +1408,68 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       const data = await apiRes.json().catch(() => ({}));
       if (!apiRes.ok || (data.base_resp && data.base_resp.status_code !== 0)) {
         const errMsg = data.base_resp?.status_msg || data.error?.message || `HTTP ${apiRes.status}`;
-        // 若账号暂未开通 music_generation，回退到 t2a_v2 轻声吟唱朗读并标注原因 header
+        // 若账号暂未开通 music_generation，回退到 t2a_v2 轻声吟唱朗读，并保留角色语种 (language_boost) 与已选语音模型
         let t2aUrl = endpoint && String(endpoint).includes('/t2a') ? String(endpoint).trim() : `${host}/v1/t2a_v2`;
         if (groupId && !t2aUrl.includes('GroupId=')) {
           t2aUrl += `${t2aUrl.includes('?') ? '&' : '?'}GroupId=${encodeURIComponent(String(groupId).trim())}`;
         }
-        const fallbackRes = await fetch(t2aUrl, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${String(apiKey).trim()}`,
-          },
-          body: JSON.stringify({
-            model: 'speech-02-hd',
-            text: cleanLyrics.replace(/\n+/g, '，'),
-            stream: false,
-            voice_setting: {
-              voice_id: String(voiceId || 'male-qn-qingse').trim(),
-              speed: 0.9,
-              vol: 1.0,
-              pitch: 0,
-              emotion: 'happy',
+        const appliedBoost = normalizeMinimaxLanguageBoost(languageBoost);
+        const fbVoiceSetting: Record<string, unknown> = {
+          voice_id: String(voiceId || 'male-qn-qingse').trim(),
+          speed: 0.94,
+          vol: 1.0,
+          pitch: 0,
+        };
+        if (appliedBoost === 'Chinese,Yue') {
+          fbVoiceSetting.emotion = 'neutral';
+        }
+        const fbPayload: Record<string, unknown> = {
+          model: String(model || 'speech-02-hd').trim(),
+          text: cleanLyrics.replace(/\n+/g, '，'),
+          stream: false,
+          voice_setting: fbVoiceSetting,
+          audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
+        };
+        if (appliedBoost) {
+          fbPayload.language_boost = appliedBoost;
+        }
+        const invokeFb = async (bodyObj: Record<string, unknown>) => {
+          const r = await fetch(t2aUrl, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${String(apiKey).trim()}`,
             },
-            audio_setting: { sample_rate: 32000, bitrate: 128000, format: 'mp3', channel: 1 },
-          }),
-        });
-        const fbData = await fallbackRes.json().catch(() => ({}));
-        if (fallbackRes.ok && fbData.data?.audio && typeof fbData.data.audio === 'string') {
-          res.setHeader('Content-Type', 'audio/mpeg');
+            body: JSON.stringify(bodyObj),
+          });
+          const j = await r.json().catch(() => ({} as Record<string, any>));
+          return { r, j };
+        };
+        let fb = await invokeFb(fbPayload);
+        if ((!fb.r.ok || (fb.j?.base_resp && fb.j.base_resp.status_code !== 0)) && fbPayload.language_boost) {
+          const retryObj = { ...fbPayload };
+          delete retryObj.language_boost;
+          fb = await invokeFb(retryObj);
+        }
+        const fbAudio = fb.j?.data?.audio || fb.j?.data?.audio_file || fb.j?.audio_file?.download_url || fb.j?.audio_url;
+        if (fb.r.ok && typeof fbAudio === 'string' && fbAudio.length > 0) {
           res.setHeader('X-MiniMax-Sing-Fallback', encodeURIComponent(errMsg));
+          if (appliedBoost) {
+            res.setHeader('X-TTS-Lang-Boost', appliedBoost);
+          }
           res.setHeader('Cache-Control', 'no-store');
-          return res.send(Buffer.from(fbData.data.audio, 'hex'));
+          if (/^https?:\/\//i.test(fbAudio)) {
+            const dl = await fetch(fbAudio);
+            if (dl.ok) {
+              res.setHeader('Content-Type', dl.headers.get('content-type') || 'audio/mpeg');
+              return res.send(Buffer.from(await dl.arrayBuffer()));
+            }
+          } else {
+            const cleaned = fbAudio.replace(/^data:audio\/[a-z0-9.+-]+;base64,/i, '').trim();
+            const isHex = cleaned.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(cleaned.slice(0, 128));
+            res.setHeader('Content-Type', 'audio/mpeg');
+            return res.send(Buffer.from(cleaned, isHex ? 'hex' : 'base64'));
+          }
         }
         return res.status(apiRes.ok ? 400 : apiRes.status).json({ error: `MiniMax 唱歌生成失败: ${errMsg}` });
       }
@@ -2358,6 +2415,613 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(502).json({ error: `音频代理异常: ${msg}` });
+    }
+  });
+
+  // 8. 中国实时天气查询代理 (高德天气 / 腾讯天气 / 中国气象多源联动)
+  app.get('/api/weather', async (req, res) => {
+    const rawCity = String(req.query.city || '').trim();
+    const amapKey = String(req.query.amapKey || '').trim();
+    if (!rawCity) {
+      return res.status(400).json({ error: '请输入要查询的城市名' });
+    }
+    const cleanCityQuery = rawCity.replace(/[市省区县]$/g, '') || rawCity;
+    const chinaToday = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
+
+    try {
+      // 1) 如果填写了高德 Key，优先查高德实时天气 + 预报
+      if (amapKey) {
+        try {
+          const [liveRes, allRes] = await Promise.all([
+            fetch(
+              `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(rawCity)}&extensions=base`
+            ),
+            fetch(
+              `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(rawCity)}&extensions=all`
+            ),
+          ]);
+          const liveJson = (await liveRes.json().catch(() => ({}))) as {
+            status?: string;
+            lives?: Array<{
+              city?: string;
+              weather?: string;
+              temperature?: string;
+              humidity?: string;
+              winddirection?: string;
+              windpower?: string;
+            }>;
+          };
+          const allJson = (await allRes.json().catch(() => ({}))) as {
+            status?: string;
+            forecasts?: Array<{
+              city?: string;
+              casts?: Array<{
+                date?: string;
+                dayweather?: string;
+                nightweather?: string;
+                daytemp?: string;
+                nighttemp?: string;
+              }>;
+            }>;
+          };
+          const live = liveJson.status === '1' ? liveJson.lives?.[0] : undefined;
+          const casts = allJson.status === '1' ? allJson.forecasts?.[0]?.casts || [] : [];
+          if (live && live.temperature !== undefined) {
+            const forecast = casts.slice(0, 3).map(c => ({
+              date: String(c.date || ''),
+              condition: String(c.dayweather || c.nightweather || live.weather || '晴'),
+              minC: Math.round(Number(c.nighttemp ?? live.temperature ?? 0)),
+              maxC: Math.round(Number(c.daytemp ?? live.temperature ?? 0)),
+            }));
+            const windText =
+              live.winddirection || live.windpower
+                ? `${live.winddirection || ''}风${live.windpower ? ` ${live.windpower}级` : ''}`.replace('风风', '风')
+                : undefined;
+            return res.json({
+              ok: true,
+              weather: {
+                city: live.city || rawCity,
+                condition: live.weather || '晴',
+                tempC: Math.round(Number(live.temperature)),
+                humidity: Number.isFinite(Number(live.humidity)) ? Math.round(Number(live.humidity)) : undefined,
+                windText,
+                tempMin: forecast[0]?.minC,
+                tempMax: forecast[0]?.maxC,
+                source: '高德天气',
+                forecast,
+                queriedAt: Date.now(),
+              },
+            });
+          }
+        } catch {
+          // fall through to Tencent Weather
+        }
+      }
+
+      // 2) 腾讯天气（国内城市与区县精确实况 + 空气质量 + 预报，免 Key）
+      try {
+        const cityRes = await fetch(
+          `https://wis.qq.com/city/like?source=pc&city=${encodeURIComponent(cleanCityQuery)}`,
+          { headers: { Referer: 'https://tianqi.qq.com/' } }
+        );
+        const cityJson = (await cityRes.json().catch(() => ({}))) as {
+          status?: number;
+          data?: Record<string, string>;
+        };
+        const entries = Object.values(cityJson.data || {});
+        if (cityJson.status === 200 && entries.length > 0) {
+          const picked =
+            entries.find(v => v.split(',').some(p => p.trim() === cleanCityQuery || p.trim() === rawCity)) ||
+            entries[0];
+          const [province, city, county] = picked.split(',').map(s => s.trim());
+          if (province && city) {
+            const qqQs = new URLSearchParams({
+              source: 'xw',
+              weather_type: 'observe|forecast_24h|air',
+              province,
+              city,
+            });
+            if (county) qqQs.set('county', county);
+            const qqRes = await fetch(`https://wis.qq.com/weather/common?${qqQs.toString()}`, {
+              headers: { Referer: 'https://tianqi.qq.com/' },
+            });
+            const qqJson = (await qqRes.json().catch(() => ({}))) as {
+              status?: number;
+              data?: {
+                observe?: {
+                  degree?: string;
+                  weather?: string;
+                  humidity?: string;
+                  wind_direction_name?: string;
+                  wind_power?: string;
+                };
+                air?: {
+                  aqi?: number;
+                  aqi_name?: string;
+                };
+                forecast_24h?: Record<
+                  string,
+                  {
+                    time?: string;
+                    day_weather?: string;
+                    night_weather?: string;
+                    min_degree?: string;
+                    max_degree?: string;
+                  }
+                >;
+              };
+            };
+            const obs = qqJson.data?.observe;
+            if (qqJson.status === 200 && obs && obs.degree !== undefined) {
+              const allDays = Object.values(qqJson.data?.forecast_24h || {}).filter(d => d && d.time);
+              const upcoming = allDays.filter(d => String(d.time) >= chinaToday);
+              const fcList = (upcoming.length > 0 ? upcoming : allDays).slice(0, 3);
+              const forecast = fcList.map(d => ({
+                date: String(d.time || ''),
+                condition: String(d.day_weather || d.night_weather || obs.weather || '晴'),
+                minC: Math.round(Number(d.min_degree ?? obs.degree ?? 0)),
+                maxC: Math.round(Number(d.max_degree ?? obs.degree ?? 0)),
+              }));
+              const windText =
+                obs.wind_direction_name || obs.wind_power
+                  ? `${obs.wind_direction_name || ''}${obs.wind_power ? ` ${obs.wind_power}级` : ''}`.trim()
+                  : undefined;
+              const airInfo = qqJson.data?.air;
+              const aqiStr =
+                airInfo && airInfo.aqi_name
+                  ? `${airInfo.aqi_name}${typeof airInfo.aqi === 'number' ? ` ${airInfo.aqi}` : ''}`
+                  : undefined;
+              return res.json({
+                ok: true,
+                weather: {
+                  city: county || city || rawCity,
+                  condition: String(obs.weather || '晴'),
+                  tempC: Math.round(Number(obs.degree)),
+                  humidity: Number.isFinite(Number(obs.humidity)) ? Math.round(Number(obs.humidity)) : undefined,
+                  windText,
+                  aqi: aqiStr,
+                  tempMin: forecast[0]?.minC,
+                  tempMax: forecast[0]?.maxC,
+                  source: '腾讯天气',
+                  forecast,
+                  queriedAt: Date.now(),
+                },
+              });
+            }
+          }
+        }
+      } catch {
+        // fall through to UApiPro China Weather
+      }
+
+      // 3) 中国气象聚合接口 (uapis.cn)
+      try {
+        const uRes = await fetch(
+          `https://uapis.cn/api/v1/misc/weather?city=${encodeURIComponent(cleanCityQuery)}&extended=true&forecast=true`
+        );
+        if (uRes.ok) {
+          const uJson = (await uRes.json().catch(() => ({}))) as {
+            city?: string;
+            weather?: string;
+            temperature?: number;
+            temp_min?: number;
+            temp_max?: number;
+            humidity?: number;
+            wind_direction?: string;
+            wind_power?: string;
+            aqi?: number;
+            aqi_category?: string;
+            forecast?: Array<{
+              date?: string;
+              weather_day?: string;
+              weather_night?: string;
+              temp_min?: number;
+              temp_max?: number;
+            }>;
+          };
+          if (typeof uJson.temperature === 'number' && uJson.weather) {
+            const forecast = (uJson.forecast || []).slice(0, 3).map(d => ({
+              date: String(d.date || ''),
+              condition: String(d.weather_day || d.weather_night || uJson.weather || '晴'),
+              minC: Math.round(Number(d.temp_min ?? uJson.temperature ?? 0)),
+              maxC: Math.round(Number(d.temp_max ?? uJson.temperature ?? 0)),
+            }));
+            const windText =
+              uJson.wind_direction || uJson.wind_power
+                ? `${uJson.wind_direction || ''}${uJson.wind_power ? ` ${uJson.wind_power}级` : ''}`.trim()
+                : undefined;
+            const aqiStr = uJson.aqi_category
+              ? `${uJson.aqi_category}${typeof uJson.aqi === 'number' ? ` ${uJson.aqi}` : ''}`
+              : undefined;
+            return res.json({
+              ok: true,
+              weather: {
+                city: uJson.city || rawCity,
+                condition: uJson.weather,
+                tempC: Math.round(uJson.temperature),
+                humidity: typeof uJson.humidity === 'number' ? Math.round(uJson.humidity) : undefined,
+                windText,
+                aqi: aqiStr,
+                tempMin: typeof uJson.temp_min === 'number' ? Math.round(uJson.temp_min) : forecast[0]?.minC,
+                tempMax: typeof uJson.temp_max === 'number' ? Math.round(uJson.temp_max) : forecast[0]?.maxC,
+                source: '中国气象',
+                forecast,
+                queriedAt: Date.now(),
+              },
+            });
+          }
+        }
+      } catch {
+        // fall through to international wttr.in fallback
+      }
+
+      // 4) 海外城市兜底 (wttr.in 中文)
+      const wttrRes = await fetch(`https://wttr.in/${encodeURIComponent(rawCity)}?format=j1&lang=zh`, {
+        headers: { 'User-Agent': 'curl/8.0.1' },
+      });
+      if (wttrRes.ok) {
+        const wttr = (await wttrRes.json().catch(() => ({}))) as {
+          current_condition?: Array<{
+            temp_C?: string;
+            FeelsLikeC?: string;
+            humidity?: string;
+            windspeedKmph?: string;
+            lang_zh?: Array<{ value?: string }>;
+            weatherDesc?: Array<{ value?: string }>;
+          }>;
+          weather?: Array<{
+            date?: string;
+            mintempC?: string;
+            maxtempC?: string;
+            hourly?: Array<{ lang_zh?: Array<{ value?: string }>; weatherDesc?: Array<{ value?: string }> }>;
+          }>;
+        };
+        const cur = wttr.current_condition?.[0];
+        if (cur) {
+          const forecast = (wttr.weather || []).slice(0, 3).map(d => ({
+            date: String(d.date || ''),
+            condition: String(
+              d.hourly?.[4]?.lang_zh?.[0]?.value ||
+                d.hourly?.[4]?.weatherDesc?.[0]?.value ||
+                cur.lang_zh?.[0]?.value ||
+                '晴'
+            ),
+            minC: Math.round(Number(d.mintempC ?? cur.temp_C ?? 0)),
+            maxC: Math.round(Number(d.maxtempC ?? cur.temp_C ?? 0)),
+          }));
+          return res.json({
+            ok: true,
+            weather: {
+              city: rawCity,
+              condition: String(cur.lang_zh?.[0]?.value || cur.weatherDesc?.[0]?.value || '晴'),
+              tempC: Math.round(Number(cur.temp_C ?? 0)),
+              feelsLikeC: Number.isFinite(Number(cur.FeelsLikeC)) ? Math.round(Number(cur.FeelsLikeC)) : undefined,
+              humidity: Number.isFinite(Number(cur.humidity)) ? Math.round(Number(cur.humidity)) : undefined,
+              windKmh: Number.isFinite(Number(cur.windspeedKmph)) ? Math.round(Number(cur.windspeedKmph)) : undefined,
+              tempMin: forecast[0]?.minC,
+              tempMax: forecast[0]?.maxC,
+              source: '国际气象',
+              forecast,
+              queriedAt: Date.now(),
+            },
+          });
+        }
+      }
+
+      return res.status(404).json({ error: `未查到「${rawCity}」的天气信息` });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `天气服务请求失败: ${msg}` });
+    }
+  });
+
+  // 免费免 Key 地点搜索（OpenStreetMap Nominatim 兜底，配合高德地图使用）
+  const searchPlacesFree = async (keywords: string, city?: string) => {
+    const queryStr = [city?.trim(), keywords.trim()].filter(Boolean).join(' ');
+    try {
+      const nomQs = new URLSearchParams({
+        q: queryStr,
+        format: 'json',
+        limit: '10',
+        'accept-language': 'zh-CN,zh',
+        addressdetails: '1',
+      });
+      const nomRes = await fetch(`https://nominatim.openstreetmap.org/search?${nomQs.toString()}`, {
+        headers: { 'User-Agent': 'WeimianCompanion/1.0' },
+      });
+      if (nomRes.ok) {
+        const list = (await nomRes.json().catch(() => [])) as Array<{
+          place_id?: number;
+          name?: string;
+          display_name?: string;
+          lat?: string;
+          lon?: string;
+          type?: string;
+          address?: { city?: string; town?: string; state?: string; district?: string; road?: string };
+        }>;
+        if (Array.isArray(list) && list.length > 0) {
+          return list.map((item, idx) => {
+            const lng = Number(item.lon);
+            const lat = Number(item.lat);
+            const addrParts = item.display_name ? item.display_name.split(',').map(s => s.trim()) : [];
+            const shortName = item.name || addrParts[0] || keywords;
+            const cityLabel = item.address?.city || item.address?.town || item.address?.state || city?.trim() || '';
+            return {
+              id: `osm_${item.place_id || idx}`,
+              name: shortName,
+              address: addrParts.slice(0, 4).join(' · ') || cityLabel || '中国',
+              cityname: cityLabel,
+              lng: Number.isFinite(lng) ? lng : undefined,
+              lat: Number.isFinite(lat) ? lat : undefined,
+              type: item.type || '',
+            };
+          });
+        }
+      }
+    } catch {
+      // ignore fallback search failure
+    }
+    return [];
+  };
+
+  app.post('/api/place/search', async (req, res) => {
+    try {
+      const { key, keywords, city } = req.body || {};
+      const amapKey = String(key || '').trim();
+      const kw = String(keywords || '').trim();
+      if (!kw) {
+        return res.status(400).json({ error: '请输入要搜索的地点或关键词' });
+      }
+      if (amapKey) {
+        const qs = new URLSearchParams({ key: amapKey, keywords: kw, offset: '10', page: '1', extensions: 'base' });
+        if (city && String(city).trim()) qs.set('city', String(city).trim());
+        const apiRes = await fetch(`https://restapi.amap.com/v3/place/text?${qs.toString()}`);
+        const json = (await apiRes.json().catch(() => ({}))) as {
+          status?: string;
+          pois?: Array<{
+            id?: string;
+            name?: string;
+            address?: string | string[];
+            location?: string;
+            pname?: string;
+            cityname?: string;
+            adname?: string;
+            type?: string;
+          }>;
+        };
+        if (json.status === '1' && Array.isArray(json.pois)) {
+          const pois = json.pois.map(p => {
+            const [lngStr, latStr] = String(p.location || '').split(',');
+            const lng = Number(lngStr);
+            const lat = Number(latStr);
+            const rawAddr = Array.isArray(p.address) ? p.address.join('') : String(p.address || '');
+            const fullAddr = [p.cityname || p.pname, p.adname, rawAddr].filter(Boolean).join('');
+            return {
+              id: p.id || `${p.name}_${p.location}`,
+              name: String(p.name || kw),
+              address: fullAddr || rawAddr || '中国',
+              cityname: p.cityname || p.pname || '',
+              lng: Number.isFinite(lng) ? lng : undefined,
+              lat: Number.isFinite(lat) ? lat : undefined,
+              type: p.type || '',
+            };
+          });
+          return res.json({ ok: true, pois, provider: 'amap' });
+        }
+      }
+      const freePois = await searchPlacesFree(kw, city ? String(city) : undefined);
+      return res.json({ ok: true, pois: freePois, provider: 'free' });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `地点搜索异常: ${msg}` });
+    }
+  });
+
+  // 9. 高德地图 Web 服务代理 (POI 搜索 / 地理编码 / 路线规划)
+  app.post('/api/amap/search', async (req, res) => {
+    try {
+      const { key, keywords, city } = req.body || {};
+      const amapKey = String(key || '').trim();
+      const kw = String(keywords || '').trim();
+      if (!kw) {
+        return res.status(400).json({ error: '请输入要搜索的地点或关键词' });
+      }
+      if (!amapKey) {
+        const freePois = await searchPlacesFree(kw, city ? String(city) : undefined);
+        return res.json({ ok: true, pois: freePois, provider: 'free' });
+      }
+      const qs = new URLSearchParams({
+        key: amapKey,
+        keywords: kw,
+        offset: '10',
+        page: '1',
+        extensions: 'base',
+      });
+      if (city && String(city).trim()) {
+        qs.set('city', String(city).trim());
+      }
+      const apiRes = await fetch(`https://restapi.amap.com/v3/place/text?${qs.toString()}`);
+      const json = (await apiRes.json().catch(() => ({}))) as {
+        status?: string;
+        info?: string;
+        infocode?: string;
+        pois?: Array<{
+          id?: string;
+          name?: string;
+          address?: string | string[];
+          location?: string;
+          pname?: string;
+          cityname?: string;
+          adname?: string;
+          type?: string;
+        }>;
+      };
+      if (json.status !== '1') {
+        return res.status(400).json({ error: `高德搜索失败 (${json.infocode || ''}): ${json.info || 'Key 无效或请求受限'}` });
+      }
+      const pois = (json.pois || [])
+        .map(p => {
+          const [lngStr, latStr] = String(p.location || '').split(',');
+          const lng = Number(lngStr);
+          const lat = Number(latStr);
+          const rawAddr = Array.isArray(p.address) ? p.address.join('') : String(p.address || '');
+          const fullAddr = [p.cityname || p.pname, p.adname, rawAddr].filter(Boolean).join('');
+          return {
+            id: p.id || `${p.name}_${p.location}`,
+            name: String(p.name || kw),
+            address: fullAddr || rawAddr || '中国',
+            cityname: p.cityname || p.pname || '',
+            lng: Number.isFinite(lng) ? lng : undefined,
+            lat: Number.isFinite(lat) ? lat : undefined,
+            type: p.type || '',
+          };
+        })
+        .filter(p => p.name);
+      return res.json({ ok: true, pois });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `高德搜索异常: ${msg}` });
+    }
+  });
+
+  app.post('/api/amap/geocode', async (req, res) => {
+    try {
+      const { key, address, city } = req.body || {};
+      const amapKey = String(key || '').trim();
+      const addr = String(address || '').trim();
+      if (!amapKey) {
+        return res.status(400).json({ error: '请先填写高德地图 Web 服务 Key' });
+      }
+      if (!addr) {
+        return res.status(400).json({ error: '地址不能为空' });
+      }
+      const qs = new URLSearchParams({ key: amapKey, address: addr });
+      if (city && String(city).trim()) qs.set('city', String(city).trim());
+      const apiRes = await fetch(`https://restapi.amap.com/v3/geocode/geo?${qs.toString()}`);
+      const json = (await apiRes.json().catch(() => ({}))) as {
+        status?: string;
+        info?: string;
+        infocode?: string;
+        geocodes?: Array<{ formatted_address?: string; location?: string; city?: string }>;
+      };
+      if (json.status !== '1') {
+        return res.status(400).json({ error: `高德地理编码失败 (${json.infocode || ''}): ${json.info || '未知错误'}` });
+      }
+      const first = json.geocodes?.[0];
+      if (!first?.location) {
+        return res.json({ ok: true, found: false });
+      }
+      const [lngStr, latStr] = first.location.split(',');
+      return res.json({
+        ok: true,
+        found: true,
+        address: first.formatted_address || addr,
+        city: first.city || '',
+        lng: Number(lngStr),
+        lat: Number(latStr),
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `高德地理编码异常: ${msg}` });
+    }
+  });
+
+  app.post('/api/amap/direction', async (req, res) => {
+    try {
+      const { key, origin, destination, mode } = req.body || {};
+      const amapKey = String(key || '').trim();
+      if (!amapKey) {
+        return res.status(400).json({ error: '请先填写高德地图 Web 服务 Key' });
+      }
+      const resolveLoc = async (input: string): Promise<{ coord: string; name: string } | null> => {
+        const clean = String(input || '').trim();
+        if (!clean) return null;
+        if (/^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(clean)) {
+          return { coord: clean, name: clean };
+        }
+        const geoQs = new URLSearchParams({ key: amapKey, address: clean });
+        const gRes = await fetch(`https://restapi.amap.com/v3/geocode/geo?${geoQs.toString()}`);
+        const gJson = (await gRes.json().catch(() => ({}))) as {
+          status?: string;
+          geocodes?: Array<{ formatted_address?: string; location?: string }>;
+        };
+        const firstGeo = gJson.geocodes?.[0];
+        if (gJson.status === '1' && firstGeo?.location) {
+          return { coord: firstGeo.location, name: firstGeo.formatted_address || clean };
+        }
+        const poiQs = new URLSearchParams({ key: amapKey, keywords: clean, offset: '1' });
+        const pRes = await fetch(`https://restapi.amap.com/v3/place/text?${poiQs.toString()}`);
+        const pJson = (await pRes.json().catch(() => ({}))) as {
+          status?: string;
+          pois?: Array<{ name?: string; location?: string }>;
+        };
+        const firstPoi = pJson.pois?.[0];
+        if (pJson.status === '1' && firstPoi?.location) {
+          return { coord: firstPoi.location, name: firstPoi.name || clean };
+        }
+        return null;
+      };
+
+      const oLoc = await resolveLoc(origin);
+      const dLoc = await resolveLoc(destination);
+      if (!oLoc || !dLoc) {
+        return res.status(400).json({ error: '未能在高德地图定位到起点或终点坐标' });
+      }
+
+      const travelMode = mode === 'walking' || mode === 'transit' ? mode : 'driving';
+      const endpointPath =
+        travelMode === 'walking'
+          ? 'https://restapi.amap.com/v3/direction/walking'
+          : travelMode === 'transit'
+          ? 'https://restapi.amap.com/v3/direction/transit/integrated'
+          : 'https://restapi.amap.com/v3/direction/driving';
+      const qs = new URLSearchParams({
+        key: amapKey,
+        origin: oLoc.coord,
+        destination: dLoc.coord,
+      });
+      if (travelMode === 'transit') {
+        qs.set('city', '北京');
+      }
+      const dirRes = await fetch(`${endpointPath}?${qs.toString()}`);
+      const dirJson = (await dirRes.json().catch(() => ({}))) as {
+        status?: string;
+        info?: string;
+        route?: {
+          paths?: Array<{
+            distance?: string;
+            duration?: string;
+            steps?: Array<{ instruction?: string }>;
+          }>;
+          transits?: Array<{ duration?: string; walking_distance?: string }>;
+        };
+      };
+      if (dirJson.status !== '1') {
+        return res.status(400).json({ error: `高德路径规划失败: ${dirJson.info || '请检查坐标或 Key'}` });
+      }
+      const path0 = dirJson.route?.paths?.[0];
+      const transit0 = dirJson.route?.transits?.[0];
+      const distMeters = Number(path0?.distance || transit0?.walking_distance || 0);
+      const durSec = Number(path0?.duration || transit0?.duration || 0);
+      const distanceText = distMeters >= 1000 ? `${(distMeters / 1000).toFixed(1)} 公里` : distMeters > 0 ? `${distMeters} 米` : '';
+      const mins = Math.max(1, Math.round(durSec / 60));
+      const durationText = mins >= 60 ? `${Math.floor(mins / 60)} 小时 ${mins % 60} 分钟` : durSec > 0 ? `约 ${mins} 分钟` : '';
+      const steps = Array.isArray(path0?.steps)
+        ? path0.steps.map(s => String(s.instruction || '').trim()).filter(Boolean).slice(0, 8)
+        : undefined;
+      return res.json({
+        ok: true,
+        originCoord: oLoc.coord,
+        destCoord: dLoc.coord,
+        distanceText,
+        durationText,
+        distanceMeters: Number.isFinite(distMeters) && distMeters > 0 ? distMeters : undefined,
+        durationSeconds: Number.isFinite(durSec) && durSec > 0 ? durSec : undefined,
+        steps,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `高德路径规划异常: ${msg}` });
     }
   });
 

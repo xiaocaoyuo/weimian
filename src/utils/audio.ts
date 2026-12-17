@@ -1157,6 +1157,7 @@ class SoundEffects {
       return;
     }
     const resolved = resolveCharacterVoiceConfig(apiConfig, character);
+    const languageBoost = resolveMinimaxLanguageBoost(resolved._voiceLanguage, cleanLyrics);
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 38000);
     try {
@@ -1171,6 +1172,8 @@ class SoundEffects {
           groupId: resolved.minimaxGroupId || '',
           endpoint: resolved.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
           musicModel: resolved.minimaxMusicModel || 'music-1.5',
+          model: resolved.minimaxModel || 'speech-02-hd',
+          languageBoost,
           voiceId:
             resolved.minimaxCustomVoiceId?.trim() ||
             resolved.ttsCustomVoiceId?.trim() ||

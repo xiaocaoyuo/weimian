@@ -3,7 +3,7 @@ import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, ThemeColors, TtsP
 import {
   ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
   Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
-  User, BookmarkPlus, FileJson, Image as ImageIcon
+  User, BookmarkPlus, FileJson, Image as ImageIcon, MapPin
 } from 'lucide-react';
 import {
   sounds,
@@ -456,6 +456,8 @@ export const CharacterCardView: React.FC<Props> = ({
           voiceVolume: typeof wm.voiceVolume === 'number' ? wm.voiceVolume : typeof json.voiceVolume === 'number' ? json.voiceVolume : formData.voiceVolume,
           chatDisplayMode: (wm.chatDisplayMode || json.chatDisplayMode || formData.chatDisplayMode) as CharacterCard['chatDisplayMode'],
           showThoughtChain: typeof wm.showThoughtChain === 'boolean' ? wm.showThoughtChain : typeof json.showThoughtChain === 'boolean' ? json.showThoughtChain : formData.showThoughtChain,
+          enableAmap: typeof wm.enableAmap === 'boolean' ? wm.enableAmap : typeof json.enableAmap === 'boolean' ? json.enableAmap : formData.enableAmap,
+          jailbreakPrompt: typeof wm.jailbreakPrompt === 'string' ? wm.jailbreakPrompt : typeof json.jailbreakPrompt === 'string' ? json.jailbreakPrompt : formData.jailbreakPrompt,
         };
 
         setFormData(imported);
@@ -903,6 +905,40 @@ export const CharacterCardView: React.FC<Props> = ({
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
                 />
               </div>
+
+              {/* 地图行程规划与导航开关 */}
+              <div className="p-3 rounded-2xl bg-emerald-50/75 border border-emerald-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-800">地图行程与导航接入</div>
+                      <div className="text-[10px] text-slate-500 leading-snug">
+                        开启后，角色可在聊天中安排出行攻略、推荐地点与导航卡片
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData(prev => ({ ...prev, enableAmap: !prev.enableAmap }))
+                    }
+                    className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer border shrink-0 ${
+                      formData.enableAmap
+                        ? 'bg-emerald-600 border-emerald-600'
+                        : 'bg-slate-200 border-slate-300'
+                    }`}
+                    aria-label="开关地图行程接入"
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        formData.enableAmap ? 'translate-x-4.5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+
               {wbSyncTip && <div className="text-[11px] text-emerald-700 font-medium">{wbSyncTip}</div>}
             </div>
           </>

@@ -1,7 +1,7 @@
 import React from 'react';
 import { ApiConfig, AppState, UserProfile } from '../types';
 import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
-import { compressImageFile } from '../utils/storage';
+import { compressImageFile, dedupeWorldBookEntries } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
 import { resolveComponentStyle } from '../utils/themeStyle';
 import { useBackHandler } from '../utils/backNav';
@@ -253,7 +253,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               </span>
             </div>
             <div className="flex items-center gap-1 text-xs" style={{ color: theme.subtitleColor }}>
-              <span className="opacity-75">{worldBook.length} 条</span>
+              <span className="opacity-75">{dedupeWorldBookEntries(worldBook).length} 条</span>
               <ChevronRight className="w-4 h-4 opacity-50" />
             </div>
           </button>
@@ -322,7 +322,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 <Sliders className="w-4 h-4" />
               </div>
               <span className="text-[13px] font-medium" style={{ color: otherItemStyle.textColor }}>
-                采样预设与破限
+                对话预设（酒馆预设）
               </span>
             </div>
             <ChevronRight className="w-4 h-4 opacity-50" style={{ color: theme.subtitleColor }} />

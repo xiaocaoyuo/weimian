@@ -505,10 +505,11 @@ export const MemeStickerCard: React.FC<{
         className={`inline-flex flex-col items-center justify-center overflow-hidden select-none transition-transform active:scale-95 ${
           compact ? 'w-[84px] h-[84px]' : 'w-[120px] h-[120px]'
         } ${onClick ? 'cursor-pointer' : ''}`}
-        style={{
-          ...(themeStyle ? themeStyle.surfaceStyle : {}),
-          borderRadius: `${radiusPx}px`,
-        }}
+        style={
+          themeStyle
+            ? themeStyle.surfaceStyle
+            : { borderRadius: `${radiusPx}px` }
+        }
       >
         <img
           src={resolvedImageUrl}

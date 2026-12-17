@@ -169,6 +169,8 @@ export function buildSillyTavernV2Payload(
     additionalNotes: char.additionalNotes || '',
     chatDisplayMode: char.chatDisplayMode || 'wechat',
     showThoughtChain: char.showThoughtChain,
+    enableAmap: Boolean(char.enableAmap),
+    jailbreakPrompt: char.jailbreakPrompt || '',
   };
 
   return {
@@ -216,10 +218,58 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
     if (!src.startsWith('data:') && !src.startsWith('blob:')) {
       img.crossOrigin = 'anonymous';
     }
-    img.onload = () => resolve(img);
+    img.decoding = 'sync';
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode();
+        }
+      } catch {
+        // ignore decode rejection if already rasterized
+      }
+      resolve(img);
+    };
     img.onerror = () => reject(new Error('图片加载失败'));
     img.src = src;
   });
+}
+
+async function decodeAvatarDrawable(
+  src: string
+): Promise<{ drawable: CanvasImageSource; width: number; height: number; cleanup?: () => void }> {
+  // Prefer createImageBitmap on data/blob URLs so freshly created character avatars finish raster decoding before 1st drawImage
+  if ((src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) && typeof createImageBitmap === 'function') {
+    try {
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      const bitmap = await createImageBitmap(blob);
+      if (bitmap.width > 0 && bitmap.height > 0) {
+        return {
+          drawable: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => {
+            try {
+              bitmap.close();
+            } catch {
+              // ignore
+            }
+          },
+        };
+      }
+      bitmap.close();
+    } catch {
+      // fall through to HTMLImageElement
+    }
+  }
+
+  const img = await loadImageElement(src);
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) {
+    throw new Error('图片宽高无效');
+  }
+  return { drawable: img, width: w, height: h };
 }
 
 function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
@@ -253,24 +303,30 @@ export async function renderCharacterCardBaseCanvas(char: CharacterCard): Promis
 
   if (char.avatarUrl?.trim()) {
     try {
-      const img = await loadImageElement(char.avatarUrl.trim());
-      const srcW = Math.max(1, img.naturalWidth || img.width || 512);
-      const srcH = Math.max(1, img.naturalHeight || img.height || 512);
-      const maxEdge = 900;
-      const minEdge = 480;
-      const longest = Math.max(srcW, srcH);
-      let scale = 1;
-      if (longest > maxEdge) scale = maxEdge / longest;
-      else if (longest < minEdge) scale = minEdge / longest;
+      const decoded = await decodeAvatarDrawable(char.avatarUrl.trim());
+      try {
+        const srcW = Math.max(1, decoded.width);
+        const srcH = Math.max(1, decoded.height);
+        const maxEdge = 900;
+        const minEdge = 480;
+        const longest = Math.max(srcW, srcH);
+        let scale = 1;
+        if (longest > maxEdge) scale = maxEdge / longest;
+        else if (longest < minEdge) scale = minEdge / longest;
 
-      canvas.width = Math.max(320, Math.round(srcW * scale));
-      canvas.height = Math.max(320, Math.round(srcH * scale));
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        // 轻量导出校验：若外链图片污染 canvas 则自动回退到绘制人设卡封面
-        canvas.toDataURL('image/png');
-        return canvas;
+        canvas.width = Math.max(320, Math.round(srcW * scale));
+        canvas.height = Math.max(320, Math.round(srcH * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(decoded.drawable, 0, 0, canvas.width, canvas.height);
+          // 触发像素提交与污染检查，防止首次导出出现全透明/空白底图
+          canvas.toDataURL('image/png');
+          return canvas;
+        }
+      } finally {
+        decoded.cleanup?.();
       }
     } catch {
       // 若头像外链跨域或加载失败，自动回退绘制精致立绘封面

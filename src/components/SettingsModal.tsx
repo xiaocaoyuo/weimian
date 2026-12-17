@@ -182,8 +182,10 @@ export const SettingsModal: React.FC<Props> = ({
                 worldBook={state.worldBook}
                 characters={state.characters}
                 activeCharacterId={state.activeCharacterId}
+                apiConfig={state.apiConfig}
                 theme={state.theme}
                 onUpdate={onUpdateWorldBook}
+                onUpdateApiConfig={onUpdateApiConfig}
                 onClose={onClose}
               />
             )}
