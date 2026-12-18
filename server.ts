@@ -5,6 +5,9 @@ import { createHash, randomBytes, randomInt } from 'crypto';
 import { createRequire } from 'module';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { inflateRawSync } from 'zlib';
+import { lookup } from 'dns/promises';
+import { isIP } from 'net';
 
 const require = createRequire(import.meta.url);
 interface WsClient {
@@ -1599,16 +1602,230 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     }
   });
 
-  // 7. 画图 / 生图代理 (Pollinations 免费 / OpenAI DALL-E / 硅基流动 FLUX / 自定义兼容接口)
+  const isPrivateOrReservedIp = (ipRaw: string): boolean => {
+    const ip = ipRaw.trim().toLowerCase();
+    if (!ip) return true;
+    if (ip.startsWith('::ffff:')) {
+      return isPrivateOrReservedIp(ip.slice(7));
+    }
+    if (ip === '::' || ip === '::1' || ip.startsWith('fe80:') || ip.startsWith('fc') || ip.startsWith('fd')) {
+      return true;
+    }
+    const v4 = ip.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+    if (!v4) return false;
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  };
+
+  const validateExternalImageEndpoint = async (rawUrl: string): Promise<string> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error('画图接口地址格式无效，请检查是否以 https:// 开头');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('画图接口仅支持 http 或 https 协议');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('画图接口地址不允许包含用户名或密码');
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === 'localhost.localdomain' ||
+      host === 'ip6-localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      throw new Error('画图接口地址不允许指向本机或内网域名');
+    }
+    if (isIP(host) !== 0) {
+      if (isPrivateOrReservedIp(host)) {
+        throw new Error('画图接口地址不允许指向私有或保留 IP');
+      }
+      return parsed.toString();
+    }
+    try {
+      const records = await lookup(host, { all: true });
+      if (records.some(r => isPrivateOrReservedIp(r.address))) {
+        throw new Error('画图接口域名解析指向受限内网地址');
+      }
+    } catch (dnsErr: unknown) {
+      if (dnsErr instanceof Error && dnsErr.message.includes('内网')) {
+        throw dnsErr;
+      }
+    }
+    return parsed.toString();
+  };
+
+  const detectImageMime = (buf: Buffer): string | null => {
+    if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return 'image/png';
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return 'image/jpeg';
+    }
+    if (
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP'
+    ) {
+      return 'image/webp';
+    }
+    return null;
+  };
+
+  const extractFirstImageFromZipBuffer = (buf: Buffer): string | null => {
+    const tryDecodeEntry = (method: number, slice: Buffer): string | null => {
+      try {
+        const raw = method === 0 ? slice : method === 8 ? inflateRawSync(slice) : null;
+        if (!raw || raw.length === 0) return null;
+        const mime = detectImageMime(raw) || 'image/png';
+        return `data:${mime};base64,${raw.toString('base64')}`;
+      } catch {
+        return null;
+      }
+    };
+
+    // 1. Parse via End of Central Directory (handles Data Descriptor entries accurately)
+    const searchStart = Math.max(0, buf.length - 65558);
+    let eocdPos = -1;
+    for (let i = buf.length - 22; i >= searchStart; i--) {
+      if (buf[i] === 0x50 && buf[i + 1] === 0x4b && buf[i + 2] === 0x05 && buf[i + 3] === 0x06) {
+        eocdPos = i;
+        break;
+      }
+    }
+    if (eocdPos >= 0) {
+      const cdCount = buf.readUInt16LE(eocdPos + 10);
+      const cdOffset = buf.readUInt32LE(eocdPos + 16);
+      let cursor = cdOffset;
+      let fallbackDataUrl: string | null = null;
+      for (let idx = 0; idx < cdCount && cursor + 46 <= buf.length; idx++) {
+        if (buf.readUInt32LE(cursor) !== 0x02014b50) break;
+        const method = buf.readUInt16LE(cursor + 10);
+        const compressedSize = buf.readUInt32LE(cursor + 20);
+        const nameLen = buf.readUInt16LE(cursor + 28);
+        const extraLen = buf.readUInt16LE(cursor + 30);
+        const commentLen = buf.readUInt16LE(cursor + 32);
+        const localHeaderOffset = buf.readUInt32LE(cursor + 42);
+        const fileName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString('utf8');
+        cursor += 46 + nameLen + extraLen + commentLen;
+
+        if (fileName.endsWith('/') || compressedSize === 0) continue;
+        if (localHeaderOffset + 30 > buf.length || buf.readUInt32LE(localHeaderOffset) !== 0x04034b50) {
+          continue;
+        }
+        const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
+        const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
+        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+        if (dataStart + compressedSize > buf.length) continue;
+        const dataUrl = tryDecodeEntry(method, buf.subarray(dataStart, dataStart + compressedSize));
+        if (dataUrl) {
+          if (/\.(png|jpe?g|webp)$/i.test(fileName)) return dataUrl;
+          if (!fallbackDataUrl) fallbackDataUrl = dataUrl;
+        }
+      }
+      if (fallbackDataUrl) return fallbackDataUrl;
+    }
+
+    // 2. Fallback: walk Local File Headers directly when compressedSize is populated
+    let offset = 0;
+    while (offset + 30 <= buf.length) {
+      if (buf.readUInt32LE(offset) !== 0x04034b50) break;
+      const method = buf.readUInt16LE(offset + 8);
+      const compressedSize = buf.readUInt32LE(offset + 18);
+      const nameLen = buf.readUInt16LE(offset + 26);
+      const extraLen = buf.readUInt16LE(offset + 28);
+      const fileName = buf.subarray(offset + 30, offset + 30 + nameLen).toString('utf8');
+      const dataStart = offset + 30 + nameLen + extraLen;
+      if (compressedSize === 0 || dataStart + compressedSize > buf.length) break;
+      if (!fileName.endsWith('/')) {
+        const dataUrl = tryDecodeEntry(method, buf.subarray(dataStart, dataStart + compressedSize));
+        if (dataUrl) return dataUrl;
+      }
+      offset = dataStart + compressedSize;
+    }
+    return null;
+  };
+
+  const extractImageDataUrlFromBinary = (buf: Buffer): string | null => {
+    const directMime = detectImageMime(buf);
+    if (directMime) {
+      return `data:${directMime};base64,${buf.toString('base64')}`;
+    }
+    if (buf.length >= 4 && buf[0] === 0x50 && buf[1] === 0x4b) {
+      const fromZip = extractFirstImageFromZipBuffer(buf);
+      if (fromZip) return fromZip;
+    }
+    // Fallback for msgpack/mixed binary stream containing an embedded PNG or JPEG
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const pngStart = buf.indexOf(pngSig);
+    if (pngStart >= 0) {
+      const iendSig = Buffer.from([0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82]);
+      const iendPos = buf.indexOf(iendSig, pngStart + 8);
+      if (iendPos > pngStart) {
+        const pngBuf = buf.subarray(pngStart, iendPos + 8);
+        return `data:image/png;base64,${pngBuf.toString('base64')}`;
+      }
+    }
+    return null;
+  };
+
+  const naiDefaultQualityTagsServer = (model: string): string => {
+    const m = model.toLowerCase();
+    if (m.startsWith('nai-diffusion-5')) return 'very aesthetic, masterpiece, no text';
+    if (m === 'nai-diffusion-4-5-curated') return 'location, masterpiece, no text, -0.8::feet::, rating:general';
+    if (m.startsWith('nai-diffusion-4-5')) return 'location, very aesthetic, masterpiece, no text';
+    if (m.startsWith('nai-diffusion-4')) return 'no text, best quality, very aesthetic, absurdres';
+    return 'best quality, amazing quality, very aesthetic, absurdres';
+  };
+
+  const naiDefaultUndesiredServer = (model: string): string => {
+    const m = model.toLowerCase();
+    if (m === 'nai-diffusion-5-full') {
+      return 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page, text, watermark, signature, username, artist name, bad anatomy, bad hands, bad feet, extra digits, fewer digits, extra fingers, fused fingers, extra limbs, missing limbs, long neck, blurry, poorly drawn, unfinished, plastic skin, waxy skin, oversaturated, washed out';
+    }
+    return 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
+  };
+
+  // 7. 画图 / 生图代理 (Pollinations 免费 / NovelAI 公益站 / OpenAI DALL-E / 硅基流动 FLUX / 自定义兼容接口)
   app.post('/api/image/generate', async (req, res) => {
     try {
-      const { provider, prompt, endpoint, apiKey, model, size } = req.body || {};
+      const {
+        provider,
+        prompt,
+        endpoint,
+        apiKey,
+        model,
+        size,
+        artistPrompt,
+        qualityTags,
+        negativePrompt,
+        sampler,
+        steps,
+        scale,
+        cfgRescale,
+        noiseSchedule,
+        varietyBoost,
+        seed: rawSeed,
+      } = req.body || {};
       const cleanPrompt = String(prompt || '').trim();
       if (!cleanPrompt) {
         return res.status(400).json({ error: '画图提示词不能为空' });
       }
 
-      const chosenProvider = String(provider || 'pollinations');
+      const chosenProvider = String(provider || 'pollinations').trim().toLowerCase();
       const cleanSize = String(size || '768x1024');
       const [wStr, hStr] = cleanSize.split('x');
       const width = Number(wStr) || 768;
@@ -1623,7 +1840,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
 
         try {
           const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(), 16000);
+          const timer = setTimeout(() => controller.abort(), 25000);
           const imgRes = await fetch(polUrl, {
             signal: controller.signal,
             headers: { 'User-Agent': 'Mozilla/5.0' },
@@ -1644,8 +1861,225 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         return res.json({ imageUrl: polUrl });
       }
 
+      const rawEndpoint = String(endpoint || '').trim();
+      const rawModel = String(model || '').trim();
+      const isNaiMode =
+        chosenProvider === 'novelai' ||
+        ((chosenProvider === 'custom' || !chosenProvider) &&
+          (rawModel.toLowerCase().startsWith('nai-diffusion') ||
+            /novelai\.net|\/ai\/generate-image|\/generate-image$/i.test(rawEndpoint)));
+
+      if (isNaiMode) {
+        let naiUrl = (rawEndpoint || 'https://image.novelai.net').replace(/\/+$/, '');
+        if (!naiUrl.endsWith('/ai/generate-image') && !naiUrl.endsWith('/generate-image')) {
+          naiUrl = `${naiUrl}/ai/generate-image`;
+        }
+        naiUrl = await validateExternalImageEndpoint(naiUrl);
+
+        const cleanKey = String(apiKey || '').trim();
+        if (!cleanKey) {
+          return res.status(400).json({ error: '请填写 NovelAI / 公益站 API Key' });
+        }
+
+        const naiModel =
+          rawModel && rawModel.toLowerCase().startsWith('nai-')
+            ? rawModel
+            : 'nai-diffusion-5-full';
+        const isNai3 = naiModel.startsWith('nai-diffusion-3');
+        const isNai5 = naiModel.startsWith('nai-diffusion-5');
+        const isNai4Family = naiModel.startsWith('nai-diffusion-4');
+        const isFixedMedium = naiModel === 'nai-diffusion-5-full-medium';
+        const paramsVersion = isNai5 ? 4 : isNai4Family ? 3 : 1;
+
+        const snap64 = (n: number, fallback: number) => {
+          const val = Number.isFinite(n) && n > 0 ? n : fallback;
+          return Math.min(2048, Math.max(256, Math.round(val / 64) * 64));
+        };
+        const naiWidth = snap64(width, 832);
+        const naiHeight = snap64(height, 1216);
+
+        const cleanArtist = String(artistPrompt || '').trim().replace(/[,\s]+$/, '');
+        const cleanQuality = String(qualityTags || '').trim() || naiDefaultQualityTagsServer(naiModel);
+        const positiveParts: string[] = [];
+        if (cleanArtist && !cleanPrompt.toLowerCase().includes(cleanArtist.toLowerCase())) {
+          positiveParts.push(cleanArtist);
+        }
+        positiveParts.push(cleanPrompt.replace(/^[,\s]+|[,\s]+$/g, ''));
+        if (cleanQuality) {
+          const lowerPrompt = cleanPrompt.toLowerCase();
+          const missingQ = cleanQuality
+            .split(',')
+            .map(s => s.trim())
+            .filter(t => t && !lowerPrompt.includes(t.toLowerCase()));
+          if (missingQ.length > 0) positiveParts.push(missingQ.join(', '));
+        }
+        const fullPositive = positiveParts.filter(Boolean).join(', ');
+
+        const customNeg = String(negativePrompt || '').trim();
+        const fullNegative = isFixedMedium
+          ? customNeg
+          : customNeg || naiDefaultUndesiredServer(naiModel);
+
+        const allowedSamplers = new Set([
+          'k_euler_ancestral',
+          'k_euler',
+          'k_dpmpp_2s_ancestral',
+          'k_dpmpp_2m_sde',
+          'k_dpmpp_2m',
+          'k_dpmpp_sde',
+        ]);
+        const reqSampler = String(sampler || 'k_euler_ancestral').trim();
+        const naiSampler = isFixedMedium
+          ? 'k_euler_ancestral'
+          : allowedSamplers.has(reqSampler)
+            ? reqSampler
+            : 'k_euler_ancestral';
+        const naiSteps = isFixedMedium
+          ? 14
+          : Math.min(50, Math.max(1, Math.round(Number(steps) || 23)));
+        const naiScale = Math.min(15, Math.max(1, Number(scale) || 5));
+        const naiRescale = isFixedMedium
+          ? 0
+          : Math.min(1, Math.max(0, Number(cfgRescale) || 0));
+        const allowedSchedules = new Set(['karras', 'exponential', 'polyexponential', 'native']);
+        const reqSchedule = String(noiseSchedule || 'karras').trim();
+        const naiNoiseSchedule = allowedSchedules.has(reqSchedule) ? reqSchedule : 'karras';
+        const naiSeed =
+          Number(rawSeed) > 0 && Number.isFinite(Number(rawSeed))
+            ? Math.floor(Number(rawSeed)) >>> 0
+            : Math.floor(Math.random() * 0xffffffff);
+
+        const parameters: Record<string, unknown> = {
+          params_version: paramsVersion,
+          width: naiWidth,
+          height: naiHeight,
+          scale: naiScale,
+          sampler: naiSampler,
+          steps: naiSteps,
+          n_samples: 1,
+          ucPreset: isFixedMedium ? 0 : 3,
+          qualityToggle: true,
+          dynamic_thresholding: false,
+          controlnet_strength: 1,
+          legacy: false,
+          add_original_image: true,
+          cfg_rescale: naiRescale,
+          noise_schedule: naiNoiseSchedule,
+          legacy_v3_extend: false,
+          legacy_uc: false,
+          seed: naiSeed,
+          negative_prompt: fullNegative,
+          skip_cfg_above_sigma: varietyBoost
+            ? Math.round(19 * Math.sqrt((naiWidth * naiHeight) / (1024 * 1024)) * 100) / 100
+            : null,
+        };
+
+        if (naiSampler === 'k_euler_ancestral') {
+          parameters.deliberate_euler_ancestral_bug = false;
+          parameters.prefer_brownian = true;
+        }
+
+        if (!isNai3) {
+          parameters.characterPrompts = [];
+          parameters.v4_prompt = {
+            caption: {
+              base_caption: fullPositive,
+              char_captions: [],
+            },
+            use_coords: false,
+            use_order: true,
+          };
+          parameters.v4_negative_prompt = {
+            caption: {
+              base_caption: fullNegative,
+              char_captions: [],
+            },
+            legacy_uc: false,
+          };
+          parameters.reference_image_multiple_cached = [];
+          parameters.reference_strength_multiple = [];
+          parameters.normalize_reference_strength_multiple = true;
+          parameters.use_coords = false;
+        }
+
+        const naiBody = {
+          input: fullPositive,
+          model: naiModel,
+          action: 'generate',
+          parameters,
+          use_new_shared_trial: true,
+        };
+
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 60000);
+        const naiRes = await fetch(naiUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cleanKey}`,
+          },
+          body: JSON.stringify(naiBody),
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        if (naiRes.status >= 300 && naiRes.status < 400) {
+          return res.status(502).json({ error: '画图接口返回重定向，请填写最终直连地址' });
+        }
+
+        const rawBuf = Buffer.from(await naiRes.arrayBuffer());
+        if (!naiRes.ok) {
+          let detail = `HTTP ${naiRes.status}`;
+          try {
+            const parsedErr = JSON.parse(rawBuf.toString('utf8'));
+            detail = parsedErr.message || parsedErr.error?.message || parsedErr.detail || detail;
+          } catch {
+            const txt = rawBuf.toString('utf8').trim();
+            if (txt && txt.length < 220 && !txt.startsWith('<')) detail = txt;
+          }
+          if (naiRes.status === 401) {
+            return res.status(401).json({ error: `NAI 密钥无效或已过期 (401): ${detail}` });
+          }
+          if (naiRes.status === 402) {
+            return res.status(402).json({ error: `NAI 额度不足或需有效订阅 (402): ${detail}` });
+          }
+          if (naiRes.status === 429) {
+            return res.status(429).json({ error: `请求过于频繁，请稍后再试 (429): ${detail}` });
+          }
+          return res.status(naiRes.status).json({ error: `NAI 生图接口错误: ${detail}` });
+        }
+
+        const binaryDataUrl = extractImageDataUrlFromBinary(rawBuf);
+        if (binaryDataUrl) {
+          return res.json({ imageUrl: binaryDataUrl });
+        }
+
+        try {
+          const jsonData = JSON.parse(rawBuf.toString('utf8'));
+          const item = jsonData.data?.[0] || jsonData.images?.[0] || {};
+          const b64 =
+            item.b64_json ||
+            (typeof item === 'string' ? item : '') ||
+            jsonData.image ||
+            jsonData.b64_json;
+          if (b64) {
+            const cleanB64 = String(b64).startsWith('data:image/')
+              ? String(b64)
+              : `data:image/png;base64,${b64}`;
+            return res.json({ imageUrl: cleanB64 });
+          }
+          if (item.url || jsonData.imageUrl || jsonData.url) {
+            return res.json({ imageUrl: item.url || jsonData.imageUrl || jsonData.url });
+          }
+        } catch {
+          // ignore json parse failure
+        }
+        return res.status(502).json({ error: 'NAI 接口未返回可识别的图片压缩包或图像数据' });
+      }
+
       // OpenAI / SiliconFlow / Custom OpenAI-compatible images/generations
-      let targetUrl = String(endpoint || '').trim();
+      let targetUrl = rawEndpoint;
       if (!targetUrl) {
         if (chosenProvider === 'siliconflow') {
           targetUrl = 'https://api.siliconflow.cn/v1/images/generations';
@@ -1661,6 +2095,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
           targetUrl += '/v1/images/generations';
         }
       }
+      targetUrl = await validateExternalImageEndpoint(targetUrl);
 
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (apiKey && String(apiKey).trim()) {
@@ -1679,23 +2114,36 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       };
       if (isSiliconFlow) {
         payload.image_size = cleanSize;
+        if (negativePrompt && String(negativePrompt).trim()) {
+          payload.negative_prompt = String(negativePrompt).trim();
+        }
       } else {
         payload.size = cleanSize === '768x1024' ? '1024x1792' : cleanSize;
       }
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 30000);
+      const timer = setTimeout(() => controller.abort(), 60000);
       const apiRes = await fetch(targetUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        redirect: 'manual',
         signal: controller.signal,
       });
       clearTimeout(timer);
 
+      if (apiRes.status >= 300 && apiRes.status < 400) {
+        return res.status(502).json({ error: '画图接口返回重定向，请填写完整直连地址' });
+      }
+
       const data = await apiRes.json().catch(() => ({}));
       if (!apiRes.ok) {
         const errMsg = data.error?.message || data.message || `HTTP ${apiRes.status}`;
+        if (apiRes.status === 404) {
+          return res.status(404).json({
+            error: `画图接口返回错误: HTTP 404（若使用 NovelAI / 公益站，请在接口预设选择“NovelAI / 公益站”或模型填写 nai-diffusion-5-full）`,
+          });
+        }
         return res.status(apiRes.status).json({ error: `画图接口返回错误: ${errMsg}` });
       }
 

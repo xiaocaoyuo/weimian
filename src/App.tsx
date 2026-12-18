@@ -37,6 +37,7 @@ import {
   stripBracketedDescriptions,
 } from './utils/ai';
 import { extractWorkbenchArtifacts } from './utils/workbench';
+import { isNaiConfigured } from './utils/nai';
 import { installGlobalErrorHooks } from './utils/logger';
 import { PhoneFrame } from './components/PhoneFrame';
 import { TabBar } from './components/TabBar';
@@ -378,9 +379,10 @@ export default function App() {
         ];
         const localPick = proactives[Math.floor(Math.random() * proactives.length)];
 
+        const useNaiProactiveImg = isNaiConfigured(latest.apiConfig);
         const res = await sendChatMessage(
           latest,
-          `距离上一条消息已经过了一会儿，请以「${targetChar.name}」的身份自然地主动发一条日常关心或分享近况的消息给玩家（15~60字）。`,
+          `距离上一条消息已经过了一会儿，请以「${targetChar.name}」的身份自然地主动发一条日常关心或分享近况的消息给玩家（15~60字）。如想顺便分享一张图片或自拍，可在回复末尾附带 [IMAGE:${useNaiProactiveImg ? '英文Danbooru标签序列' : '英文画面描述'}|简短主题]。`,
           {
             overrideChar: targetChar,
             appendExtraUserPrompt: true,
@@ -469,6 +471,32 @@ export default function App() {
             timestamp: msgNow,
           }];
           snippet = `[表情包] ${parsed.memeTag}`;
+        } else if (parsed.imageRequest && !safeCleanText) {
+          const genImg = await generateImageFromConfig(parsed.imageRequest.prompt, stateRef.current.apiConfig);
+          if (genImg.imageUrl) {
+            newMsgs = [{
+              id: 'msg_auto_img_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'image',
+              content: '[图片]',
+              imageUrl: genImg.imageUrl,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            }];
+            snippet = '[图片]';
+          } else {
+            newMsgs = [{
+              id: 'msg_auto_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'text',
+              content: localPick,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            }];
+            snippet = localPick;
+          }
         } else {
           const fallbackFinal = safeCleanText || (parsed.hasPoke ? `${targetChar.name} 拍了拍你` : localPick);
           if (parsed.hasPoke && !safeCleanText) {
@@ -498,6 +526,22 @@ export default function App() {
               timestamp: msgNow + idx,
             }));
             snippet = segments[segments.length - 1] || fallbackFinal;
+          }
+
+          if (parsed.imageRequest) {
+            const genImg = await generateImageFromConfig(parsed.imageRequest.prompt, stateRef.current.apiConfig);
+            if (genImg.imageUrl) {
+              newMsgs.push({
+                id: `msg_auto_img_${msgNow + newMsgs.length}`,
+                characterId: targetChar.id,
+                sender: 'character',
+                type: 'image',
+                content: '[图片]',
+                imageUrl: genImg.imageUrl,
+                timestamp: msgNow + newMsgs.length,
+              });
+              snippet = '[图片]';
+            }
           }
         }
 

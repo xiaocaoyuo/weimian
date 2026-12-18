@@ -18,6 +18,17 @@ import {
   MinimaxModelItem,
 } from '../utils/audio';
 import { resolveThemeBars } from '../utils/themeStyle';
+import {
+  NAI_MODELS,
+  NAI_SAMPLERS,
+  NAI_NOISE_SCHEDULES,
+  NAI_SIZES,
+  DEFAULT_NAI_ARTIST_PRESETS,
+  isNaiConfigured,
+  naiDefaultQualityTags,
+  naiDefaultUndesired,
+  naiSupportsNaturalLanguage,
+} from '../utils/nai';
 
 interface Props {
   config: ApiConfig;
@@ -72,6 +83,17 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     imageApiKey: config.imageApiKey || '',
     imageModel: config.imageModel || 'flux',
     imageSize: config.imageSize || '768x1024',
+    imageArtistPrompt: config.imageArtistPrompt || '',
+    imageQualityTags: config.imageQualityTags || '',
+    imageNegativePrompt: config.imageNegativePrompt || '',
+    imageNaturalLanguage: config.imageNaturalLanguage ?? true,
+    imageSampler: config.imageSampler || 'k_euler_ancestral',
+    imageSteps: config.imageSteps ?? 23,
+    imageScale: config.imageScale ?? 5,
+    imageCfgRescale: config.imageCfgRescale ?? 0,
+    imageNoiseSchedule: config.imageNoiseSchedule || 'karras',
+    imageVarietyBoost: Boolean(config.imageVarietyBoost),
+    imageSeed: config.imageSeed ?? 0,
     enableTestAssistant: Boolean(config.enableTestAssistant),
     enableProactiveMessage: Boolean(config.enableProactiveMessage),
     proactiveIntervalMinutes: config.proactiveIntervalMinutes || 15,
@@ -1827,7 +1849,19 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
           </div>
         )}
 
-        {activeTab === 'vision' && (
+        {activeTab === 'vision' && (() => {
+          const isNaiMode = isNaiConfigured({
+            imageProvider: formData.imageProvider,
+            imageEndpoint: formData.imageEndpoint,
+            imageModel: formData.imageModel,
+          });
+          const activeNaiModel = isNaiMode
+            ? (formData.imageModel && formData.imageModel.startsWith('nai-')
+                ? formData.imageModel
+                : 'nai-diffusion-5-full')
+            : formData.imageModel || 'flux';
+
+          return (
           <div className="space-y-4">
             <div className={cardClass}>
               <div className="flex items-center justify-between">
@@ -1842,6 +1876,15 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     desc: '内置免费直连，支持 FLUX / Turbo 实时生图',
                     endpoint: '',
                     model: 'flux',
+                    size: '768x1024',
+                  },
+                  {
+                    id: 'novelai' as ImageGenProviderType,
+                    title: 'NovelAI / 兼容反代',
+                    desc: '兼容 NAI V4.5 / V5 及自填中转反代 (Danbooru Tag)',
+                    endpoint: '',
+                    model: 'nai-diffusion-5-full',
+                    size: '832x1216',
                   },
                   {
                     id: 'openai' as ImageGenProviderType,
@@ -1849,6 +1892,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     desc: 'DALL-E 3 或 gpt-image-1 官方高清生图',
                     endpoint: 'https://api.openai.com/v1/images/generations',
                     model: 'dall-e-3',
+                    size: '1024x1792',
                   },
                   {
                     id: 'siliconflow' as ImageGenProviderType,
@@ -1856,13 +1900,16 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     desc: '国内直连 · 可免费额度跑 FLUX.1-schnell',
                     endpoint: 'https://api.siliconflow.cn/v1/images/generations',
                     model: 'black-forest-labs/FLUX.1-schnell',
+                    size: '768x1024',
                   },
                   {
                     id: 'custom' as ImageGenProviderType,
                     title: '自定义画图接口',
-                    desc: '兼容 OpenAI Images API 的各类中转/反代',
+                    desc: '兼容 OpenAI Images API 或填写 NAI 模型自动切换协议',
                     endpoint: formData.imageEndpoint || '',
                     model: formData.imageModel || 'flux',
+                    size: formData.imageSize || '768x1024',
+                    spanFull: true,
                   },
                 ].map(preset => (
                   <button
@@ -1872,11 +1919,35 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                       setFormData(prev => ({
                         ...prev,
                         imageProvider: preset.id,
-                        imageEndpoint: preset.id === 'custom' ? prev.imageEndpoint || '' : preset.endpoint,
-                        imageModel: preset.id === 'custom' ? prev.imageModel || 'flux' : preset.model,
+                        imageEndpoint:
+                          preset.id === 'custom'
+                            ? prev.imageEndpoint || ''
+                            : preset.id === 'novelai'
+                              ? prev.imageEndpoint && !/openai\.com|siliconflow\.cn|pollinations\.ai/i.test(prev.imageEndpoint)
+                                ? prev.imageEndpoint
+                                : ''
+                              : preset.endpoint,
+                        imageModel:
+                          preset.id === 'custom'
+                            ? prev.imageModel || 'flux'
+                            : preset.id === 'novelai' && prev.imageModel?.startsWith('nai-')
+                              ? prev.imageModel
+                              : preset.model,
+                        imageSize:
+                          preset.id === 'novelai' && (!prev.imageSize || prev.imageSize === '768x1024')
+                            ? '832x1216'
+                            : prev.imageSize || preset.size,
+                        imageNaturalLanguage:
+                          preset.id === 'novelai'
+                            ? naiSupportsNaturalLanguage(
+                                prev.imageModel?.startsWith('nai-') ? prev.imageModel : preset.model
+                              )
+                            : prev.imageNaturalLanguage,
                       }))
                     }
                     className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                      'spanFull' in preset && preset.spanFull ? 'col-span-2' : ''
+                    } ${
                       (formData.imageProvider || 'pollinations') === preset.id
                         ? 'border-blue-500 bg-blue-50/80 ring-2 ring-blue-500/20'
                         : 'border-white/80 bg-white/55 hover:bg-white/80'
@@ -1891,26 +1962,41 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               {(formData.imageProvider || 'pollinations') !== 'pollinations' && (
                 <>
                   <div>
-                    <label className="text-xs font-semibold text-slate-700 block mb-1">
-                      画图接口地址 (Image Generations Endpoint)
-                    </label>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="text-xs font-semibold text-slate-700">
+                        {isNaiMode ? 'NAI 接口地址 (Base URL)' : '画图接口地址 (Image Generations Endpoint)'}
+                      </label>
+                      {isNaiMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleChange('imageEndpoint', 'https://image.novelai.net')}
+                          className="px-2 py-0.5 rounded-lg bg-white/80 hover:bg-white border border-white/80 text-slate-600 text-[10px] font-medium cursor-pointer"
+                        >
+                          NAI 官方地址
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="text"
                       value={formData.imageEndpoint || ''}
                       onChange={e => handleChange('imageEndpoint', e.target.value)}
-                      placeholder="https://api.openai.com/v1/images/generations"
+                      placeholder={
+                        isNaiMode
+                          ? '请自行填写 NAI 反代地址或 https://image.novelai.net'
+                          : 'https://api.openai.com/v1/images/generations'
+                      }
                       className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
                     />
                   </div>
                   <div>
                     <label className="text-xs font-semibold text-slate-700 block mb-1">
-                      画图 API 钥匙 (API Key · 选填)
+                      {isNaiMode ? 'NAI / 公益站 API Key' : '画图 API 钥匙 (API Key · 选填)'}
                     </label>
                     <input
                       type="password"
                       value={formData.imageApiKey || ''}
                       onChange={e => handleChange('imageApiKey', e.target.value)}
-                      placeholder="留空则复用主 API Key"
+                      placeholder={isNaiMode ? '填入公益站令牌或 NAI Persistent Token' : '留空则复用主 API Key'}
                       className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
                     />
                   </div>
@@ -1924,44 +2010,236 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     type="text"
                     value={formData.imageModel || ''}
                     onChange={e => handleChange('imageModel', e.target.value)}
-                    placeholder="flux / dall-e-3 / gpt-image-1"
+                    placeholder={isNaiMode ? 'nai-diffusion-5-full' : 'flux / dall-e-3 / gpt-image-1'}
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/80 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
                   />
                 </div>
                 <div>
                   <label className="text-[11px] font-semibold text-slate-700 block mb-1">生成尺寸 (Size)</label>
                   <select
-                    value={formData.imageSize || '768x1024'}
+                    value={formData.imageSize || (isNaiMode ? '832x1216' : '768x1024')}
                     onChange={e => handleChange('imageSize', e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
                   >
-                    <option value="768x1024">768x1024 (竖屏通话推荐)</option>
-                    <option value="1024x1792">1024x1792 (高清竖屏 9:16)</option>
-                    <option value="1024x1024">1024x1024 (正方形)</option>
+                    {isNaiMode ? (
+                      <>
+                        {NAI_SIZES.map(sz => (
+                          <option key={sz.value} value={sz.value}>
+                            {sz.label}
+                          </option>
+                        ))}
+                        <option value="1024x1792">1024x1792 (高清竖屏)</option>
+                      </>
+                    ) : (
+                      <>
+                        <option value="768x1024">768x1024 (竖屏通话推荐)</option>
+                        <option value="1024x1792">1024x1792 (高清竖屏 9:16)</option>
+                        <option value="1024x1024">1024x1024 (正方形)</option>
+                      </>
+                    )}
                   </select>
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 text-[10px]">
-                <span className="text-slate-500 py-0.5">常用画图模型:</span>
-                {[
-                  'flux',
-                  'turbo',
-                  'dall-e-3',
-                  'gpt-image-1',
-                  'black-forest-labs/FLUX.1-schnell',
-                  'Kwai-Kolors/Kolors',
-                ].map(m => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => handleChange('imageModel', m)}
-                    className="px-2 py-0.5 rounded bg-white/80 hover:bg-white border border-white/80 text-slate-600 cursor-pointer font-mono"
-                  >
-                    {m}
-                  </button>
-                ))}
-              </div>
+              {isNaiMode ? (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-wrap gap-1.5 text-[10px]">
+                    <span className="text-slate-500 py-0.5">NAI 模型:</span>
+                    {NAI_MODELS.map(m => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          setFormData(prev => ({
+                            ...prev,
+                            imageModel: m.id,
+                            imageNaturalLanguage: m.defaultNaturalLanguage,
+                          }))
+                        }
+                        className={`px-2 py-0.5 rounded border cursor-pointer font-mono transition-colors ${
+                          activeNaiModel === m.id
+                            ? 'bg-blue-500 text-white border-blue-500'
+                            : 'bg-white/80 hover:bg-white border-white/80 text-slate-700'
+                        }`}
+                      >
+                        {m.id}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-white/55 border border-white/80 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-800">NAI 提示词与采样参数</span>
+                      <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={formData.imageNaturalLanguage ?? naiSupportsNaturalLanguage(activeNaiModel)}
+                          onChange={e => handleChange('imageNaturalLanguage', e.target.checked)}
+                          className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                        />
+                        <span>生成英文自然语言</span>
+                      </label>
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="text-[11px] font-semibold text-slate-700">
+                          画师串 / 前置风格 (Artist Tags)
+                        </label>
+                      </div>
+                      <input
+                        type="text"
+                        value={formData.imageArtistPrompt || ''}
+                        onChange={e => handleChange('imageArtistPrompt', e.target.value)}
+                        placeholder="留空或填写常用画师/画风串，如 year 2024, newest, ciloranko"
+                        className="w-full px-3 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                      />
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {DEFAULT_NAI_ARTIST_PRESETS.map(p => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => handleChange('imageArtistPrompt', p.value)}
+                            className="px-2 py-0.5 rounded-lg bg-white/80 hover:bg-white border border-white/80 text-[10px] text-slate-600 cursor-pointer"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                        正面质量词 (Quality Tags · 留空用官方默认)
+                      </label>
+                      <input
+                        type="text"
+                        value={formData.imageQualityTags || ''}
+                        onChange={e => handleChange('imageQualityTags', e.target.value)}
+                        placeholder={naiDefaultQualityTags(activeNaiModel)}
+                        className="w-full px-3 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                        负面词 (Negative Prompt · 留空用模型默认)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={formData.imageNegativePrompt || ''}
+                        onChange={e => handleChange('imageNegativePrompt', e.target.value)}
+                        placeholder={naiDefaultUndesired(activeNaiModel)}
+                        className="w-full px-3 py-1.5 rounded-xl border border-white/80 bg-white/85 text-[11px] font-mono text-slate-800 outline-none focus:border-blue-500 resize-none"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-700 block mb-1">采样器 (Sampler)</label>
+                        <select
+                          value={formData.imageSampler || 'k_euler_ancestral'}
+                          onChange={e => handleChange('imageSampler', e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-[11px] font-mono text-slate-800 outline-none focus:border-blue-500"
+                        >
+                          {NAI_SAMPLERS.map(s => (
+                            <option key={s.id} value={s.id}>
+                              {s.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-700 block mb-1">噪声表 (Noise)</label>
+                        <select
+                          value={formData.imageNoiseSchedule || 'karras'}
+                          onChange={e => handleChange('imageNoiseSchedule', e.target.value)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-[11px] font-mono text-slate-800 outline-none focus:border-blue-500"
+                        >
+                          {NAI_NOISE_SCHEDULES.map(n => (
+                            <option key={n.id} value={n.id}>
+                              {n.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                          步数 (Steps: {formData.imageSteps ?? 23})
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          max={50}
+                          value={formData.imageSteps ?? 23}
+                          onChange={e => handleChange('imageSteps', Number(e.target.value) || 23)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                          CFG 引导 (Scale: {formData.imageScale ?? 5})
+                        </label>
+                        <input
+                          type="number"
+                          step={0.5}
+                          min={1}
+                          max={15}
+                          value={formData.imageScale ?? 5}
+                          onChange={e => handleChange('imageScale', Number(e.target.value) || 5)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-semibold text-slate-700 block mb-1">
+                          CFG Rescale ({formData.imageCfgRescale ?? 0})
+                        </label>
+                        <input
+                          type="number"
+                          step={0.05}
+                          min={0}
+                          max={1}
+                          value={formData.imageCfgRescale ?? 0}
+                          onChange={e => handleChange('imageCfgRescale', Number(e.target.value) || 0)}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
+                        />
+                      </div>
+                      <div className="flex items-end pb-1.5">
+                        <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(formData.imageVarietyBoost)}
+                            onChange={e => handleChange('imageVarietyBoost', e.target.checked)}
+                            className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          <span>Variety+ 增强防崩坏</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 text-[10px]">
+                  <span className="text-slate-500 py-0.5">常用画图模型:</span>
+                  {[
+                    'flux',
+                    'turbo',
+                    'dall-e-3',
+                    'gpt-image-1',
+                    'black-forest-labs/FLUX.1-schnell',
+                    'Kwai-Kolors/Kolors',
+                  ].map(m => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => handleChange('imageModel', m)}
+                      className="px-2 py-0.5 rounded bg-white/80 hover:bg-white border border-white/80 text-slate-600 cursor-pointer font-mono"
+                    >
+                      {m}
+                    </button>
+                  ))}
+                </div>
+              )}
 
               <div className="pt-2 border-t border-white/60 space-y-2">
                 <button
@@ -1970,10 +2248,12 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   onClick={async () => {
                     setTestingImageGen(true);
                     setTestImageResult(null);
-                    const res = await generateImageFromConfig(
-                      'Vertical WeChat video call portrait of a warm smiling East Asian companion in cozy soft window light, aesthetic cinematic illustration',
-                      formData
-                    );
+                    const testPrompt = isNaiMode
+                      ? (formData.imageNaturalLanguage ?? naiSupportsNaturalLanguage(activeNaiModel))
+                        ? '1girl, solo, upper body, black hair, brown eyes, gentle smile, looking at viewer, white knit sweater, cozy room, window light, warm sunlight, depth of field. A girl looking softly toward the viewer by a sunlit window.'
+                        : '1girl, solo, upper body, black hair, brown eyes, gentle smile, looking at viewer, white knit sweater, cozy room, window light, warm sunlight, depth of field'
+                      : 'Vertical portrait of a warm smiling companion in cozy soft window light, aesthetic cinematic illustration';
+                    const res = await generateImageFromConfig(testPrompt, formData);
                     setTestingImageGen(false);
                     setTestImageResult({ url: res.imageUrl, error: res.error });
                   }}
@@ -1997,7 +2277,8 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
             </div>
 
           </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* 底部保存 */}

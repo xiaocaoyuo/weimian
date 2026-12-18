@@ -37,6 +37,7 @@ export interface CharacterCard {
   showThoughtChain?: boolean; // 仅控制当前角色的思考链显隐
   gender?: 'male' | 'female' | 'other';
   appearance?: string; // 角色外貌描述（发型、穿搭、气质，用于视频通话生图）
+  videoCoverUrl?: string; // 默认视频通话背景图（未点击重绘时使用）
   voiceLanguage?:
     | 'auto'
     | 'zh-CN'
@@ -280,7 +281,7 @@ export interface ConnectionProfile {
 
 export type TtsProviderType = 'edge' | 'minimax' | 'browser' | 'custom';
 export type SttProviderType = 'browser' | 'openai' | 'groq' | 'siliconflow' | 'custom';
-export type ImageGenProviderType = 'pollinations' | 'openai' | 'siliconflow' | 'custom';
+export type ImageGenProviderType = 'pollinations' | 'novelai' | 'openai' | 'siliconflow' | 'custom';
 
 export interface JailbreakPreset {
   id: string;
@@ -422,12 +423,23 @@ export interface ApiConfig {
   sttEndpoint?: string;
   sttModel?: string;
   sttApiKey?: string;
-  // 画图生图 API 配置 (Pollinations 免费 / OpenAI DALL-E / 硅基流动 Flux / 自定义)
+  // 画图生图 API 配置 (Pollinations 免费 / NovelAI 公益站 / OpenAI DALL-E / 硅基流动 Flux / 自定义)
   imageProvider?: ImageGenProviderType;
   imageEndpoint?: string;
   imageApiKey?: string;
   imageModel?: string;
   imageSize?: string;
+  imageArtistPrompt?: string;
+  imageQualityTags?: string;
+  imageNegativePrompt?: string;
+  imageNaturalLanguage?: boolean;
+  imageSampler?: string;
+  imageSteps?: number;
+  imageScale?: number;
+  imageCfgRescale?: number;
+  imageNoiseSchedule?: string;
+  imageVarietyBoost?: boolean;
+  imageSeed?: number;
   // 语音 / 视频通话铃声与背景音乐配置
   callRingtoneMode?: 'classic' | 'piano' | 'musicbox' | 'chime' | 'track';
   callRingtoneTrackId?: string;

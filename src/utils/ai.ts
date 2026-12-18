@@ -27,6 +27,12 @@ import {
   DEFAULT_WECHAT_PROMPT_BLOCKS,
   DEFAULT_NOVEL_PROMPT_BLOCKS,
 } from './stDefaults';
+import {
+  isNaiConfigured,
+  naiSupportsNaturalLanguage,
+  buildNaiLocalTagsPrompt,
+  buildNaiPromptWriterInstruction,
+} from './nai';
 
 export function resolveRawGlobalPreset(apiConfig: ApiConfig): ModeSamplingPreset {
   const merged: ModeSamplingPreset = {
@@ -966,9 +972,14 @@ export function buildPromptContext(
   const presetCoreRule = macro(resolvedPreset.systemPromptOverride?.trim() || (activeMode === 'novel' ? DEFAULT_NOVEL_CORE_RULES : DEFAULT_WECHAT_CORE_RULES));
   const charCustomSys = activeChar.systemPromptOverride?.trim() ? macro(activeChar.systemPromptOverride.trim()) : '';
 
+  const useNaiImagePrompt = isNaiConfigured(state.apiConfig);
+  const useNaiNl =
+    state.apiConfig.imageNaturalLanguage ?? naiSupportsNaturalLanguage(state.apiConfig.imageModel);
   const imageTagGuide =
     !presetCoreRule.includes('[IMAGE:')
-      ? '图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:详细英文提示词|简短中文说明]。'
+      ? useNaiImagePrompt
+        ? `图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:Danbooru英文标签序列${useNaiNl ? '. 简短英文场景描述句' : ''}|简短中文说明]（不写masterpiece等质量词）。`
+        : '图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:详细英文提示词|简短中文说明]。'
       : '';
 
   const isAssistantTutorialContext =
@@ -1304,8 +1315,9 @@ export function buildPromptContext(
   if (purpose === 'chat' && detectUserImageRequest(latestUserText)) {
     postHistoryMsgs.push({
       role: 'system',
-      content:
-        '【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]，系统会弹出提示词窗口供玩家修改和确认后生成图片。',
+      content: useNaiImagePrompt
+        ? `【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:英文Danbooru标签序列${useNaiNl ? '. 简练英文场景句' : ''}|简短中文主题]。标签按“人数/外貌发色瞳色服装/景别/动作表情/光影背景”逗号分隔（不写质量词，系统会自动补全画师串与质量词）。`
+        : '【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]，系统会弹出提示词窗口供玩家修改和确认后生成图片。',
     });
   }
 
@@ -1388,8 +1400,21 @@ export function detectUserImageRequest(userText: string): boolean {
 export function buildLocalImagePromptFromTopic(
   userText: string,
   activeChar: CharacterCard,
-  chatMode: PromptMode
+  chatMode: PromptMode,
+  options?: { apiConfig?: ApiConfig }
 ): { prompt: string; caption: string } {
+  if (options?.apiConfig && isNaiConfigured(options.apiConfig)) {
+    const includeNl =
+      options.apiConfig.imageNaturalLanguage ??
+      naiSupportsNaturalLanguage(options.apiConfig.imageModel);
+    return buildNaiLocalTagsPrompt({
+      userText,
+      char: activeChar,
+      chatMode,
+      includeNaturalLanguage: includeNl,
+    });
+  }
+
   const cleanedTopic = userText
     .replace(/(?:请你|麻烦你|能不能|可以|帮我|给我|顺便|现在)?(?:发一张|发个|发张|拍一张|拍张|拍个|来一张|来张|画一张|画个|画张|生成一张|生成|制作一张|做一张|放一张|放张|放个|给我放|给我看|让我看|发过来|发给我|看看|想看|一下|过来)/g, '')
     .replace(/(?:的?图片|的?照片|的?插画|的?壁纸|的?图|吧|好不好|吗|呀|呢|啦)/g, '')
@@ -1457,7 +1482,9 @@ export function generateLocalReplyDetailed(
       : undefined;
 
   if (detectUserImageRequest(userText)) {
-    const imgDraft = buildLocalImagePromptFromTopic(userText, activeChar, chatMode);
+    const imgDraft = buildLocalImagePromptFromTopic(userText, activeChar, chatMode, {
+      apiConfig: state.apiConfig,
+    });
     if (chatMode === 'novel') {
       return {
         text: `${activeChar.name}顺着你的目光停顿了半秒，唇角微弯，将此刻的画面展现在你眼前。\n\n“看吧，这就是你想要看的那一幕。” [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
@@ -1532,7 +1559,10 @@ export function generateLocalReplyDetailed(
     const momentCopy = rawTopic
       ? `${period}刚好聊起${rawTopic}，突然很想记录下来，和某人想到一块去了。`
       : `${period}的阳光和风都刚刚好，刚聊完天心情特别明朗，顺手记一笔。`;
-    reply = `好呀，刚发了一条朋友圈，你快刷一下看看~ [MOMENT:${momentCopy}|aesthetic lifestyle photography matching ${rawTopic || period} mood, soft warm natural light]`;
+    const momentImgPrompt = isNaiConfigured(state.apiConfig)
+      ? `no humans, scenery, cozy lifestyle, ${nowHour >= 19 || nowHour < 6 ? 'night, warm indoor lamp' : 'day, soft sunlight'}, bokeh, depth of field`
+      : `aesthetic lifestyle photography matching ${rawTopic || period} mood, soft warm natural light`;
+    reply = `好呀，刚发了一条朋友圈，你快刷一下看看~ [MOMENT:${momentCopy}|${momentImgPrompt}]`;
   } else if (/(唱歌|唱首歌|唱段歌|唱一首|听你唱)/.test(text)) {
     thoughtHint = '给对方轻轻唱一小段贴合当下心情的歌';
     reply = `[SING:写给${nick}的小夜曲|温柔木吉他清唱]月光悄悄落在窗沿上\n你的消息比晚风还要轻\n别怕路长也别怕夜晚太静\n我一直都在你转身就能听见的地方\n唱一首只有我们知道的歌给你听[/SING]`;
@@ -2579,6 +2609,9 @@ export async function generateMomentPostContent(
   let errorMessage: string | undefined;
 
   if (state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint) {
+    const useNaiMomentImg = isNaiConfigured(state.apiConfig);
+    const useNaiMomentNl =
+      state.apiConfig.imageNaturalLanguage ?? naiSupportsNaturalLanguage(state.apiConfig.imageModel);
     const prompt = `当前真实时间为：${realTimeStr}。
 请你完全以「${char.name}」的身份，发一条微信朋友圈动态，并与你们的聊天记忆打通。
 参考你们刚刚聊过的内容：
@@ -2587,7 +2620,11 @@ ${memDigest ? `你们的共同记忆：${memDigest}` : ''}
 
 要求：
 1. 结合你的人设性格（${char.personality || '自然随和'}）、现在真实时段（${period}）、近期聊天内容和共同记忆，写 25~90 字完整、生动的微信朋友圈正文，必须把话说完。
-2. 如需配图，请在写完整条正文之后另起一行附上：[MOMENT_IMG: 用 20~40 个英文单词描述照片构图与氛围]。
+2. 如需配图，请在写完整条正文之后另起一行附上：${
+      useNaiMomentImg
+        ? `[MOMENT_IMG: 英文Danbooru标签序列${useNaiMomentNl ? '. 简练英文场景句' : ''}（不写quality/masterpiece等质量词，若是人物自拍需含外貌特征）]`
+        : `[MOMENT_IMG: 用 20~40 个英文单词描述照片构图与氛围]`
+    }。
 3. 严格只输出纯文本与可选的 [MOMENT_IMG: ...]，禁止加引号，绝对禁止输出任何代码块(\`\`\`)、HTML/CSS/JSON 代码或表情标签。`;
 
     const res = await sendChatMessage(state, prompt, {
@@ -2609,15 +2646,27 @@ ${memDigest ? `你们的共同记忆：${memDigest}` : ''}
     const isRain = /(雨|伞|雨天)/.test(contextMix);
     const isNight = now.getHours() >= 19 || now.getHours() < 5;
     const isMorning = now.getHours() >= 5 && now.getHours() < 11;
-    visualPrompt = isCafe
-      ? `Aesthetic photography of a warm latte coffee cup on a wooden cafe table by the window, ${isNight ? 'soft evening golden ambient glow' : 'gentle daylight'}, film grain, peaceful slice of life`
-      : isRain
-      ? `Close-up aesthetic street view through a rain-streaked glass window with warm bokeh city lights, cozy rainy mood, cinematic photography`
-      : isNight
-      ? `Atmospheric late night city balcony sky with crescent moon and soft glowing streetlights, peaceful quiet night mood, film photography`
-      : isMorning
-      ? `Fresh morning sunlight streaming across a clean desk with a glass of water and notebook, soft airy pastel aesthetic photography`
-      : `Gentle afternoon golden hour sky with soft pastel clouds above quiet rooftops, dreamy lifestyle photography`;
+    if (isNaiConfigured(state.apiConfig)) {
+      visualPrompt = isCafe
+        ? `no humans, cafe, wooden table, latte coffee cup, steam, by window, ${isNight ? 'night, warm indoor light' : 'day, soft sunlight'}, bokeh, depth of field`
+        : isRain
+        ? `no humans, window, raindrops on glass, city lights, bokeh, rainy night, atmospheric lighting`
+        : isNight
+        ? `no humans, balcony, night sky, crescent moon, city streetlights, calm atmosphere, depth of field`
+        : isMorning
+        ? `no humans, desk, morning sunlight, window light, glass of water, open notebook, peaceful, clean aesthetic`
+        : `no humans, sky, pastel clouds, golden hour, rooftops, serene scenery, depth of field`;
+    } else {
+      visualPrompt = isCafe
+        ? `Aesthetic photography of a warm latte coffee cup on a wooden cafe table by the window, ${isNight ? 'soft evening golden ambient glow' : 'gentle daylight'}, film grain, peaceful slice of life`
+        : isRain
+        ? `Close-up aesthetic street view through a rain-streaked glass window with warm bokeh city lights, cozy rainy mood, cinematic photography`
+        : isNight
+        ? `Atmospheric late night city balcony sky with crescent moon and soft glowing streetlights, peaceful quiet night mood, film photography`
+        : isMorning
+        ? `Fresh morning sunlight streaming across a clean desk with a glass of water and notebook, soft airy pastel aesthetic photography`
+        : `Gentle afternoon golden hour sky with soft pastel clouds above quiet rooftops, dreamy lifestyle photography`;
+    }
   }
 
   // 若配置了画图接口或使用默认免费生图且获得了画面描述，自动为朋友圈配图
@@ -3603,9 +3652,27 @@ export async function autoSummarizeConversationMemory(
  */
 export async function generateImageFromConfig(
   prompt: string,
-  apiConfig: AppState['apiConfig']
+  apiConfig: AppState['apiConfig'],
+  overrides?: {
+    negativePrompt?: string;
+    artistPrompt?: string;
+    qualityTags?: string;
+  }
 ): Promise<{ imageUrl?: string; error?: string }> {
   try {
+    const resolvedNegativePrompt =
+      overrides?.negativePrompt !== undefined
+        ? overrides.negativePrompt
+        : apiConfig.imageNegativePrompt || '';
+    const resolvedArtistPrompt =
+      overrides?.artistPrompt !== undefined
+        ? overrides.artistPrompt
+        : apiConfig.imageArtistPrompt || '';
+    const resolvedQualityTags =
+      overrides?.qualityTags !== undefined
+        ? overrides.qualityTags
+        : apiConfig.imageQualityTags || '';
+
     const res = await fetch('/api/image/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3616,6 +3683,16 @@ export async function generateImageFromConfig(
         apiKey: apiConfig.imageApiKey || apiConfig.apiKey || '',
         model: apiConfig.imageModel || '',
         size: apiConfig.imageSize || '768x1024',
+        artistPrompt: resolvedArtistPrompt,
+        qualityTags: resolvedQualityTags,
+        negativePrompt: resolvedNegativePrompt,
+        sampler: apiConfig.imageSampler || 'k_euler_ancestral',
+        steps: apiConfig.imageSteps ?? 23,
+        scale: apiConfig.imageScale ?? 5,
+        cfgRescale: apiConfig.imageCfgRescale ?? 0,
+        noiseSchedule: apiConfig.imageNoiseSchedule || 'karras',
+        varietyBoost: Boolean(apiConfig.imageVarietyBoost),
+        seed: apiConfig.imageSeed ?? 0,
       }),
     });
     const data = await res.json().catch(() => ({}));
@@ -3634,7 +3711,7 @@ export async function generateImageFromConfig(
 }
 
 /**
- * 根据聊天需求、角色外貌人设与小说/对话场景，草拟可由用户编辑确认的生图提示词
+ * 根据聊天需求、角色外貌人设与小说/对话场景，草拟可由用户编辑确认的生图提示词（兼容 ST-BaiBai-Image NAI Tag 风格）
  */
 export async function draftImagePromptFromChat(
   state: AppState,
@@ -3644,11 +3721,17 @@ export async function draftImagePromptFromChat(
   chatMode: PromptMode = 'wechat'
 ): Promise<{ prompt: string; caption?: string }> {
   const char = resolveActiveCharacter(state, targetChar);
-  const localDraft = buildLocalImagePromptFromTopic(userRequestText, char, chatMode);
+  const localDraft = buildLocalImagePromptFromTopic(userRequestText, char, chatMode, {
+    apiConfig: state.apiConfig,
+  });
 
   if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
     return localDraft;
   }
+
+  const useNai = isNaiConfigured(state.apiConfig);
+  const includeNl =
+    state.apiConfig.imageNaturalLanguage ?? naiSupportsNaturalLanguage(state.apiConfig.imageModel);
 
   try {
     const genderCn = char.gender === 'female' ? '女性' : char.gender === 'male' ? '男性' : '中性/自定义';
@@ -3658,7 +3741,16 @@ export async function draftImagePromptFromChat(
       .map(m => `${m.sender === 'user' ? state.userProfile?.name || '玩家' : char.name}: ${m.content.slice(0, 80)}`)
       .join('\n');
 
-    const promptReq = `玩家刚刚在${chatMode === 'novel' ? '小说沉浸模式' : '微信对话'}中向角色「${char.name}」提出发图/生图请求：
+    const promptReq = useNai
+      ? `玩家刚刚在${chatMode === 'novel' ? '小说沉浸模式' : '微信对话'}中向角色「${char.name}」提出发图/生图请求：
+玩家的话：「${userRequestText}」
+${aiReplyText ? `角色刚刚的文字回复：「${aiReplyText.slice(0, 140)}」` : ''}
+角色信息：性别 ${genderCn}，外貌与穿搭：${char.appearance || '请合理具象化发色、瞳色与服装材质'}，当前状态：${char.statusText || '在线'}。
+近期对话片段：
+${recentMsgs || '（无）'}
+
+请根据当前场景与人物特征输出 NovelAI 专用提示词（不要包含 quality/masterpiece 等质量词，也不要引号或中文解释）。`
+      : `玩家刚刚在${chatMode === 'novel' ? '小说沉浸模式' : '微信对话'}中向角色「${char.name}」提出发图/生图请求：
 玩家的话：「${userRequestText}」
 ${aiReplyText ? `角色刚刚的文字回复：「${aiReplyText.slice(0, 140)}」` : ''}
 角色信息：性别 ${genderCn}，外貌与穿搭：${char.appearance || '自然优雅、符合人设'}，当前状态：${char.statusText || '在线'}。
@@ -3676,12 +3768,13 @@ ${recentMsgs || '（无）'}
       [
         {
           role: 'system',
-          content:
-            'You are an expert AI image prompt writer. Output only one clean, vivid English image generation prompt with lighting, composition, style, and subject details.',
+          content: useNai
+            ? buildNaiPromptWriterInstruction(includeNl)
+            : 'You are an expert AI image prompt writer. Output only one clean, vivid English image generation prompt with lighting, composition, style, and subject details.',
         },
         { role: 'user', content: promptReq },
       ],
-      { temperature: 0.7, maxTokens: 220, stripThoughtTags: true },
+      { temperature: 0.7, maxTokens: 260, stripThoughtTags: true },
       14000
     );
 
@@ -3769,6 +3862,18 @@ export function buildLocalVideoCoverPrompt(
   targetChar?: CharacterCard
 ): string {
   const char = resolveActiveCharacter(state, targetChar);
+  if (isNaiConfigured(state.apiConfig)) {
+    const includeNl =
+      state.apiConfig.imageNaturalLanguage ??
+      naiSupportsNaturalLanguage(state.apiConfig.imageModel);
+    return buildNaiLocalTagsPrompt({
+      userText: '视频通话近照自拍',
+      char,
+      chatMode: 'wechat',
+      includeNaturalLanguage: includeNl,
+    }).prompt;
+  }
+
   const nowHour = new Date().getHours();
   const isRealNight = nowHour >= 19 || nowHour < 6;
   const recentMsgs = state.messages
@@ -3823,6 +3928,10 @@ export async function draftVideoCoverPrompt(
     return fallbackPrompt;
   }
 
+  const useNai = isNaiConfigured(state.apiConfig);
+  const includeNl =
+    state.apiConfig.imageNaturalLanguage ?? naiSupportsNaturalLanguage(state.apiConfig.imageModel);
+
   const recentMsgs = state.messages
     .filter(m => !m.groupId && m.characterId === char.id && m.type !== 'poke')
     .slice(-8)
@@ -3831,7 +3940,16 @@ export async function draftVideoCoverPrompt(
 
   try {
     const genderCn = char.gender === 'female' ? '女性' : char.gender === 'male' ? '男性' : '中性/自定义';
-    const promptReq = `当前真实时间：${getRealTimeContextString()}。
+    const promptReq = useNai
+      ? `当前真实时间：${getRealTimeContextString()}。
+请根据以下角色的【性别】、【外貌描述】与【最近聊天正在做的事情】，编写视频通话前置镜头 POV 画面的 NovelAI Danbooru 提示词（包含 front-camera / looking at viewer / upper body 等标签，不写质量词）：
+角色名字：${char.name}
+角色性别：${genderCn}
+外貌与穿搭描述：${char.appearance || '请结合人设合理具象化外貌发型与服饰'}
+当前状态：${char.statusText || '在线'}
+最近聊天上下文：
+${recentMsgs || '刚打开视频通话准备和你聊天。'}`
+      : `当前真实时间：${getRealTimeContextString()}。
 请根据以下角色的【性别】、【外貌描述】、【当前状态与聊天上下文中正在做的事情】以及当前真实时段光线，提炼一句英文画图 Prompt，生成微信视频通话的对方实时前置摄像头画面。
 角色名字：${char.name}
 角色性别：${genderCn}
@@ -3852,10 +3970,15 @@ ${recentMsgs || '刚打开微信准备和你打视频通话。'}
       state.apiConfig.modelName,
       state.apiConfig.apiKey,
       [
-        { role: 'system', content: 'You are an expert AI image prompt writer. Output only one clean English prompt matching the subject gender, appearance, and current activity.' },
+        {
+          role: 'system',
+          content: useNai
+            ? buildNaiPromptWriterInstruction(includeNl)
+            : 'You are an expert AI image prompt writer. Output only one clean English prompt matching the subject gender, appearance, and current activity.',
+        },
         { role: 'user', content: promptReq },
       ],
-      { temperature: 0.7, maxTokens: 200, stripThoughtTags: true },
+      { temperature: 0.7, maxTokens: 220, stripThoughtTags: true },
       15000
     );
     if (aiPrompt.trim()) {

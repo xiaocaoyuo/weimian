@@ -21,6 +21,7 @@ import {
   splitReplyIntoBubbles, openAmapApp, reverseGeocodeAmap
 } from '../utils/ai';
 import { hexToRgba, compressImageFile } from '../utils/storage';
+import { isNaiConfigured, naiDefaultUndesired } from '../utils/nai';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { selectBrainMemoriesForPrompt } from '../utils/memory';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
@@ -256,12 +257,26 @@ export const ChatScreen: React.FC<Props> = ({
   const [translatingMsgIds, setTranslatingMsgIds] = React.useState<Record<string, boolean>>({});
   const [imagePromptModal, setImagePromptModal] = React.useState<{
     prompt: string;
+    negativePrompt: string;
     caption?: string;
     userRequestText: string;
     isDrafting?: boolean;
     isGenerating?: boolean;
     error?: string | null;
   } | null>(null);
+
+  const resolveDefaultNegativePrompt = React.useCallback(
+    (cfg: AppState['apiConfig'] = state.apiConfig) => {
+      if (cfg.imageNegativePrompt && cfg.imageNegativePrompt.trim()) {
+        return cfg.imageNegativePrompt.trim();
+      }
+      if (isNaiConfigured(cfg)) {
+        return naiDefaultUndesired(cfg.imageModel);
+      }
+      return '';
+    },
+    [state.apiConfig]
+  );
 
   // 我方语音录制与 STT 状态
   const [voiceModeOpen, setVoiceModeOpen] = React.useState(false);
@@ -734,6 +749,7 @@ export const ChatScreen: React.FC<Props> = ({
         promptEditedByUserRef.current = false;
         setImagePromptModal({
           prompt: imageRequest.prompt,
+          negativePrompt: resolveDefaultNegativePrompt(state.apiConfig),
           caption: imageRequest.caption,
           userRequestText: userRequestText || imageRequest.caption || '',
           isDrafting: false,
@@ -747,18 +763,21 @@ export const ChatScreen: React.FC<Props> = ({
         hasImageRequest: Boolean(imageRequest),
       };
     },
-    [buildCharReplyMessage, onSaveWorkbenchItems, onUpdateMessages, onUpdateCharacterSnippet, onPostCharacterMomentFromChat, onDeleteCharacterMomentFromChat, character, state.apiConfig.amapKey]
+    [buildCharReplyMessage, onSaveWorkbenchItems, onUpdateMessages, onUpdateCharacterSnippet, onPostCharacterMomentFromChat, onDeleteCharacterMomentFromChat, character, state.apiConfig, resolveDefaultNegativePrompt]
   );
 
   const openFallbackImagePromptModal = React.useCallback(
     (stateSnapshot: AppState, userText: string, aiReplyCleanText?: string) => {
       const chatMode = isNovelMode ? 'novel' : 'wechat';
-      const localDraft = buildLocalImagePromptFromTopic(userText, character, chatMode);
+      const localDraft = buildLocalImagePromptFromTopic(userText, character, chatMode, {
+        apiConfig: stateSnapshot.apiConfig,
+      });
       const canRefineWithApi = state.apiConfig.mode === 'api' && Boolean(state.apiConfig.chatEndpoint);
 
       promptEditedByUserRef.current = false;
       setImagePromptModal({
         prompt: localDraft.prompt,
+        negativePrompt: resolveDefaultNegativePrompt(stateSnapshot.apiConfig),
         caption: localDraft.caption,
         userRequestText: userText,
         isDrafting: canRefineWithApi,
@@ -878,6 +897,7 @@ export const ChatScreen: React.FC<Props> = ({
           promptEditedByUserRef.current = false;
           setImagePromptModal({
             prompt: res.imageRequest.prompt,
+            negativePrompt: resolveDefaultNegativePrompt(stateForAi.apiConfig),
             caption: res.imageRequest.caption,
             userRequestText: text || res.imageRequest.caption || '',
             isDrafting: false,
@@ -962,7 +982,9 @@ export const ChatScreen: React.FC<Props> = ({
 
     const targetChar = character;
     setImagePromptModal(prev => (prev ? { ...prev, isGenerating: true, error: null } : null));
-    const res = await generateImageFromConfig(cleanPrompt, state.apiConfig);
+    const res = await generateImageFromConfig(cleanPrompt, state.apiConfig, {
+      negativePrompt: imagePromptModal.negativePrompt,
+    });
     if (res.imageUrl) {
       sounds.playReceive();
       const generatedMsg: Message = {
@@ -1310,6 +1332,7 @@ export const ChatScreen: React.FC<Props> = ({
           promptEditedByUserRef.current = false;
           setImagePromptModal({
             prompt: res.imageRequest.prompt,
+            negativePrompt: resolveDefaultNegativePrompt(stateForVoiceAi.apiConfig),
             caption: res.imageRequest.caption,
             userRequestText: cleanSpoken || res.imageRequest.caption || '',
             isDrafting: false,
@@ -4282,20 +4305,39 @@ export const ChatScreen: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-slate-700">
-                  画图 Prompt（可自由增删修改）
+                  {isNaiConfigured(state.apiConfig) ? '正向提示词 (NAI Tag)' : '正向提示词 (Prompt)'}
                 </label>
-                <button
-                  type="button"
-                  disabled={Boolean(imagePromptModal.isDrafting || imagePromptModal.isGenerating)}
-                  onClick={handleRedraftImagePrompt}
-                  className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${imagePromptModal.isDrafting ? 'animate-spin' : ''}`} />
-                  <span>{imagePromptModal.isDrafting ? '重拟中...' : '重新拟词'}</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(imagePromptModal.isGenerating)}
+                    onClick={() => {
+                      promptEditedByUserRef.current = true;
+                      setImagePromptModal(prev => (prev ? { ...prev, prompt: '', error: null } : null));
+                    }}
+                    className="px-2 py-1 rounded-lg text-[11px] font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer disabled:opacity-45"
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(imagePromptModal.isDrafting || imagePromptModal.isGenerating)}
+                    onClick={handleRedraftImagePrompt}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-100 flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${imagePromptModal.isDrafting ? 'animate-spin' : ''}`} />
+                    <span>
+                      {imagePromptModal.isDrafting
+                        ? '重拟中...'
+                        : isNaiConfigured(state.apiConfig)
+                          ? 'AI重拟Tag'
+                          : '重新拟词'}
+                    </span>
+                  </button>
+                </div>
               </div>
               <textarea
                 rows={4}
@@ -4305,16 +4347,24 @@ export const ChatScreen: React.FC<Props> = ({
                   promptEditedByUserRef.current = true;
                   setImagePromptModal(prev => (prev ? { ...prev, prompt: e.target.value, error: null } : null));
                 }}
-                placeholder="输入希望生成的英文或中文画面提示词..."
+                placeholder="输入希望生成的英文画面提示词..."
                 className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2.5 text-xs text-slate-900 leading-relaxed outline-none resize-none transition-colors"
               />
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                {[
-                  { label: '+ 真实摄影', suffix: ', candid smartphone photo, natural skin texture, film grain' },
-                  { label: '+ 日系插画', suffix: ', delicate anime illustration aesthetic, soft cel shading' },
-                  { label: '+ 电影柔光', suffix: ', cinematic soft bokeh, golden hour atmospheric lighting' },
-                  { label: '+ 竖屏 9:16', suffix: ', vertical 9:16 portrait framing' },
-                ].map(opt => (
+                {(isNaiConfigured(state.apiConfig)
+                  ? [
+                      { label: '+ 精致特写', suffix: ', close-up, detailed face, detailed eyes' },
+                      { label: '+ 温柔柔光', suffix: ', soft lighting, warm light, bokeh, depth of field' },
+                      { label: '+ 自拍视角', suffix: ', selfie, looking at viewer, gentle smile' },
+                      { label: '+ 夜景氛围', suffix: ', night, warm indoor lamp, atmospheric' },
+                    ]
+                  : [
+                      { label: '+ 真实摄影', suffix: ', candid smartphone photo, natural skin texture, film grain' },
+                      { label: '+ 日系插画', suffix: ', delicate anime illustration aesthetic, soft cel shading' },
+                      { label: '+ 电影柔光', suffix: ', cinematic soft bokeh, golden hour atmospheric lighting' },
+                      { label: '+ 竖屏 9:16', suffix: ', vertical 9:16 portrait framing' },
+                    ]
+                ).map(opt => (
                   <button
                     key={opt.label}
                     type="button"
@@ -4335,6 +4385,48 @@ export const ChatScreen: React.FC<Props> = ({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+
+              <div className="pt-1 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-700">
+                    负面提示词 (Negative Prompt)
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(imagePromptModal.isGenerating)}
+                      onClick={() =>
+                        setImagePromptModal(prev =>
+                          prev ? { ...prev, negativePrompt: resolveDefaultNegativePrompt(state.apiConfig) } : null
+                        )
+                      }
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-100 cursor-pointer disabled:opacity-45"
+                    >
+                      默认
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(imagePromptModal.isGenerating)}
+                      onClick={() =>
+                        setImagePromptModal(prev => (prev ? { ...prev, negativePrompt: '' } : null))
+                      }
+                      className="px-2 py-0.5 rounded-lg text-[10px] font-medium text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer disabled:opacity-45"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  rows={2}
+                  value={imagePromptModal.negativePrompt}
+                  disabled={Boolean(imagePromptModal.isGenerating)}
+                  onChange={e =>
+                    setImagePromptModal(prev => (prev ? { ...prev, negativePrompt: e.target.value } : null))
+                  }
+                  placeholder="填写不希望出现在画面中的元素（留空则使用模型默认负面词）"
+                  className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2 text-[11px] font-mono text-slate-800 leading-relaxed outline-none resize-none transition-colors"
+                />
               </div>
             </div>
 

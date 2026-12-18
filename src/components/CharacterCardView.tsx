@@ -3,7 +3,7 @@ import { ApiConfig, CharacterCard, KugouAuthState, MusicTrack, ThemeColors, TtsP
 import {
   ArrowLeft, X, Save, Upload, Download, CheckCircle2, AlertCircle,
   Trash2, AlertTriangle, Volume2, Play, Square, RefreshCw, Phone, Search, Music, Loader2,
-  User, BookmarkPlus, FileJson, Image as ImageIcon, MapPin
+  User, BookmarkPlus, FileJson, Image as ImageIcon, MapPin, Camera
 } from 'lucide-react';
 import {
   sounds,
@@ -542,6 +542,18 @@ export const CharacterCardView: React.FC<Props> = ({
     }
   };
 
+  const handleVideoCoverImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const base64 = await compressImageFile(file, 1080, 0.86);
+      setFormData(prev => ({ ...prev, videoCoverUrl: base64 }));
+    } catch {
+      // ignore invalid image
+    }
+  };
+
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
       {/* 顶栏（带显式微信风格返回按钮） */}
@@ -692,6 +704,50 @@ export const CharacterCardView: React.FC<Props> = ({
                     className="text-[10px] text-rose-500 hover:underline cursor-pointer"
                   >
                     移除自定义图片头像，使用文字头像
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm flex items-center gap-3.5">
+              <div className="w-14 h-[74px] rounded-2xl bg-slate-100 border border-slate-200/80 overflow-hidden shrink-0 flex items-center justify-center text-slate-400 relative">
+                {formData.videoCoverUrl ? (
+                  <img
+                    src={formData.videoCoverUrl}
+                    alt="默认视频通话背景"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <Camera className="w-5 h-5" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-800">默认视频通话背景图</span>
+                  <label className="px-2.5 py-1 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 text-[11px] font-medium cursor-pointer shrink-0 transition-colors">
+                    导入图片
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleVideoCoverImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  value={formData.videoCoverUrl || ''}
+                  onChange={e => handleChange('videoCoverUrl', e.target.value)}
+                  placeholder="也可粘贴图片链接（留空则在视频时自选是否生成）"
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white/85 text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                />
+                {formData.videoCoverUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setFormData(prev => ({ ...prev, videoCoverUrl: '' }))}
+                    className="text-[10px] text-rose-500 hover:underline cursor-pointer"
+                  >
+                    移除默认视频通话背景图
                   </button>
                 )}
               </div>

@@ -16,12 +16,12 @@ import {
 import {
   generateCallGreeting,
   generateCallVoiceReply,
-  generateVideoCallCover,
   buildLocalVideoCoverPrompt,
   draftVideoCoverPrompt,
   generateImageFromConfig,
   sanitizeCallDialogueText,
 } from '../utils/ai';
+import { isNaiConfigured, naiDefaultUndesired } from '../utils/nai';
 import { useBackHandler } from '../utils/backNav';
 
 export interface CallDialogueTurn {
@@ -97,13 +97,18 @@ export const CallModal: React.FC<Props> = ({
   const [textReplyInput, setTextReplyInput] = React.useState('');
   const [speechTip, setSpeechTip] = React.useState<string | null>(null);
 
-  // 视频通话封面状态
-  const [coverImageUrl, setCoverImageUrl] = React.useState<string | null>(null);
+  // 视频通话封面状态（优先使用角色卡默认背景图，未设置时由用户自主选择是否生图）
+  const [coverImageUrl, setCoverImageUrl] = React.useState<string | null>(() =>
+    type === 'video' && character.videoCoverUrl?.trim() ? character.videoCoverUrl.trim() : null
+  );
   const [coverLoading, setCoverLoading] = React.useState(false);
   const [coverError, setCoverError] = React.useState<string | null>(null);
+  const [videoCoverChoice, setVideoCoverChoice] = React.useState<'pending' | 'skipped'>('pending');
   const [lastCoverPrompt, setLastCoverPrompt] = React.useState<string>('');
+  const [lastCoverNegativePrompt, setLastCoverNegativePrompt] = React.useState<string>('');
   const [coverPromptModal, setCoverPromptModal] = React.useState<{
     prompt: string;
+    negativePrompt: string;
     isDrafting?: boolean;
     isGenerating?: boolean;
     error?: string | null;
@@ -158,25 +163,24 @@ export const CallModal: React.FC<Props> = ({
 
   const playlist = state.musicPlaylist || [];
 
-  const fetchVideoCover = React.useCallback(async () => {
-    if (type !== 'video') return;
-    setCoverLoading(true);
-    setCoverError(null);
-    const res = await generateVideoCallCover(stateRef.current, character);
-    setCoverLoading(false);
-    if (res.prompt) {
-      setLastCoverPrompt(res.prompt);
-    }
-    if (res.imageUrl) {
-      setCoverImageUrl(res.imageUrl);
-    } else if (res.error) {
-      setCoverError(res.error);
-    }
-  }, [type, character]);
+  const resolveDefaultVideoNegativePrompt = React.useCallback(
+    (cfg: ApiConfig = stateRef.current.apiConfig) => {
+      if (cfg.imageNegativePrompt && cfg.imageNegativePrompt.trim()) {
+        return cfg.imageNegativePrompt.trim();
+      }
+      if (isNaiConfigured(cfg)) {
+        return naiDefaultUndesired(cfg.imageModel);
+      }
+      return '';
+    },
+    []
+  );
 
   const openRedrawCoverPromptModal = React.useCallback(() => {
     if (type !== 'video' || coverLoading) return;
     const initialPrompt = lastCoverPrompt.trim() || buildLocalVideoCoverPrompt(stateRef.current, character);
+    const initialNegativePrompt =
+      lastCoverNegativePrompt || resolveDefaultVideoNegativePrompt(stateRef.current.apiConfig);
     const shouldRefine =
       !lastCoverPrompt.trim() &&
       stateRef.current.apiConfig.mode === 'api' &&
@@ -185,6 +189,7 @@ export const CallModal: React.FC<Props> = ({
     coverPromptEditedRef.current = false;
     setCoverPromptModal({
       prompt: initialPrompt,
+      negativePrompt: initialNegativePrompt,
       isDrafting: shouldRefine,
       isGenerating: false,
       error: null,
@@ -210,7 +215,7 @@ export const CallModal: React.FC<Props> = ({
           setCoverPromptModal(prev => (prev ? { ...prev, isDrafting: false } : null));
         });
     }
-  }, [type, coverLoading, lastCoverPrompt, character]);
+  }, [type, coverLoading, lastCoverPrompt, lastCoverNegativePrompt, character, resolveDefaultVideoNegativePrompt]);
 
   const handleRedraftCoverPrompt = async () => {
     if (!coverPromptModal || coverPromptModal.isDrafting || coverPromptModal.isGenerating) return;
@@ -236,18 +241,21 @@ export const CallModal: React.FC<Props> = ({
     }
 
     setLastCoverPrompt(cleanPrompt);
+    setLastCoverNegativePrompt(coverPromptModal.negativePrompt);
     setCoverPromptModal(prev => (prev ? { ...prev, isGenerating: true, error: null } : null));
     setCoverLoading(true);
     setCoverError(null);
 
-    const res = await generateImageFromConfig(cleanPrompt, stateRef.current.apiConfig);
+    const res = await generateImageFromConfig(cleanPrompt, stateRef.current.apiConfig, {
+      negativePrompt: coverPromptModal.negativePrompt,
+    });
     setCoverLoading(false);
 
     if (res.imageUrl) {
       setCoverImageUrl(res.imageUrl);
       setCoverPromptModal(null);
     } else {
-      const errMsg = res.error || '重新生成画面失败，请检查画图接口设置或微调提示词重试';
+      const errMsg = res.error || '生成画面失败，请检查画图接口设置或微调提示词重试';
       setCoverPromptModal(prev =>
         prev ? { ...prev, isGenerating: false, error: errMsg } : null
       );
@@ -285,8 +293,16 @@ export const CallModal: React.FC<Props> = ({
       setSpeechTip(msg);
     });
 
-    if (type === 'video') {
-      fetchVideoCover();
+    if (type === 'video' && stateRef.current.apiConfig.mode === 'api' && stateRef.current.apiConfig.chatEndpoint) {
+      void draftVideoCoverPrompt(stateRef.current, character)
+        .then(drafted => {
+          if (drafted?.trim()) {
+            setLastCoverPrompt(drafted.trim());
+          }
+        })
+        .catch(() => {
+          // ignore background pre-draft errors
+        });
     }
     return () => {
       sounds.stopRingtone();
@@ -862,7 +878,7 @@ export const CallModal: React.FC<Props> = ({
             ) : (
               <RefreshCw className="w-3.5 h-3.5" />
             )}
-            <span>{coverLoading ? '绘制画面中...' : '重绘画面'}</span>
+            <span>{coverLoading ? '绘制画面中...' : coverImageUrl ? '重绘画面' : '生成画面'}</span>
           </button>
 
           <button
@@ -919,13 +935,13 @@ export const CallModal: React.FC<Props> = ({
               )}
             </div>
 
-            {/* 视频通话未生成画面前的柔和状态与轻量重绘操作 */}
+            {/* 视频通话未生成画面前的自主选择操作 */}
             {type === 'video' && !coverImageUrl && (
-              <div className="pt-1 flex flex-col items-center gap-2">
+              <div className="pt-2 flex flex-col items-center gap-2.5">
                 {coverLoading ? (
-                  <div className="inline-flex items-center gap-1.5 text-xs text-white/80">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white/85" />
-                    <span>正在为 {character.name || 'TA'} 构思实时视频画面...</span>
+                  <div className="inline-flex items-center gap-1.5 text-xs text-white/85">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-white/90" />
+                    <span>正在为 {character.name || 'TA'} 绘制实时视频画面...</span>
                   </div>
                 ) : coverError ? (
                   <>
@@ -938,12 +954,30 @@ export const CallModal: React.FC<Props> = ({
                       className="min-h-[40px] px-4 py-1.5 rounded-full bg-white/16 hover:bg-white/26 backdrop-blur-xl border border-white/28 text-xs font-medium text-white flex items-center gap-1.5 cursor-pointer transition-all"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
-                      <span>重新生成视频画面</span>
+                      <span>调整提示词重试</span>
                     </button>
                   </>
+                ) : videoCoverChoice === 'pending' ? (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={openRedrawCoverPromptModal}
+                      className="min-h-[38px] px-4 py-1.5 rounded-full bg-white text-slate-900 hover:bg-white/90 text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-lg transition-all active:scale-95"
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>生成视频画面</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVideoCoverChoice('skipped')}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-full bg-white/14 hover:bg-white/22 backdrop-blur-xl border border-white/25 text-xs font-medium text-white/85 cursor-pointer transition-all"
+                    >
+                      暂不生成
+                    </button>
+                  </div>
                 ) : (
-                  <p className="text-xs text-white/70">
-                    {status === 'ringing' ? '等待画面接通中...' : '实时画面待命'}
+                  <p className="text-xs text-white/65">
+                    已使用默认通话背景（可随时点左上角“生成画面”）
                   </p>
                 )}
               </div>
@@ -1308,20 +1342,33 @@ export const CallModal: React.FC<Props> = ({
               </button>
             </div>
 
-            <div className="space-y-2">
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-white/85">
-                  画面描述 Prompt（支持自由修改）
+                  {isNaiConfigured(state.apiConfig) ? '正向提示词 (NAI Tag)' : '正向提示词 (Prompt)'}
                 </label>
-                <button
-                  type="button"
-                  disabled={Boolean(coverPromptModal.isDrafting || coverPromptModal.isGenerating)}
-                  onClick={handleRedraftCoverPrompt}
-                  className="px-2.5 py-1 rounded-full text-[11px] font-medium text-white/85 hover:text-white hover:bg-white/12 border border-white/15 flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className={`w-3 h-3 ${coverPromptModal.isDrafting ? 'animate-spin' : ''}`} />
-                  <span>{coverPromptModal.isDrafting ? '重拟中...' : '重新拟词'}</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={Boolean(coverPromptModal.isGenerating)}
+                    onClick={() => {
+                      coverPromptEditedRef.current = true;
+                      setCoverPromptModal(prev => (prev ? { ...prev, prompt: '', error: null } : null));
+                    }}
+                    className="px-2 py-1 rounded-full text-[11px] font-medium text-white/70 hover:text-white hover:bg-white/12 cursor-pointer disabled:opacity-45"
+                  >
+                    清空
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(coverPromptModal.isDrafting || coverPromptModal.isGenerating)}
+                    onClick={handleRedraftCoverPrompt}
+                    className="px-2.5 py-1 rounded-full text-[11px] font-medium text-white/85 hover:text-white hover:bg-white/12 border border-white/15 flex items-center gap-1 cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${coverPromptModal.isDrafting ? 'animate-spin' : ''}`} />
+                    <span>{coverPromptModal.isDrafting ? '重拟中...' : 'AI拟词'}</span>
+                  </button>
+                </div>
               </div>
               <textarea
                 rows={4}
@@ -1337,12 +1384,20 @@ export const CallModal: React.FC<Props> = ({
                 className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2.5 text-xs text-white placeholder:text-white/45 leading-relaxed outline-none resize-none transition-colors"
               />
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
-                {[
-                  { label: '+ 微笑直视镜头', suffix: ', warm gentle smile looking directly into phone camera' },
-                  { label: '+ 夜间暖灯', suffix: ', cozy warm bedside lamp lighting, quiet night room' },
-                  { label: '+ 咖啡馆', suffix: ', seated in a sunlit cozy cafe with warm drink' },
-                  { label: '+ 凑近镜头', suffix: ', close-up candid front camera framing, natural skin texture' },
-                ].map(opt => (
+                {(isNaiConfigured(state.apiConfig)
+                  ? [
+                      { label: '+ 微笑直视镜头', suffix: ', looking at viewer, gentle smile' },
+                      { label: '+ 夜间暖灯', suffix: ', night, warm indoor lamp, atmospheric' },
+                      { label: '+ 咖啡馆', suffix: ', cafe, wooden table, coffee cup, soft daylight' },
+                      { label: '+ 凑近镜头', suffix: ', close-up, selfie, front camera, detailed eyes' },
+                    ]
+                  : [
+                      { label: '+ 微笑直视镜头', suffix: ', warm gentle smile looking directly into phone camera' },
+                      { label: '+ 夜间暖灯', suffix: ', cozy warm bedside lamp lighting, quiet night room' },
+                      { label: '+ 咖啡馆', suffix: ', seated in a sunlit cozy cafe with warm drink' },
+                      { label: '+ 凑近镜头', suffix: ', close-up candid front camera framing, natural skin texture' },
+                    ]
+                ).map(opt => (
                   <button
                     key={opt.label}
                     type="button"
@@ -1363,6 +1418,48 @@ export const CallModal: React.FC<Props> = ({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+
+              <div className="pt-1 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-white/85">
+                    负面提示词 (Negative Prompt)
+                  </label>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={Boolean(coverPromptModal.isGenerating)}
+                      onClick={() =>
+                        setCoverPromptModal(prev =>
+                          prev ? { ...prev, negativePrompt: resolveDefaultVideoNegativePrompt(stateRef.current.apiConfig) } : null
+                        )
+                      }
+                      className="px-2 py-0.5 rounded-full text-[10px] font-medium text-white/75 hover:text-white hover:bg-white/12 cursor-pointer disabled:opacity-45"
+                    >
+                      默认
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(coverPromptModal.isGenerating)}
+                      onClick={() =>
+                        setCoverPromptModal(prev => (prev ? { ...prev, negativePrompt: '' } : null))
+                      }
+                      className="px-2 py-0.5 rounded-full text-[10px] font-medium text-white/65 hover:text-white hover:bg-white/12 cursor-pointer disabled:opacity-45"
+                    >
+                      清空
+                    </button>
+                  </div>
+                </div>
+                <textarea
+                  rows={2}
+                  value={coverPromptModal.negativePrompt}
+                  disabled={Boolean(coverPromptModal.isGenerating)}
+                  onChange={e =>
+                    setCoverPromptModal(prev => (prev ? { ...prev, negativePrompt: e.target.value } : null))
+                  }
+                  placeholder="填写不希望出现在画面中的元素（留空则使用模型默认负面词）"
+                  className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2 text-[11px] font-mono text-white placeholder:text-white/45 leading-relaxed outline-none resize-none transition-colors"
+                />
               </div>
             </div>
 
@@ -1391,12 +1488,12 @@ export const CallModal: React.FC<Props> = ({
                 {coverPromptModal.isGenerating ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>正在重新生成画面...</span>
+                    <span>正在生成画面...</span>
                   </>
                 ) : (
                   <>
                     <ImageIcon className="w-3.5 h-3.5" />
-                    <span>确认重新生成</span>
+                    <span>{coverImageUrl ? '确认重新生成' : '确认生成画面'}</span>
                   </>
                 )}
               </button>
