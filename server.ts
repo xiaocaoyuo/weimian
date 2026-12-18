@@ -1799,7 +1799,175 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     return 'lowres, artistic error, film grain, scan artifacts, worst quality, bad quality, jpeg artifacts, very displeasing, chromatic aberration, dithering, halftone, screentone, multiple views, logo, too many watermarks, negative space, blank page';
   };
 
-  // 7. 画图 / 生图代理 (Pollinations 免费 / NovelAI 公益站 / OpenAI DALL-E / 硅基流动 FLUX / 自定义兼容接口)
+  const sanitizeImageCustomParams = (
+    raw: unknown
+  ): Record<string, string | number | boolean> => {
+    const out: Record<string, string | number | boolean> = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+    let count = 0;
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      if (count >= 32) break;
+      const key = k.trim();
+      if (!key || forbidden.has(key) || key.length > 64) continue;
+      if (typeof v === 'string') {
+        if (!v.trim()) continue;
+        out[key] = v.trim();
+        count++;
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        out[key] = v;
+        count++;
+      } else if (typeof v === 'boolean') {
+        out[key] = v;
+        count++;
+      }
+    }
+    return out;
+  };
+
+  // 7a. 拉取画图接口模型列表（若接口返回参数 Schema 一并透传）
+  app.post('/api/image/models', async (req, res) => {
+    try {
+      const { provider, endpoint, apiKey } = req.body || {};
+      const chosenProvider = String(provider || 'pollinations').trim().toLowerCase();
+      const rawEndpoint = String(endpoint || '').trim();
+      const cleanKey = String(apiKey || '').trim();
+
+      let modelsUrl = '';
+      if (chosenProvider === 'pollinations') {
+        modelsUrl = 'https://image.pollinations.ai/models';
+      } else {
+        let base = rawEndpoint;
+        if (!base) {
+          if (chosenProvider === 'siliconflow') {
+            base = 'https://api.siliconflow.cn/v1/models';
+          } else if (chosenProvider === 'openai') {
+            base = 'https://api.openai.com/v1/models';
+          } else if (chosenProvider === 'novelai') {
+            return res.json({
+              success: false,
+              models: [],
+              error: 'NovelAI 未提供标准模型列表接口，可留空或手动填写模型名',
+            });
+          } else {
+            return res.status(400).json({
+              success: false,
+              models: [],
+              error: '请先填写画图接口地址，或将模型留空',
+            });
+          }
+        }
+        base = base.replace(/\/+$/, '');
+        if (/\/models(?:\?.*)?$/i.test(base)) {
+          modelsUrl = base;
+        } else {
+          base = base
+            .replace(/\/images\/generations$/i, '')
+            .replace(/\/ai\/generate-image$/i, '')
+            .replace(/\/generate-image$/i, '')
+            .replace(/\/chat\/completions$/i, '');
+          modelsUrl = /\/v\d+(?:beta)?$/i.test(base) ? `${base}/models` : `${base}/v1/models`;
+        }
+      }
+
+      modelsUrl = await validateExternalImageEndpoint(modelsUrl);
+      const headers: Record<string, string> = {};
+      if (cleanKey) {
+        headers.Authorization = `Bearer ${cleanKey}`;
+      }
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 12000);
+      const apiRes = await fetch(modelsUrl, {
+        method: 'GET',
+        headers,
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+
+      if (apiRes.status >= 300 && apiRes.status < 400) {
+        return res.status(502).json({
+          success: false,
+          models: [],
+          error: '模型列表接口返回重定向，请填写直连地址或手动填写/留空',
+        });
+      }
+
+      if (!apiRes.ok) {
+        return res.json({
+          success: false,
+          models: [],
+          error: `接口未提供可用模型列表 (HTTP ${apiRes.status})，可留空或手动填写模型名`,
+        });
+      }
+
+      const data = await apiRes.json().catch(() => null);
+      const models: Array<{
+        id: string;
+        label?: string;
+        parameters?: unknown;
+        input_schema?: unknown;
+        schema?: unknown;
+      }> = [];
+
+      const pushItem = (rawItem: unknown) => {
+        if (typeof rawItem === 'string') {
+          const id = rawItem.trim();
+          if (id) models.push({ id, label: id });
+          return;
+        }
+        if (rawItem && typeof rawItem === 'object') {
+          const obj = rawItem as Record<string, unknown>;
+          const id = String(obj.id || obj.model || obj.name || '').trim();
+          if (!id) return;
+          models.push({
+            id,
+            label: typeof obj.label === 'string' ? obj.label : typeof obj.name === 'string' ? obj.name : id,
+            parameters: obj.parameters,
+            input_schema: obj.input_schema,
+            schema: obj.schema,
+          });
+        }
+      };
+
+      if (Array.isArray(data)) {
+        data.forEach(pushItem);
+      } else if (data && typeof data === 'object') {
+        const d = data as Record<string, unknown>;
+        if (Array.isArray(d.data)) d.data.forEach(pushItem);
+        else if (Array.isArray(d.models)) d.models.forEach(pushItem);
+      }
+
+      const deduped: typeof models = [];
+      const seen = new Set<string>();
+      for (const m of models) {
+        if (seen.has(m.id)) continue;
+        seen.add(m.id);
+        deduped.push(m);
+      }
+      deduped.sort((a, b) => a.id.localeCompare(b.id));
+
+      if (deduped.length === 0) {
+        return res.json({
+          success: false,
+          models: [],
+          error: '接口返回模型列表为空，可留空或手动填写模型名',
+        });
+      }
+
+      return res.json({ success: true, models: deduped, endpointUsed: modelsUrl });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.json({
+        success: false,
+        models: [],
+        error: `拉取画图模型列表失败: ${msg}`,
+      });
+    }
+  });
+
+  // 7. 画图 / 生图代理 (动态按所选模型与自定义参数透传，不写死 NAI 参数)
   app.post('/api/image/generate', async (req, res) => {
     try {
       const {
@@ -1819,6 +1987,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         noiseSchedule,
         varietyBoost,
         seed: rawSeed,
+        customParams: rawCustomParams,
       } = req.body || {};
       const cleanPrompt = String(prompt || '').trim();
       if (!cleanPrompt) {
@@ -1826,17 +1995,40 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       }
 
       const chosenProvider = String(provider || 'pollinations').trim().toLowerCase();
-      const cleanSize = String(size || '768x1024');
-      const [wStr, hStr] = cleanSize.split('x');
-      const width = Number(wStr) || 768;
-      const height = Number(hStr) || 1024;
+      const rawSize = String(size || '').trim();
+      const hasValidWH = /^\d+\s*x\s*\d+$/i.test(rawSize);
+      const [wStr, hStr] = hasValidWH ? rawSize.toLowerCase().split('x') : ['', ''];
+      const width = hasValidWH ? Number(wStr.trim()) : undefined;
+      const height = hasValidWH ? Number(hStr.trim()) : undefined;
+      const customParams = sanitizeImageCustomParams(rawCustomParams);
+      const rawModel = String(model || '').trim();
 
       if (chosenProvider === 'pollinations') {
-        const seed = Math.floor(Math.random() * 999999);
-        const polModel = encodeURIComponent(String(model || 'flux').trim());
-        const polUrl =
-          `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}` +
-          `?width=${width}&height=${height}&model=${polModel}&seed=${seed}&nologo=true`;
+        const qp = new URLSearchParams();
+        if (width && height) {
+          qp.set('width', String(width));
+          qp.set('height', String(height));
+        }
+        if (rawModel) {
+          qp.set('model', rawModel);
+        }
+        const effectiveSeed =
+          customParams.seed !== undefined
+            ? Number(customParams.seed)
+            : Number(rawSeed) > 0
+              ? Math.floor(Number(rawSeed))
+              : Math.floor(Math.random() * 999999);
+        if (Number.isFinite(effectiveSeed) && effectiveSeed > 0) {
+          qp.set('seed', String(effectiveSeed));
+        }
+        if (customParams.nologo === undefined) {
+          qp.set('nologo', 'true');
+        }
+        for (const [k, v] of Object.entries(customParams)) {
+          if (k === 'seed' || k === 'width' || k === 'height' || k === 'model') continue;
+          qp.set(k, String(v));
+        }
+        const polUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?${qp.toString()}`;
 
         try {
           const controller = new AbortController();
@@ -1862,7 +2054,6 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       }
 
       const rawEndpoint = String(endpoint || '').trim();
-      const rawModel = String(model || '').trim();
       const isNaiMode =
         chosenProvider === 'novelai' ||
         ((chosenProvider === 'custom' || !chosenProvider) &&
@@ -1881,25 +2072,16 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
           return res.status(400).json({ error: '请填写 NovelAI / 公益站 API Key' });
         }
 
-        const naiModel =
-          rawModel && rawModel.toLowerCase().startsWith('nai-')
-            ? rawModel
-            : 'nai-diffusion-5-full';
-        const isNai3 = naiModel.startsWith('nai-diffusion-3');
-        const isNai5 = naiModel.startsWith('nai-diffusion-5');
-        const isNai4Family = naiModel.startsWith('nai-diffusion-4');
-        const isFixedMedium = naiModel === 'nai-diffusion-5-full-medium';
-        const paramsVersion = isNai5 ? 4 : isNai4Family ? 3 : 1;
+        const naiModel = rawModel;
+        const lowerModel = naiModel.toLowerCase();
+        const isNai3 = lowerModel.startsWith('nai-diffusion-3');
+        const isNai5 = lowerModel.startsWith('nai-diffusion-5');
+        const isNai4Family = lowerModel.startsWith('nai-diffusion-4');
 
-        const snap64 = (n: number, fallback: number) => {
-          const val = Number.isFinite(n) && n > 0 ? n : fallback;
-          return Math.min(2048, Math.max(256, Math.round(val / 64) * 64));
-        };
-        const naiWidth = snap64(width, 832);
-        const naiHeight = snap64(height, 1216);
+        const snap64 = (n: number) => Math.min(2048, Math.max(256, Math.round(n / 64) * 64));
 
         const cleanArtist = String(artistPrompt || '').trim().replace(/[,\s]+$/, '');
-        const cleanQuality = String(qualityTags || '').trim() || naiDefaultQualityTagsServer(naiModel);
+        const cleanQuality = String(qualityTags || '').trim();
         const positiveParts: string[] = [];
         if (cleanArtist && !cleanPrompt.toLowerCase().includes(cleanArtist.toLowerCase())) {
           positiveParts.push(cleanArtist);
@@ -1915,100 +2097,89 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         }
         const fullPositive = positiveParts.filter(Boolean).join(', ');
 
-        const customNeg = String(negativePrompt || '').trim();
-        const fullNegative = isFixedMedium
-          ? customNeg
-          : customNeg || naiDefaultUndesiredServer(naiModel);
+        const customNeg =
+          String(negativePrompt || '').trim() ||
+          (typeof customParams.negative_prompt === 'string' ? customParams.negative_prompt.trim() : '');
 
-        const allowedSamplers = new Set([
-          'k_euler_ancestral',
-          'k_euler',
-          'k_dpmpp_2s_ancestral',
-          'k_dpmpp_2m_sde',
-          'k_dpmpp_2m',
-          'k_dpmpp_sde',
-        ]);
-        const reqSampler = String(sampler || 'k_euler_ancestral').trim();
-        const naiSampler = isFixedMedium
-          ? 'k_euler_ancestral'
-          : allowedSamplers.has(reqSampler)
-            ? reqSampler
-            : 'k_euler_ancestral';
-        const naiSteps = isFixedMedium
-          ? 14
-          : Math.min(50, Math.max(1, Math.round(Number(steps) || 23)));
-        const naiScale = Math.min(15, Math.max(1, Number(scale) || 5));
-        const naiRescale = isFixedMedium
-          ? 0
-          : Math.min(1, Math.max(0, Number(cfgRescale) || 0));
-        const allowedSchedules = new Set(['karras', 'exponential', 'polyexponential', 'native']);
-        const reqSchedule = String(noiseSchedule || 'karras').trim();
-        const naiNoiseSchedule = allowedSchedules.has(reqSchedule) ? reqSchedule : 'karras';
-        const naiSeed =
-          Number(rawSeed) > 0 && Number.isFinite(Number(rawSeed))
-            ? Math.floor(Number(rawSeed)) >>> 0
-            : Math.floor(Math.random() * 0xffffffff);
-
+        // Build parameters purely from user-provided fields & customParams (no hardcoded NAI presets)
         const parameters: Record<string, unknown> = {
-          params_version: paramsVersion,
-          width: naiWidth,
-          height: naiHeight,
-          scale: naiScale,
-          sampler: naiSampler,
-          steps: naiSteps,
           n_samples: 1,
-          ucPreset: isFixedMedium ? 0 : 3,
-          qualityToggle: true,
-          dynamic_thresholding: false,
-          controlnet_strength: 1,
-          legacy: false,
-          add_original_image: true,
-          cfg_rescale: naiRescale,
-          noise_schedule: naiNoiseSchedule,
-          legacy_v3_extend: false,
-          legacy_uc: false,
-          seed: naiSeed,
-          negative_prompt: fullNegative,
-          skip_cfg_above_sigma: varietyBoost
-            ? Math.round(19 * Math.sqrt((naiWidth * naiHeight) / (1024 * 1024)) * 100) / 100
-            : null,
         };
+        if (isNai5) parameters.params_version = 4;
+        else if (isNai4Family) parameters.params_version = 3;
+        else if (isNai3) parameters.params_version = 1;
 
-        if (naiSampler === 'k_euler_ancestral') {
-          parameters.deliberate_euler_ancestral_bug = false;
-          parameters.prefer_brownian = true;
+        if (width && height) {
+          parameters.width = snap64(width);
+          parameters.height = snap64(height);
+        }
+        if (customNeg) {
+          parameters.negative_prompt = customNeg;
+        }
+        const reqSampler = String(sampler || customParams.sampler || '').trim();
+        if (reqSampler) {
+          parameters.sampler = reqSampler;
+        }
+        const reqSteps =
+          customParams.steps !== undefined ? Number(customParams.steps) : Number(steps);
+        if (Number.isFinite(reqSteps) && reqSteps > 0) {
+          parameters.steps = Math.round(reqSteps);
+        }
+        const reqScale =
+          customParams.scale !== undefined ? Number(customParams.scale) : Number(scale);
+        if (Number.isFinite(reqScale) && reqScale > 0) {
+          parameters.scale = reqScale;
+        }
+        const reqRescale =
+          customParams.cfg_rescale !== undefined ? Number(customParams.cfg_rescale) : Number(cfgRescale);
+        if (Number.isFinite(reqRescale) && reqRescale >= 0 && (customParams.cfg_rescale !== undefined || cfgRescale !== undefined)) {
+          parameters.cfg_rescale = reqRescale;
+        }
+        const reqSchedule = String(noiseSchedule || customParams.noise_schedule || '').trim();
+        if (reqSchedule) {
+          parameters.noise_schedule = reqSchedule;
+        }
+        const effectiveSeed =
+          customParams.seed !== undefined
+            ? Number(customParams.seed)
+            : Number(rawSeed) > 0
+              ? Math.floor(Number(rawSeed))
+              : undefined;
+        if (effectiveSeed !== undefined && Number.isFinite(effectiveSeed) && effectiveSeed >= 0) {
+          parameters.seed = Math.floor(effectiveSeed) >>> 0;
+        }
+        if (varietyBoost && width && height) {
+          parameters.skip_cfg_above_sigma =
+            Math.round(19 * Math.sqrt((snap64(width) * snap64(height)) / (1024 * 1024)) * 100) / 100;
         }
 
-        if (!isNai3) {
-          parameters.characterPrompts = [];
+        // Merge all remaining customParams directly so users can pass any model-specific field
+        for (const [k, v] of Object.entries(customParams)) {
+          if (k === 'negative_prompt') continue;
+          parameters[k] = v;
+        }
+
+        if (naiModel && (isNai4Family || isNai5) && !parameters.v4_prompt) {
+          parameters.characterPrompts = parameters.characterPrompts ?? [];
           parameters.v4_prompt = {
-            caption: {
-              base_caption: fullPositive,
-              char_captions: [],
-            },
+            caption: { base_caption: fullPositive, char_captions: [] },
             use_coords: false,
             use_order: true,
           };
           parameters.v4_negative_prompt = {
-            caption: {
-              base_caption: fullNegative,
-              char_captions: [],
-            },
+            caption: { base_caption: customNeg, char_captions: [] },
             legacy_uc: false,
           };
-          parameters.reference_image_multiple_cached = [];
-          parameters.reference_strength_multiple = [];
-          parameters.normalize_reference_strength_multiple = true;
-          parameters.use_coords = false;
         }
 
-        const naiBody = {
+        const naiBody: Record<string, unknown> = {
           input: fullPositive,
-          model: naiModel,
           action: 'generate',
           parameters,
-          use_new_shared_trial: true,
         };
+        if (naiModel) {
+          naiBody.model = naiModel;
+        }
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 60000);
@@ -2103,22 +2274,29 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       }
 
       const isSiliconFlow = chosenProvider === 'siliconflow' || targetUrl.includes('siliconflow');
-      const targetModel = String(
-        model || (isSiliconFlow ? 'black-forest-labs/FLUX.1-schnell' : 'dall-e-3')
-      ).trim();
-
       const payload: Record<string, unknown> = {
-        model: targetModel,
         prompt: cleanPrompt,
         n: 1,
       };
-      if (isSiliconFlow) {
-        payload.image_size = cleanSize;
-        if (negativePrompt && String(negativePrompt).trim()) {
-          payload.negative_prompt = String(negativePrompt).trim();
+      // Only send model when explicitly filled in (users may leave it blank!)
+      if (rawModel) {
+        payload.model = rawModel;
+      }
+      if (rawSize) {
+        if (isSiliconFlow) {
+          payload.image_size = rawSize;
+        } else {
+          payload.size = rawSize;
         }
-      } else {
-        payload.size = cleanSize === '768x1024' ? '1024x1792' : cleanSize;
+      }
+      const cleanNeg = String(negativePrompt || '').trim();
+      if (cleanNeg) {
+        payload.negative_prompt = cleanNeg;
+      }
+      // Merge dynamic/custom parameters directly
+      for (const [k, v] of Object.entries(customParams)) {
+        if (k === 'prompt') continue;
+        payload[k] = v;
       }
 
       const controller = new AbortController();
@@ -2139,11 +2317,6 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       const data = await apiRes.json().catch(() => ({}));
       if (!apiRes.ok) {
         const errMsg = data.error?.message || data.message || `HTTP ${apiRes.status}`;
-        if (apiRes.status === 404) {
-          return res.status(404).json({
-            error: `画图接口返回错误: HTTP 404（若使用 NovelAI / 公益站，请在接口预设选择“NovelAI / 公益站”或模型填写 nai-diffusion-5-full）`,
-          });
-        }
         return res.status(apiRes.status).json({ error: `画图接口返回错误: ${errMsg}` });
       }
 

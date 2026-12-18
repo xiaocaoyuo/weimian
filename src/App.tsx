@@ -891,6 +891,7 @@ export default function App() {
     cleanText: string;
     rawText: string;
     imageRequest?: { prompt: string; caption?: string };
+    pendingMomentImage?: { postId: string; content: string; imagePrompt?: string };
     momentPosted: boolean;
     deleteMomentDone: boolean;
   } | null> => {
@@ -919,19 +920,6 @@ export default function App() {
         options?.forceVoicePrefix && !/^\[VOICE\]/i.test(replyData.text.trim())
           ? `[VOICE] ${replyData.text.trim()}`
           : replyData.text;
-
-      const parsedCheck = parseCharacterRichActions(finalRaw);
-      let autoMomentFallback: { text: string; imagePrompt?: string } | null = null;
-      if (options?.userRequestedMoment && !parsedCheck.moment && !parsedCheck.deleteMoment) {
-        try {
-          const gen = await generateMomentPostContent(baseSnapshot, targetChar, { skipImage: true });
-          if (gen.text?.trim()) {
-            autoMomentFallback = { text: gen.text.trim(), imagePrompt: gen.imagePrompt };
-          }
-        } catch {
-          // ignore
-        }
-      }
 
       if (baseSnapshot.apiConfig.mode !== 'api') {
         await new Promise(resolve => window.setTimeout(resolve, 680));
@@ -1050,14 +1038,45 @@ export default function App() {
           });
       }
 
-      if (moment) {
-        void handleCharacterPostMomentFromChat(targetChar, moment.content, moment.imagePrompt);
-      } else if (options?.userRequestedMoment && !deleteMoment && autoMomentFallback) {
-        void handleCharacterPostMomentFromChat(
+      let autoMomentFallback:
+        | { text: string; imagePrompt?: string }
+        | null = null;
+      if (options?.userRequestedMoment && !moment && !deleteMoment) {
+        try {
+          const gen = await generateMomentPostContent(baseSnapshot, targetChar, { skipImage: true });
+          if (gen?.text?.trim()) {
+            autoMomentFallback = {
+              text: gen.text.trim(),
+              imagePrompt: gen.imagePrompt,
+            };
+          }
+        } catch {
+          // 独立朋友圈生成失败时不阻断聊天回复
+        }
+      }
+
+      const effectiveMoment = moment
+        ? { content: moment.content, imagePrompt: moment.imagePrompt }
+        : autoMomentFallback
+          ? { content: autoMomentFallback.text, imagePrompt: autoMomentFallback.imagePrompt }
+          : null;
+
+      let pendingMomentImage: { postId: string; content: string; imagePrompt?: string } | undefined;
+      if (effectiveMoment) {
+        const shouldDeferConfirm = Boolean(options?.userRequestedMoment);
+        const createdPostId = await handleCharacterPostMomentFromChat(
           targetChar,
-          autoMomentFallback.text,
-          autoMomentFallback.imagePrompt
+          effectiveMoment.content,
+          effectiveMoment.imagePrompt,
+          { deferImageConfirm: shouldDeferConfirm }
         );
+        if (shouldDeferConfirm && createdPostId) {
+          pendingMomentImage = {
+            postId: createdPostId,
+            content: effectiveMoment.content,
+            imagePrompt: effectiveMoment.imagePrompt,
+          };
+        }
       }
 
       if (deleteMoment) {
@@ -1075,7 +1094,8 @@ export default function App() {
         cleanText,
         rawText: finalRaw,
         imageRequest,
-        momentPosted: Boolean(moment || (options?.userRequestedMoment && autoMomentFallback)),
+        pendingMomentImage,
+        momentPosted: Boolean(effectiveMoment),
         deleteMomentDone: Boolean(deleteMoment),
       };
     } catch {
@@ -2442,14 +2462,15 @@ export default function App() {
     }
   };
 
-  // 角色在聊天中主动或按用户请求发布朋友圈（立即写入朋友圈列表，配图在后台异步补齐并触发好友互评）
+  // 角色在聊天中主动或按用户请求发布朋友圈；用户主动要求发带图朋友圈时可传 deferImageConfirm 跳过自动生图，改为前端弹窗确认/改提示词
   const handleCharacterPostMomentFromChat = async (
     targetChar: CharacterCard,
     content: string,
-    imagePrompt?: string
-  ): Promise<void> => {
+    imagePrompt?: string,
+    options?: { deferImageConfirm?: boolean }
+  ): Promise<string | undefined> => {
     const cleanContent = content.trim();
-    if (!cleanContent) return;
+    if (!cleanContent) return undefined;
 
     const newPostId = 'post_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5);
     const newPost: MomentPost = {
@@ -2472,7 +2493,8 @@ export default function App() {
       moments: [newPost, ...prev.moments],
     }));
 
-    if (imagePrompt && imagePrompt.trim()) {
+    // 自发发朋友圈免确认直接后台生图；用户要求发朋友圈时由弹窗确认/改提示词后再触发生图
+    if (!options?.deferImageConfirm && imagePrompt && imagePrompt.trim()) {
       generateImageFromConfig(imagePrompt.trim(), stateRef.current.apiConfig)
         .then(imgRes => {
           if (!imgRes.imageUrl) return;
@@ -2504,6 +2526,18 @@ export default function App() {
       .catch(() => {
         // ignore mutual interaction error
       });
+
+    return newPostId;
+  };
+
+  const handleAttachMomentImage = (postId: string, imageUrl: string) => {
+    if (!postId || !imageUrl) return;
+    setState(prev => ({
+      ...prev,
+      moments: prev.moments.map(m =>
+        m.id === postId ? { ...m, images: [imageUrl] } : m
+      ),
+    }));
   };
 
   // 角色在聊天中删除自己发过的朋友圈
@@ -2885,6 +2919,7 @@ export default function App() {
                 onClearQuotedWorkbenchItem={() => setQuotedWorkbenchItem(null)}
                 onSwipeMessage={handleSwipeMessage}
                 onPostCharacterMomentFromChat={handleCharacterPostMomentFromChat}
+                onAttachMomentImage={handleAttachMomentImage}
                 onDeleteCharacterMomentFromChat={handleDeleteCharacterMomentFromChat}
                 onTruncateAfterMessage={handleTruncateMessagesAfter}
                 onAddCustomMeme={handleAddCustomMeme}

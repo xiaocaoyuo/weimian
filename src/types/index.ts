@@ -283,6 +283,19 @@ export type TtsProviderType = 'edge' | 'minimax' | 'browser' | 'custom';
 export type SttProviderType = 'browser' | 'openai' | 'groq' | 'siliconflow' | 'custom';
 export type ImageGenProviderType = 'pollinations' | 'novelai' | 'openai' | 'siliconflow' | 'custom';
 
+export interface ImageParamFieldSpec {
+  key: string;
+  label: string;
+  type: 'string' | 'number' | 'boolean' | 'select';
+  defaultValue?: string | number | boolean;
+  options?: { value: string; label: string }[];
+  min?: number;
+  max?: number;
+  step?: number;
+  placeholder?: string;
+  description?: string;
+}
+
 export interface JailbreakPreset {
   id: string;
   name: string;
@@ -440,6 +453,7 @@ export interface ApiConfig {
   imageNoiseSchedule?: string;
   imageVarietyBoost?: boolean;
   imageSeed?: number;
+  imageCustomParams?: Record<string, string | number | boolean>;
   // 语音 / 视频通话铃声与背景音乐配置
   callRingtoneMode?: 'classic' | 'piano' | 'musicbox' | 'chime' | 'track';
   callRingtoneTrackId?: string;

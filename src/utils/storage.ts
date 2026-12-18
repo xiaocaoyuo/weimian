@@ -224,21 +224,16 @@ export const defaultApiConfig: ApiConfig = {
   sttModel: 'whisper-1',
   sttApiKey: '',
   imageProvider: 'pollinations',
-  imageEndpoint: 'https://image.pollinations.ai',
+  imageEndpoint: '',
   imageApiKey: '',
-  imageModel: 'flux',
-  imageSize: '768x1024',
+  imageModel: '',
+  imageSize: '',
   imageArtistPrompt: '',
   imageQualityTags: '',
   imageNegativePrompt: '',
   imageNaturalLanguage: true,
-  imageSampler: 'k_euler_ancestral',
-  imageSteps: 23,
-  imageScale: 5,
-  imageCfgRescale: 0,
-  imageNoiseSchedule: 'karras',
   imageVarietyBoost: false,
-  imageSeed: 0,
+  imageCustomParams: {},
   callRingtoneMode: 'piano',
   callRingtoneTrackId: '',
   callBgmEnabled: false,
@@ -1629,6 +1624,18 @@ export function buildSelectiveBackupPayload(
       partialApi.imageApiKey = state.apiConfig.imageApiKey;
       partialApi.imageModel = state.apiConfig.imageModel;
       partialApi.imageSize = state.apiConfig.imageSize;
+      partialApi.imageArtistPrompt = state.apiConfig.imageArtistPrompt;
+      partialApi.imageQualityTags = state.apiConfig.imageQualityTags;
+      partialApi.imageNegativePrompt = state.apiConfig.imageNegativePrompt;
+      partialApi.imageNaturalLanguage = state.apiConfig.imageNaturalLanguage;
+      partialApi.imageSampler = state.apiConfig.imageSampler;
+      partialApi.imageSteps = state.apiConfig.imageSteps;
+      partialApi.imageScale = state.apiConfig.imageScale;
+      partialApi.imageCfgRescale = state.apiConfig.imageCfgRescale;
+      partialApi.imageNoiseSchedule = state.apiConfig.imageNoiseSchedule;
+      partialApi.imageVarietyBoost = state.apiConfig.imageVarietyBoost;
+      partialApi.imageSeed = state.apiConfig.imageSeed;
+      partialApi.imageCustomParams = state.apiConfig.imageCustomParams;
       partialApi.callRingtoneMode = state.apiConfig.callRingtoneMode;
       partialApi.callRingtoneTrackId = state.apiConfig.callRingtoneTrackId;
       partialApi.callBgmEnabled = state.apiConfig.callBgmEnabled;

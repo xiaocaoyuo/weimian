@@ -33,6 +33,11 @@ import {
   buildNaiLocalTagsPrompt,
   buildNaiPromptWriterInstruction,
 } from './nai';
+import {
+  FetchedImageModel,
+  parseRemoteModelParamSchema,
+  collectConfiguredImageCustomParams,
+} from './imageModels';
 
 export function resolveRawGlobalPreset(apiConfig: ApiConfig): ModeSamplingPreset {
   const merged: ModeSamplingPreset = {
@@ -2203,16 +2208,18 @@ async function performLlmRequestDetailed(
     stripThoughtTags?: boolean;
     allowThoughtOnly?: boolean;
   },
-  timeoutMs: number
+  timeoutMs: number,
+  options?: { allowRetry?: boolean }
 ): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
   try {
     return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
     const shouldRetry =
-      firstMsg.includes('模型返回内容为空') ||
-      /HTTP (502|503|504|429)/i.test(firstMsg) ||
-      /Failed to fetch|NetworkError|Load failed|AbortError|timed out/i.test(firstMsg);
+      Boolean(options?.allowRetry) &&
+      (firstMsg.includes('模型返回内容为空') ||
+        /HTTP (502|503|504|429)/i.test(firstMsg) ||
+        /Failed to fetch|NetworkError|Load failed|AbortError|timed out/i.test(firstMsg));
     if (shouldRetry) {
       addLog('warn', 'LLM', `公益站/中转波动，正在自动重试 (${model || apiType})`, firstMsg);
       await new Promise(r => setTimeout(r, 650));
@@ -2344,91 +2351,6 @@ export async function sendChatMessage(
     activeMode !== 'novel' &&
     (detectWorkbenchOrCodeIntent(latestUserText) || Boolean(options?.referencedWorkbenchIds?.length) || Boolean(state.pinnedWidgetId));
 
-  const completeAfterThoughtIfNeeded = async (
-    initialReply: { text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean },
-    baseMsgs: LlmMessage[]
-  ) => {
-    if (initialReply.text.trim()) return initialReply;
-    const thoughtSeed = initialReply.thoughtContent || '';
-    const cont = await performLlmRequestDetailed(
-      apiConfig.chatEndpoint,
-      apiConfig.apiType || 'openai',
-      apiConfig.modelName,
-      apiConfig.apiKey,
-      [
-        ...baseMsgs,
-        {
-          role: 'assistant',
-          content: thoughtSeed ? `<think>${thoughtSeed}</think>` : '（内心推理完成）',
-        },
-        {
-          role: 'user',
-          content:
-            '你刚才只输出了内心思考过程，还没有输出正式回复给对话对象的正文。请立刻紧接上文直接输出正式回复正文（不要再输出<think>标签或重复思考内容）。',
-        },
-      ],
-      {
-        ...baseParams,
-        stripThoughtTags: true,
-        allowThoughtOnly: false,
-        maxTokens: Math.max(2048, resolvedMaxTokens),
-      },
-      25000
-    );
-    return {
-      text: cont.text,
-      thoughtContent: thoughtSeed || cont.thoughtContent,
-      truncated: cont.truncated,
-    };
-  };
-
-  const stitchContinuationIfTruncated = async (
-    initialReply: { text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean },
-    baseMsgs: LlmMessage[]
-  ) => {
-    const ensured = await completeAfterThoughtIfNeeded(initialReply, baseMsgs);
-    const looksMidClause =
-      Boolean(ensured.truncated) ||
-      (/\[SING:[^\]]+\][\s\S]+$/i.test(ensured.text) && !/\[\/SING\]/i.test(ensured.text)) ||
-      (/[，、：；,;（(\[「“]$/.test(ensured.text.trim()) && ensured.text.trim().length > 16);
-    if (!looksMidClause) return ensured;
-    try {
-      const cont = await performLlmRequestDetailed(
-        apiConfig.chatEndpoint,
-        apiConfig.apiType || 'openai',
-        apiConfig.modelName,
-        apiConfig.apiKey,
-        [
-          ...baseMsgs,
-          { role: 'assistant', content: ensured.text },
-          {
-            role: 'user',
-            content: '你刚才的话说到一半被截断了，请紧接着最后一个字把没说完的句子自然接完，不要重复前文已说过的内容。',
-          },
-        ],
-        { ...baseParams, allowThoughtOnly: false, maxTokens: Math.max(1000, Math.min(2000, resolvedMaxTokens)) },
-        20000
-      );
-      let tail = cont.text.trim();
-      const headEnd = ensured.text.trim();
-      for (let len = Math.min(18, headEnd.length, tail.length); len >= 2; len--) {
-        const suffix = headEnd.slice(-len);
-        if (tail.startsWith(suffix)) {
-          tail = tail.slice(len).trimStart();
-          break;
-        }
-      }
-      if (!tail) return ensured;
-      return {
-        text: `${headEnd}${tail}`,
-        thoughtContent: ensured.thoughtContent,
-        truncated: cont.truncated,
-      };
-    } catch {
-      return ensured;
-    }
-  };
-
   const finalizeReplyText = (raw: string) => {
     const afterRegex = applyRegexScripts(raw, apiConfig.regexScripts, 'ai_output');
     const withoutControlTags =
@@ -2442,7 +2364,10 @@ export async function sendChatMessage(
       : withoutAccidentalCode;
   };
 
-  // 若携带图片，自动标准化为高兼容 JPEG Data URL 后优先尝试多模态；若模型不支持视觉则退回纯文本通知重试
+  // 和角色聊天时严格只调用一次 API 拿到整段回复（不自动续写/重试重复请求接口），前端按句号和换行符自动拆为 1~4 条气泡
+  const singleShotOptions = { allowRetry: false };
+
+  // 若携带图片，自动标准化为高兼容 JPEG Data URL 后仅调用一次多模态接口；仅在该请求抛错时才回退纯文本
   if (options?.imageUrl) {
     const safeVisionUrl = await ensureVisionSafeDataUrl(options.imageUrl);
     const multimodalMessages: LlmMessage[] = messagesToSend.map((m, idx) => {
@@ -2459,17 +2384,21 @@ export async function sendChatMessage(
     });
 
     try {
-      const rawReplyData = await performLlmRequestDetailed(
+      const replyData = await performLlmRequestDetailed(
         apiConfig.chatEndpoint,
         apiConfig.apiType || 'openai',
         apiConfig.modelName,
         apiConfig.apiKey,
         multimodalMessages,
         baseParams,
-        65000
+        65000,
+        singleShotOptions
       );
-      const replyData = await stitchContinuationIfTruncated(rawReplyData, multimodalMessages);
-      return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
+      return {
+        text: finalizeReplyText(replyData.text),
+        thoughtContent: replyData.thoughtContent,
+        source: 'api',
+      };
     } catch (visionErr) {
       const vMsg = visionErr instanceof Error ? visionErr.message : String(visionErr);
       addLog('warn', 'Vision', `多模态识图直连未成功 (${apiConfig.modelName || 'model'})，自动切换纯文本回退`, vMsg);
@@ -2477,17 +2406,21 @@ export async function sendChatMessage(
   }
 
   try {
-    const rawReplyData = await performLlmRequestDetailed(
+    const replyData = await performLlmRequestDetailed(
       apiConfig.chatEndpoint,
       apiConfig.apiType || 'openai',
       apiConfig.modelName,
       apiConfig.apiKey,
       messagesToSend,
       baseParams,
-      65000
+      65000,
+      singleShotOptions
     );
-    const replyData = await stitchContinuationIfTruncated(rawReplyData, messagesToSend);
-    return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
+    return {
+      text: finalizeReplyText(replyData.text),
+      thoughtContent: replyData.thoughtContent,
+      source: 'api',
+    };
   } catch (err: unknown) {
     const errorMsg = err instanceof Error ? err.message : String(err);
     console.warn('API 调用失败，已自动降级回退至本地角色扮演引擎:', errorMsg);
@@ -3275,19 +3208,226 @@ function isAppleMobileDevice(): boolean {
 }
 
 /**
- * 将单次模型回复按换行拆分为多条连续聊天气泡（小说模式与含代码块/歌单的回复除外）
+ * 将单次模型回复按换行符、句号（以及单句长对话中的自然逗号停顿）自动拆分为 1~4 条独立聊天气泡（含代码块回复除外）
  */
-export function splitReplyIntoBubbles(rawText: string): string[] {
+export function splitReplyIntoBubbles(rawText: string, maxBubbles = 4): string[] {
   const trimmed = (rawText || '').trim();
   if (!trimmed) return [];
   if (/```[\s\S]*```/.test(trimmed)) {
     return [trimmed];
   }
-  const parts = trimmed
+
+  const limit = Math.max(1, Math.min(4, maxBubbles));
+  const closers = new Set(['”', '’', '"', "'", '」', '』', '）', ')']);
+
+  const splitLineBySentences = (line: string): string[] => {
+    const out: string[] = [];
+    let buf = '';
+
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      buf += ch;
+
+      // Chinese full-stop '。' / exclamation '！' / question '？' / semicolon '；'
+      if (ch === '。' || ch === '！' || ch === '？' || ch === '；') {
+        if (line[i + 1] === ch || line[i - 1] === ch) continue;
+        while (i + 1 < line.length && (closers.has(line[i + 1]) || line[i + 1] === '！' || line[i + 1] === '？')) {
+          i++;
+          buf += line[i];
+        }
+        const seg = buf.trim();
+        if (seg) out.push(seg);
+        buf = '';
+        continue;
+      }
+
+      // ASCII sentence enders '.' / '!' / '?' / ';' (avoid decimals, URLs, ellipsis)
+      if (ch === '.' || ch === '!' || ch === '?' || ch === ';') {
+        const prev = i > 0 ? line[i - 1] : '';
+        const next = i + 1 < line.length ? line[i + 1] : '';
+        if (prev === ch || next === ch) continue;
+        if (ch === '.' && /\d/.test(prev) && /\d/.test(next)) continue;
+        const isEndOrSpaceAfter = next === '' || /\s/.test(next) || closers.has(next);
+        const isAfterWord = /[\w\u4e00-\u9fff”’」』）)]/.test(prev);
+        if (isEndOrSpaceAfter && isAfterWord && buf.trim().length >= 2) {
+          while (i + 1 < line.length && closers.has(line[i + 1])) {
+            i++;
+            buf += line[i];
+          }
+          const seg = buf.trim();
+          if (seg) out.push(seg);
+          buf = '';
+        }
+      }
+    }
+    const tail = buf.trim();
+    if (tail) out.push(tail);
+    return out;
+  };
+
+  // Split a single spoken sentence by Chinese comma '，' or spaced ASCII comma ', ' outside quotes/parens
+  const splitSingleLineByClauses = (sentence: string): Array<{ text: string; sep: '' | '，' | ', ' }> => {
+    const rawParts: Array<{ text: string; sep: '' | '，' | ', ' }> = [];
+    let buf = '';
+    let pendingSep: '' | '，' | ', ' = '';
+    let parenDepth = 0;
+    let cjkQuoteDepth = 0;
+    let inDoubleQuote = false;
+
+    for (let i = 0; i < sentence.length; i++) {
+      const ch = sentence[i];
+      if (ch === '（' || ch === '(') {
+        parenDepth++;
+        buf += ch;
+        continue;
+      }
+      if (ch === '）' || ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1);
+        buf += ch;
+        continue;
+      }
+      if (ch === '“' || ch === '「' || ch === '『') {
+        cjkQuoteDepth++;
+        buf += ch;
+        continue;
+      }
+      if (ch === '”' || ch === '」' || ch === '』') {
+        cjkQuoteDepth = Math.max(0, cjkQuoteDepth - 1);
+        buf += ch;
+        continue;
+      }
+      if (ch === '"') {
+        inDoubleQuote = !inDoubleQuote;
+        buf += ch;
+        continue;
+      }
+
+      const insideGroup = parenDepth > 0 || cjkQuoteDepth > 0 || inDoubleQuote;
+      if (!insideGroup && ch === '，') {
+        const seg = buf.trim();
+        if (seg) {
+          rawParts.push({ text: seg, sep: pendingSep });
+          pendingSep = '，';
+          buf = '';
+          continue;
+        }
+      }
+      if (!insideGroup && ch === ',') {
+        const prev = i > 0 ? sentence[i - 1] : '';
+        const next = i + 1 < sentence.length ? sentence[i + 1] : '';
+        const isThousandSep = /\d/.test(prev) && /\d/.test(next);
+        if (!isThousandSep && /\s/.test(next)) {
+          const seg = buf.trim();
+          if (seg) {
+            rawParts.push({ text: seg, sep: pendingSep });
+            pendingSep = ', ';
+            buf = '';
+            while (i + 1 < sentence.length && /\s/.test(sentence[i + 1])) i++;
+            continue;
+          }
+        }
+      }
+
+      buf += ch;
+    }
+
+    const tail = buf.trim();
+    if (tail) rawParts.push({ text: tail, sep: pendingSep });
+    if (rawParts.length <= 1) return rawParts;
+
+    // Merge tiny leading/middle fragments (e.g. "嗯，我这就去" -> keep "嗯" with next clause)
+    const merged: Array<{ text: string; sep: '' | '，' | ', ' }> = [];
+    for (let i = 0; i < rawParts.length; i++) {
+      const part = rawParts[i];
+      if (part.text.length < 2) {
+        if (i + 1 < rawParts.length) {
+          const next = rawParts[i + 1];
+          rawParts[i + 1] = {
+            text: `${part.text}${next.sep}${next.text}`,
+            sep: part.sep,
+          };
+          continue;
+        }
+        if (merged.length > 0) {
+          const last = merged[merged.length - 1];
+          last.text = `${last.text}${part.sep}${part.text}`;
+          continue;
+        }
+      }
+      merged.push({ ...part });
+    }
+
+    return merged;
+  };
+
+  const lines = trimmed
     .split(/\r?\n+/)
     .map(p => p.trim())
     .filter(Boolean);
-  return parts.length > 0 ? parts : [trimmed];
+
+  let pieces: Array<{ text: string; sepBefore: '' | '\n' | '，' | ', ' }> = [];
+  for (const line of lines) {
+    const segs = splitLineBySentences(line);
+    segs.forEach((seg, idx) => {
+      pieces.push({ text: seg, sepBefore: idx === 0 && pieces.length > 0 ? '\n' : '' });
+    });
+  }
+
+  // Only split by conversational commas when newline/sentence splitting produced a single bubble
+  if (pieces.length === 1) {
+    const clauseParts = splitSingleLineByClauses(pieces[0].text);
+    if (clauseParts.length >= 2) {
+      pieces = clauseParts.map((part, idx) => ({
+        text: part.text,
+        sepBefore: idx === 0 ? '' : part.sep,
+      }));
+    }
+  }
+
+  if (pieces.length === 0) return [trimmed];
+  if (pieces.length <= limit) {
+    return pieces.map(p => p.text);
+  }
+
+  // Merge evenly into at most `limit` (default 4) bubbles without losing any content
+  const totalLen = pieces.reduce((sum, p) => sum + p.text.length, 0);
+  const targetChunkLen = Math.max(1, totalLen / limit);
+  const buckets: string[] = [];
+  let curText = '';
+  let curLen = 0;
+
+  for (let i = 0; i < pieces.length; i++) {
+    const p = pieces[i];
+    const remainingPieces = pieces.length - i;
+    const remainingBuckets = limit - buckets.length;
+
+    if (!curText) {
+      curText = p.text;
+      curLen = p.text.length;
+      continue;
+    }
+
+    const mustPush = remainingBuckets > 1 && remainingPieces === remainingBuckets - 1;
+    const shouldSplit =
+      remainingBuckets > 1 &&
+      (mustPush ||
+        curLen >= targetChunkLen ||
+        (curLen + p.text.length > targetChunkLen * 1.35));
+
+    if (shouldSplit) {
+      buckets.push(curText.trim());
+      curText = p.text;
+      curLen = p.text.length;
+    } else {
+      curText += p.sepBefore + p.text;
+      curLen += p.text.length;
+    }
+  }
+  if (curText.trim()) {
+    buckets.push(curText.trim());
+  }
+
+  return buckets.length > 0 ? buckets.slice(0, limit) : [trimmed];
 }
 
 export function openAmapApp(schemeUrl: string): void {
@@ -3648,7 +3788,51 @@ export async function autoSummarizeConversationMemory(
 }
 
 /**
- * 调用已配置的画图 API 生成图片
+ * 拉取画图 API 可用模型列表（支持解析可选参数 Schema；失败则返回空列表供用户留空或手动填写）
+ */
+export async function fetchImageModels(apiConfig: Pick<
+  AppState['apiConfig'],
+  'imageProvider' | 'imageEndpoint' | 'imageApiKey' | 'apiKey'
+>): Promise<{ success: boolean; models: FetchedImageModel[]; error?: string }> {
+  try {
+    const res = await fetch('/api/image/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: apiConfig.imageProvider || 'pollinations',
+        endpoint: apiConfig.imageEndpoint || '',
+        apiKey: apiConfig.imageApiKey || apiConfig.apiKey || '',
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !Array.isArray(data.models)) {
+      const errMsg = data.error || `HTTP ${res.status}`;
+      addLog('warn', 'ImageModels', '拉取画图模型列表未返回数据', errMsg);
+      return { success: false, models: [], error: errMsg };
+    }
+    const models: FetchedImageModel[] = data.models
+      .map((item: Record<string, unknown>) => {
+        const id = String(item.id || '').trim();
+        if (!id) return null;
+        const params = parseRemoteModelParamSchema(item);
+        return {
+          id,
+          label: typeof item.label === 'string' && item.label.trim() ? item.label.trim() : id,
+          params: params.length > 0 ? params : undefined,
+        } as FetchedImageModel;
+      })
+      .filter(Boolean) as FetchedImageModel[];
+    addLog('info', 'ImageModels', `已拉取 ${models.length} 个画图模型`, models.slice(0, 12).map(m => m.id).join(', '));
+    return { success: true, models };
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'ImageModels', '拉取画图模型列表异常', errMsg);
+    return { success: false, models: [], error: `拉取失败: ${errMsg}` };
+  }
+}
+
+/**
+ * 调用已配置的画图 API 生成图片（模型与参数完全按用户配置/所选模型动态透传，不写死 NAI 参数）
  */
 export async function generateImageFromConfig(
   prompt: string,
@@ -3657,6 +3841,7 @@ export async function generateImageFromConfig(
     negativePrompt?: string;
     artistPrompt?: string;
     qualityTags?: string;
+    customParams?: Record<string, string | number | boolean>;
   }
 ): Promise<{ imageUrl?: string; error?: string }> {
   try {
@@ -3672,28 +3857,36 @@ export async function generateImageFromConfig(
       overrides?.qualityTags !== undefined
         ? overrides.qualityTags
         : apiConfig.imageQualityTags || '';
+    const customParams = collectConfiguredImageCustomParams(apiConfig, {
+      negativePrompt: resolvedNegativePrompt,
+      customParams: overrides?.customParams,
+    });
+
+    const body: Record<string, unknown> = {
+      provider: apiConfig.imageProvider || 'pollinations',
+      prompt,
+      endpoint: apiConfig.imageEndpoint || '',
+      apiKey: apiConfig.imageApiKey || apiConfig.apiKey || '',
+      model: (apiConfig.imageModel || '').trim(),
+      size: (apiConfig.imageSize || '').trim(),
+      artistPrompt: resolvedArtistPrompt,
+      qualityTags: resolvedQualityTags,
+      negativePrompt: resolvedNegativePrompt,
+      customParams,
+    };
+
+    if (apiConfig.imageSampler?.trim()) body.sampler = apiConfig.imageSampler.trim();
+    if (typeof apiConfig.imageSteps === 'number' && apiConfig.imageSteps > 0) body.steps = apiConfig.imageSteps;
+    if (typeof apiConfig.imageScale === 'number' && apiConfig.imageScale > 0) body.scale = apiConfig.imageScale;
+    if (typeof apiConfig.imageCfgRescale === 'number' && apiConfig.imageCfgRescale >= 0) body.cfgRescale = apiConfig.imageCfgRescale;
+    if (apiConfig.imageNoiseSchedule?.trim()) body.noiseSchedule = apiConfig.imageNoiseSchedule.trim();
+    if (apiConfig.imageVarietyBoost) body.varietyBoost = true;
+    if (typeof apiConfig.imageSeed === 'number' && apiConfig.imageSeed > 0) body.seed = apiConfig.imageSeed;
 
     const res = await fetch('/api/image/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        provider: apiConfig.imageProvider || 'pollinations',
-        prompt,
-        endpoint: apiConfig.imageEndpoint || '',
-        apiKey: apiConfig.imageApiKey || apiConfig.apiKey || '',
-        model: apiConfig.imageModel || '',
-        size: apiConfig.imageSize || '768x1024',
-        artistPrompt: resolvedArtistPrompt,
-        qualityTags: resolvedQualityTags,
-        negativePrompt: resolvedNegativePrompt,
-        sampler: apiConfig.imageSampler || 'k_euler_ancestral',
-        steps: apiConfig.imageSteps ?? 23,
-        scale: apiConfig.imageScale ?? 5,
-        cfgRescale: apiConfig.imageCfgRescale ?? 0,
-        noiseSchedule: apiConfig.imageNoiseSchedule || 'karras',
-        varietyBoost: Boolean(apiConfig.imageVarietyBoost),
-        seed: apiConfig.imageSeed ?? 0,
-      }),
+      body: JSON.stringify(body),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.imageUrl) {
