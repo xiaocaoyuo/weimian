@@ -58,7 +58,7 @@ export function parseColorAndAlpha(
   return { hex: fallbackHex, alpha: fallbackAlpha };
 }
 
-export type ThemeComponentGroup = 'global' | 'home' | 'contacts' | 'moments' | 'me' | 'chat';
+export type ThemeComponentGroup = 'global' | 'home' | 'contacts' | 'moments' | 'me' | 'chat' | 'chat_panels';
 
 export interface ThemeComponentMeta {
   id: ThemeComponentId;
@@ -74,13 +74,14 @@ export interface ThemeComponentMeta {
   defaultBorderColor: string;
 }
 
-export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; previewTab: 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' }[] = [
+export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; previewTab: 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels' }[] = [
   { id: 'global', label: '全局导航', previewTab: 'list' },
   { id: 'home', label: '未眠首页', previewTab: 'list' },
   { id: 'contacts', label: '通讯录页', previewTab: 'contacts' },
   { id: 'moments', label: '发现页', previewTab: 'moments' },
   { id: 'me', label: '我的页面', previewTab: 'me' },
   { id: 'chat', label: '聊天详情页', previewTab: 'chat' },
+  { id: 'chat_panels', label: '面板与弹框', previewTab: 'chat_panels' },
 ];
 
 export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
@@ -547,7 +548,7 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
   },
   {
     id: 'chatToolboxPanel',
-    group: 'chat',
+    group: 'chat_panels',
     label: '聊天 · 展开功能面板',
     desc: '照片、语音通话、红包、转账、库、小说模式等展开面板',
     supportsRadius: true,
@@ -560,9 +561,9 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
   },
   {
     id: 'chatContextMenu',
-    group: 'chat',
+    group: 'chat_panels',
     label: '聊天 · 长按操作菜单',
-    desc: '长按气泡弹出的复制、收藏、多选、删除等快捷浮动菜单',
+    desc: '长按气泡弹出的复制、收藏、多选、删除菜单',
     supportsRadius: true,
     maxRadius: 28,
     supportsPadding: true,
@@ -573,53 +574,53 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
   },
   {
     id: 'chatLocationModal',
-    group: 'chat',
+    group: 'chat_panels',
     label: '弹框 · 定位与导航',
-    desc: '发送定位、实时定位预览与高德导航弹窗外框',
+    desc: '发送定位、实时定位预览与高德导航弹窗',
     supportsRadius: true,
     maxRadius: 36,
     supportsPadding: true,
-    maxPaddingX: 24,
-    maxPaddingY: 24,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
   {
     id: 'chatWeatherModal',
-    group: 'chat',
+    group: 'chat_panels',
     label: '弹框 · 天气查询',
-    desc: '搜索并发送城市实时天气弹窗外框',
+    desc: '搜索并发送城市实时天气弹窗',
     supportsRadius: true,
     maxRadius: 36,
     supportsPadding: true,
-    maxPaddingX: 24,
-    maxPaddingY: 24,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
   {
     id: 'chatMusicModal',
-    group: 'chat',
+    group: 'chat_panels',
     label: '弹框 · 一起听音乐',
-    desc: '点开一起听歌搜索与歌单弹窗外框',
+    desc: '一起听歌搜索与歌单弹窗',
     supportsRadius: true,
     maxRadius: 36,
     supportsPadding: true,
-    maxPaddingX: 24,
-    maxPaddingY: 24,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
   {
     id: 'chatCallLogModal',
-    group: 'chat',
+    group: 'chat_panels',
     label: '弹框 · 通话内容记录',
-    desc: '语音与视频通话结束后的历史对话内容大框',
+    desc: '语音与视频通话历史对话内容弹窗',
     supportsRadius: true,
     maxRadius: 36,
     supportsPadding: true,
-    maxPaddingX: 24,
-    maxPaddingY: 24,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
@@ -958,13 +959,13 @@ export function getComponentSeed(
     case 'chatCallLogModal':
       return {
         bgColor: '#ffffff',
-        bgOpacity: t.pureTransparent ? 0.22 : Math.max(0.9, glassOpacity),
+        bgOpacity: t.pureTransparent ? 0.22 : Math.max(0.92, glassOpacity),
         blurPx: t.pureTransparent ? 10 : Math.max(18, glassBlur),
         borderColor: '#ffffff',
         borderOpacity: Math.max(0.6, bubbleBorder.alpha),
         radiusPx: 26,
-        paddingX: 16,
-        paddingY: 16,
+        paddingX: 18,
+        paddingY: 18,
         textColor: t.titleColor || '#1e293b',
       };
   }

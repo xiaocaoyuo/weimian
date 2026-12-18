@@ -399,15 +399,15 @@ export const MusicModal: React.FC<Props> = ({
             ))}
           </div>
 
-          <form onSubmit={handleSearch} className="flex items-center gap-2">
-            <div className="flex-1 flex items-center gap-2 px-3 py-2 bg-slate-100 rounded-xl border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-all">
+          <form onSubmit={handleSearch} className="flex items-center gap-2 min-w-0">
+            <div className="flex-1 min-w-0 flex items-center gap-2 px-3 py-2 bg-slate-100 rounded-xl border border-transparent focus-within:border-slate-300 focus-within:bg-white transition-all">
               <Search className="w-4 h-4 text-slate-400 shrink-0" />
               <input
                 type="text"
                 value={query}
                 onChange={e => setQuery(e.target.value)}
-                placeholder="输入歌名或歌手..."
-                className="flex-1 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+                placeholder="输入歌名或歌手"
+                className="flex-1 min-w-0 bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
               />
             </div>
             <button

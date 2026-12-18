@@ -32,6 +32,7 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
     novelPreset: resolveModePreset({ ...config, globalPresetScope: 'none' }, 'novel'),
   }));
   const [savedTip, setSavedTip] = React.useState(false);
+  const [activeMode, setActiveMode] = React.useState<PromptMode>('wechat');
 
   const commitConfig = (next: ApiConfig) => {
     setFormData(next);
@@ -96,203 +97,19 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
 
   const activeChar = state.characters?.find(c => c.id === state.activeCharacterId);
 
-  const wechatPreview = React.useMemo(
+  const activePreview = React.useMemo(
     () =>
-      buildPromptContext({ ...state, apiConfig: formData }, '(预览当前对话输入)', {
+      buildPromptContext({ ...state, apiConfig: formData }, '当前对话', {
         ignoreProbability: true,
-        chatMode: 'wechat',
+        chatMode: activeMode,
         includeThoughtChain: Boolean(activeChar?.showThoughtChain),
       }),
-    [state, formData, activeChar?.showThoughtChain]
+    [state, formData, activeMode, activeChar?.showThoughtChain]
   );
 
-  const novelPreview = React.useMemo(
-    () =>
-      buildPromptContext({ ...state, apiConfig: formData }, '(预览当前对话输入)', {
-        ignoreProbability: true,
-        chatMode: 'novel',
-        includeThoughtChain: Boolean(activeChar?.showThoughtChain),
-      }),
-    [state, formData, activeChar?.showThoughtChain]
-  );
-
-  const renderColumn = (
-    mode: PromptMode,
-    title: string,
-    accentBadgeClass: string,
-    preview: ReturnType<typeof buildPromptContext>
-  ) => {
-    const blocks = getBlocks(mode);
-    const enabledCount = blocks.filter(b => b.enabled).length;
-
-    return (
-      <div className="min-w-0 flex flex-col gap-2.5 p-2.5 rounded-2xl bg-white/76 backdrop-blur-xl border border-white/85 shadow-sm">
-        {/* 列头 */}
-        <div className="flex items-center justify-between gap-1 flex-wrap">
-          <div className="flex items-center gap-1 min-w-0">
-            <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold shrink-0 ${accentBadgeClass}`}>
-              {title}
-            </span>
-            <span className="text-[10px] text-slate-500 font-mono">
-              {enabledCount}/{blocks.length}
-            </span>
-          </div>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => handleResetOrder(mode)}
-              className="p-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer"
-              title="恢复默认排序"
-            >
-              <RotateCcw className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => handleAddCustomBlock(mode)}
-              className="px-1.5 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-medium flex items-center gap-0.5 cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-              <span>加块</span>
-            </button>
-          </div>
-        </div>
-
-        {/* 提示词块列表 */}
-        <div className="space-y-1.5 max-h-[340px] overflow-y-auto pr-0.5">
-          {blocks.map((block, idx) => (
-            <div
-              key={block.id}
-              className={`p-1.5 rounded-xl border text-[10.5px] space-y-1 transition-opacity ${
-                block.enabled ? 'bg-white border-slate-200' : 'bg-slate-50/75 border-slate-200/60 opacity-60'
-              }`}
-            >
-              <div className="flex items-center gap-1 min-w-0">
-                <input
-                  type="checkbox"
-                  checked={block.enabled}
-                  onChange={e => {
-                    const next = [...blocks];
-                    next[idx] = { ...block, enabled: e.target.checked };
-                    updateModeBlocks(mode, next, true);
-                  }}
-                  className="w-3 h-3 accent-blue-600 cursor-pointer shrink-0"
-                />
-                {block.kind === 'custom' ? (
-                  <input
-                    type="text"
-                    value={block.name}
-                    onChange={e => {
-                      const next = [...blocks];
-                      next[idx] = { ...block, name: e.target.value };
-                      updateModeBlocks(mode, next, false);
-                    }}
-                    onBlur={() => commitConfig(formData)}
-                    className="flex-1 min-w-0 px-1 py-0.5 rounded border border-slate-200 text-[10px] font-medium text-slate-800 outline-none"
-                  />
-                ) : (
-                  <span className="flex-1 min-w-0 truncate font-medium text-slate-800">
-                    {block.name}
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center justify-between gap-1 pl-4">
-                <select
-                  value={block.role}
-                  onChange={e => {
-                    const next = [...blocks];
-                    next[idx] = { ...block, role: e.target.value as 'system' | 'user' | 'assistant' };
-                    updateModeBlocks(mode, next, true);
-                  }}
-                  className="px-1 py-0.5 rounded border border-slate-200 bg-slate-50 text-[9.5px] font-mono text-slate-700 outline-none"
-                >
-                  <option value="system">system</option>
-                  <option value="user">user</option>
-                  <option value="assistant">assistant</option>
-                </select>
-                <div className="flex items-center gap-0.5 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleMoveBlock(mode, idx, -1)}
-                    disabled={idx === 0}
-                    className="p-0.5 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                    title="上移"
-                  >
-                    <ArrowUp className="w-3 h-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleMoveBlock(mode, idx, 1)}
-                    disabled={idx === blocks.length - 1}
-                    className="p-0.5 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                    title="下移"
-                  >
-                    <ArrowDown className="w-3 h-3" />
-                  </button>
-                  {block.kind === 'custom' && (
-                    <button
-                      type="button"
-                      onClick={() => updateModeBlocks(mode, blocks.filter((_, i) => i !== idx), true)}
-                      className="p-0.5 text-rose-400 hover:text-rose-600 cursor-pointer"
-                      title="删除"
-                    >
-                      <Trash2 className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {block.kind === 'custom' && (
-                <textarea
-                  value={block.content || ''}
-                  onChange={e => {
-                    const next = [...blocks];
-                    next[idx] = { ...block, content: e.target.value };
-                    updateModeBlocks(mode, next, false);
-                  }}
-                  onBlur={() => commitConfig(formData)}
-                  rows={2}
-                  placeholder="编写自定义内容（支持 {{char}} / {{user}}）"
-                  className="w-full p-1.5 rounded-lg border border-slate-200 bg-slate-50 text-[10px] text-slate-800 outline-none focus:border-blue-500 resize-y"
-                />
-              )}
-            </div>
-          ))}
-        </div>
-
-        {/* 完整提示词组装与 Token 估算 */}
-        <div className="rounded-xl bg-slate-900/[0.04] border border-slate-200/80 p-2 space-y-1.5">
-          <div className="flex items-center justify-between gap-1 flex-wrap">
-            <span className="text-[10.5px] font-bold text-slate-700 flex items-center gap-1">
-              <Eye className="w-3 h-3 text-indigo-600 shrink-0" />
-              <span>完整提示词组装</span>
-            </span>
-            <span className="text-[10px] font-mono font-bold text-indigo-600 flex items-center gap-0.5">
-              <Coins className="w-3 h-3" />
-              ~{preview.estimatedTokens} tok
-            </span>
-          </div>
-          <div className="text-[9.5px] text-slate-500">
-            命中世界书：{preview.matchedWorldBookTitles.length} 条 · 上下文上限 {Math.round((preview.resolvedPreset.maxContextTokens || 32768) / 1024)}K
-          </div>
-
-          <div className="max-h-[260px] overflow-y-auto space-y-1.5 pr-0.5">
-            {preview.messagesToSend.map((msg, idx) => (
-              <div
-                key={idx}
-                className="p-1.5 rounded-lg bg-white border border-slate-200/90 space-y-0.5 font-mono text-[9.5px]"
-              >
-                <div className="font-bold uppercase text-indigo-600">[{msg.role}]</div>
-                <div className="whitespace-pre-wrap break-words text-slate-700 leading-relaxed">
-                  {msg.content}
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      </div>
-    );
-  };
+  const blocks = getBlocks(activeMode);
+  const enabledCount = blocks.filter(b => b.enabled).length;
+  const isNovel = activeMode === 'novel';
 
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
@@ -334,21 +151,206 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
         </button>
       </div>
 
-      {/* 左右分栏主体：左 微信编排器 | 右 小说编排器 */}
-      <div className="flex-1 overflow-y-auto p-2.5">
-        <div className="grid grid-cols-2 gap-2.5 items-start">
-          {renderColumn(
-            'wechat',
-            '微信编排器',
-            'bg-emerald-100 text-emerald-700',
-            wechatPreview
-          )}
-          {renderColumn(
-            'novel',
-            '小说编排器',
-            'bg-amber-100 text-amber-800',
-            novelPreview
-          )}
+      {/* 顶部模式切换标签：左 微信编排器 | 右 小说编排器 */}
+      <div className="px-4 pt-3 pb-1 shrink-0">
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-white/75 backdrop-blur-md border border-white/85 shadow-2xs">
+          <button
+            type="button"
+            onClick={() => setActiveMode('wechat')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+              activeMode === 'wechat'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <span>微信编排器</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveMode('novel')}
+            className={`py-2 px-3 rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+              activeMode === 'novel'
+                ? 'bg-amber-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-white/60'
+            }`}
+          >
+            <span>小说编排器</span>
+          </button>
+        </div>
+      </div>
+
+      {/* 全宽单模式编排区 */}
+      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3.5">
+        <div className="p-4 rounded-3xl bg-white/78 backdrop-blur-xl border border-white/85 shadow-sm space-y-3">
+          {/* 头部操作 */}
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className={`px-2.5 py-0.5 rounded-lg text-xs font-bold shrink-0 ${
+                  isNovel ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'
+                }`}
+              >
+                {isNovel ? '小说编排器' : '微信编排器'}
+              </span>
+              <span className="text-xs text-slate-500 font-mono">
+                {enabledCount}/{blocks.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleResetOrder(activeMode)}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
+                title="恢复默认排序"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>默认排序</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleAddCustomBlock(activeMode)}
+                className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>新增指令块</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 提示词块列表 */}
+          <div className="space-y-2">
+            {blocks.map((block, idx) => (
+              <div
+                key={block.id}
+                className={`p-3 rounded-2xl border text-xs space-y-2 transition-opacity ${
+                  block.enabled ? 'bg-white border-slate-200' : 'bg-slate-50/75 border-slate-200/60 opacity-60'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={block.enabled}
+                      onChange={e => {
+                        const next = [...blocks];
+                        next[idx] = { ...block, enabled: e.target.checked };
+                        updateModeBlocks(activeMode, next, true);
+                      }}
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer shrink-0"
+                    />
+                    {block.kind === 'custom' ? (
+                      <input
+                        type="text"
+                        value={block.name}
+                        onChange={e => {
+                          const next = [...blocks];
+                          next[idx] = { ...block, name: e.target.value };
+                          updateModeBlocks(activeMode, next, false);
+                        }}
+                        onBlur={() => commitConfig(formData)}
+                        placeholder="指令名称"
+                        className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:border-blue-500"
+                      />
+                    ) : (
+                      <span className="flex-1 min-w-0 truncate font-semibold text-slate-800">
+                        {block.name}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <select
+                      value={block.role}
+                      onChange={e => {
+                        const next = [...blocks];
+                        next[idx] = { ...block, role: e.target.value as 'system' | 'user' | 'assistant' };
+                        updateModeBlocks(activeMode, next, true);
+                      }}
+                      className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-700 outline-none"
+                    >
+                      <option value="system">system</option>
+                      <option value="user">user</option>
+                      <option value="assistant">assistant</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveBlock(activeMode, idx, -1)}
+                      disabled={idx === 0}
+                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                      title="上移"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleMoveBlock(activeMode, idx, 1)}
+                      disabled={idx === blocks.length - 1}
+                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
+                      title="下移"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                    {block.kind === 'custom' && (
+                      <button
+                        type="button"
+                        onClick={() => updateModeBlocks(activeMode, blocks.filter((_, i) => i !== idx), true)}
+                        className="p-1 text-rose-400 hover:text-rose-600 cursor-pointer"
+                        title="删除"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {block.kind === 'custom' && (
+                  <textarea
+                    value={block.content || ''}
+                    onChange={e => {
+                      const next = [...blocks];
+                      next[idx] = { ...block, content: e.target.value };
+                      updateModeBlocks(activeMode, next, false);
+                    }}
+                    onBlur={() => commitConfig(formData)}
+                    rows={3}
+                    placeholder="输入自定义指令内容"
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-blue-500 resize-y"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 完整提示词组装与 Token 估算 */}
+        <div className="rounded-3xl bg-white/78 backdrop-blur-xl border border-white/85 shadow-sm p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+              <Eye className="w-4 h-4 text-indigo-600 shrink-0" />
+              <span>完整提示词组装</span>
+            </span>
+            <span className="text-xs font-mono font-bold text-indigo-600 flex items-center gap-1">
+              <Coins className="w-3.5 h-3.5" />
+              ~{activePreview.estimatedTokens} tokens
+            </span>
+          </div>
+          <div className="text-[11px] text-slate-500">
+            命中世界书：{activePreview.matchedWorldBookTitles.length} 条 · 上下文上限 {Math.round((activePreview.resolvedPreset.maxContextTokens || 32768) / 1024)}K
+          </div>
+
+          <div className="max-h-[320px] overflow-y-auto space-y-2 pr-0.5">
+            {activePreview.messagesToSend.map((msg, idx) => (
+              <div
+                key={idx}
+                className="p-2.5 rounded-2xl bg-white border border-slate-200/90 space-y-1 font-mono text-[10.5px]"
+              >
+                <div className="font-bold uppercase text-indigo-600">[{msg.role}]</div>
+                <div className="whitespace-pre-wrap break-words text-slate-700 leading-relaxed">
+                  {msg.content}
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </div>

@@ -295,16 +295,13 @@ export const WorkbenchView: React.FC<Props> = ({
       )}
 
       {/* 材料列表 */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
         {filteredItems.length === 0 ? (
-          <div className="py-16 text-center space-y-2 px-6">
+          <div className="py-16 text-center space-y-2.5 px-6">
             <div className="w-12 h-12 rounded-2xl bg-slate-900/5 mx-auto flex items-center justify-center text-slate-400">
               <Code2 className="w-6 h-6" />
             </div>
             <div className="text-sm font-medium text-slate-700">库中暂无材料</div>
-            <p className="text-xs text-slate-500 leading-relaxed">
-              在聊天中让角色帮你设计界面配色、样式表或桌面小组件，生成的方案会自动收录到这里，支持引用回聊天继续完善或直接应用。
-            </p>
           </div>
         ) : (
           filteredItems.map(item => {
@@ -315,12 +312,12 @@ export const WorkbenchView: React.FC<Props> = ({
             return (
               <div
                 key={item.id}
-                className="rounded-2xl border border-white/80 bg-white/75 backdrop-blur-md p-3.5 shadow-xs space-y-2.5"
+                className="w-[94%] mx-auto rounded-3xl border border-white/80 bg-white/78 backdrop-blur-md p-4 shadow-xs space-y-3"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">
                     <div
-                      className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                      className={`w-9 h-9 rounded-2xl flex items-center justify-center shrink-0 ${
                         isBeautify ? 'bg-rose-500/10 text-rose-600' : 'bg-slate-900/5 text-slate-700'
                       }`}
                     >
@@ -342,7 +339,7 @@ export const WorkbenchView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => handleCopy(item)}
-                      className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                       title="复制内容"
                     >
                       {copiedId === item.id ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
@@ -350,7 +347,7 @@ export const WorkbenchView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => handleDownload(item)}
-                      className="p-2 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      className="p-2 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
                       title="导出文件"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -358,7 +355,7 @@ export const WorkbenchView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => onDeleteItem(item.id)}
-                      className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      className="p-2 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                       title="删除"
                     >
                       <Trash2 className="w-3.5 h-3.5" />
@@ -367,7 +364,7 @@ export const WorkbenchView: React.FC<Props> = ({
                 </div>
 
                 {/* 精简代码摘要 */}
-                <pre className="text-[10px] font-mono bg-slate-900/[0.04] border border-slate-900/5 rounded-xl p-2.5 max-h-20 overflow-hidden text-slate-600 leading-relaxed whitespace-pre-wrap break-all">
+                <pre className="text-[10px] font-mono bg-slate-900/[0.04] border border-slate-900/5 rounded-2xl p-3 max-h-20 overflow-hidden text-slate-600 leading-relaxed whitespace-pre-wrap break-all">
                   {item.content.slice(0, 200)}
                   {item.content.length > 200 ? '...' : ''}
                 </pre>
@@ -377,7 +374,7 @@ export const WorkbenchView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => onReferenceToChat(item)}
-                    className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900/5 hover:bg-slate-900/10 text-slate-800 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
+                    className="min-h-[36px] px-3.5 py-1.5 rounded-2xl bg-slate-900/5 hover:bg-slate-900/10 text-slate-800 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
                   >
                     <MessageSquareQuote className="w-3.5 h-3.5" /> 引用到聊天
                   </button>
@@ -386,7 +383,7 @@ export const WorkbenchView: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => handleApply(item)}
-                      className="min-h-[36px] px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[36px] px-3.5 py-1.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
                     >
                       <Paintbrush className="w-3.5 h-3.5" /> 应用到应用
                     </button>
@@ -400,7 +397,7 @@ export const WorkbenchView: React.FC<Props> = ({
                           onTogglePinWidget(item.id);
                           showToast(isPinned ? '已取消屏幕固定' : `已将「${item.title}」固定到微信屏幕`);
                         }}
-                        className={`min-h-[36px] px-3 py-1.5 rounded-xl text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        className={`min-h-[36px] px-3.5 py-1.5 rounded-2xl text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors ${
                           isPinned
                             ? 'bg-white/45 hover:bg-white/75 backdrop-blur-md border border-slate-300/80 text-slate-900'
                             : 'bg-slate-900 hover:bg-slate-800 text-white'
@@ -413,7 +410,7 @@ export const WorkbenchView: React.FC<Props> = ({
                       <button
                         type="button"
                         onClick={() => setPreviewItem(item)}
-                        className="min-h-[36px] px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
+                        className="min-h-[36px] px-3.5 py-1.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-medium flex items-center gap-1.5 cursor-pointer"
                       >
                         <Play className="w-3.5 h-3.5" /> 预览
                       </button>

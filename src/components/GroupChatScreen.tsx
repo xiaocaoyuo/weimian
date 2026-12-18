@@ -3706,105 +3706,111 @@ export const GroupChatScreen: React.FC<Props> = ({
             onClick={e => e.stopPropagation()}
             className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col overflow-hidden"
             style={{
-              ...locationModalStyle.surfaceStyle,
+              ...locationModalStyle.boxStyle,
+              paddingLeft: `${Math.max(16, locationModalStyle.config.paddingX ?? 18)}px`,
+              paddingRight: `${Math.max(16, locationModalStyle.config.paddingX ?? 18)}px`,
+              paddingTop: `${Math.max(16, locationModalStyle.config.paddingY ?? 18)}px`,
+              paddingBottom: `${Math.max(16, locationModalStyle.config.paddingY ?? 18)}px`,
               color: locationModalStyle.textColor,
             }}
           >
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-bold flex items-center gap-1.5">
-                <MapPin className="w-4 h-4 text-emerald-600" />
-                <span>发送定位到群聊</span>
+            <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
+              <div className="text-sm font-bold flex items-center gap-1.5 min-w-0">
+                <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span className="truncate">发送定位到群聊</span>
               </div>
               <button
                 type="button"
                 onClick={() => setAmapLocationModalOpen(false)}
-                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={amapCity}
-                onChange={e => setAmapCity(e.target.value)}
-                placeholder="城市(选填)"
-                className="w-20 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
-              />
-              <input
-                type="text"
-                value={amapQuery}
-                onChange={e => setAmapQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void handleSearchAmap();
-                }}
-                placeholder="搜地点、餐厅、景点或手动输入地点名..."
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
-              />
-              <button
-                type="button"
-                disabled={amapSearching || !amapQuery.trim()}
-                onClick={() => void handleSearchAmap()}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
-              >
-                {amapSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                <span>搜</span>
-              </button>
-            </div>
-
-            <input
-              type="text"
-              value={amapCustomNote}
-              onChange={e => setAmapCustomNote(e.target.value)}
-              placeholder="附言（如：约好在这里集合！）"
-              className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-700 outline-none focus:border-emerald-400"
-            />
-
-            {amapSearchError && (
-              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
-                {amapSearchError}
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto space-y-1.5 max-h-56">
-              {amapResults.map(item => (
+            <div className="flex-1 min-w-0 flex flex-col space-y-2.5 overflow-hidden">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <input
+                  type="text"
+                  value={amapCity}
+                  onChange={e => setAmapCity(e.target.value)}
+                  placeholder="城市"
+                  className="w-[68px] shrink-0 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                />
+                <input
+                  type="text"
+                  value={amapQuery}
+                  onChange={e => setAmapQuery(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') void handleSearchAmap();
+                  }}
+                  placeholder="搜地点或手动输入名称"
+                  className="flex-1 min-w-0 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                />
                 <button
-                  key={item.id}
+                  type="button"
+                  disabled={amapSearching || !amapQuery.trim()}
+                  onClick={() => void handleSearchAmap()}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
+                >
+                  {amapSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                  <span>搜</span>
+                </button>
+              </div>
+
+              <input
+                type="text"
+                value={amapCustomNote}
+                onChange={e => setAmapCustomNote(e.target.value)}
+                placeholder="附言"
+                className="w-full min-w-0 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-700 outline-none focus:border-emerald-400"
+              />
+
+              {amapSearchError && (
+                <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed break-words">
+                  {amapSearchError}
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto overflow-x-hidden space-y-1.5 max-h-56">
+                {amapResults.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      void handleSendUserLocation({
+                        name: item.name,
+                        address: item.address,
+                        city: item.cityname,
+                        lat: item.lat,
+                        lng: item.lng,
+                      })
+                    }
+                    className="w-full text-left px-3 py-2 rounded-2xl border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-colors cursor-pointer"
+                  >
+                    <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
+                    <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                      {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '选择该定位'}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {amapQuery.trim() && (
+                <button
                   type="button"
                   onClick={() =>
                     void handleSendUserLocation({
-                      name: item.name,
-                      address: item.address,
-                      city: item.cityname,
-                      lat: item.lat,
-                      lng: item.lng,
+                      name: amapQuery.trim(),
+                      city: amapCity.trim() || undefined,
                     })
                   }
-                  className="w-full text-left px-3 py-2 rounded-2xl border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-colors cursor-pointer"
+                  className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer truncate px-3"
                 >
-                  <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
-                  <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
-                    {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '点击发送该定位'}
-                  </div>
+                  发送「{amapQuery.trim()}」
                 </button>
-              ))}
+              )}
             </div>
-
-            {amapQuery.trim() && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSendUserLocation({
-                    name: amapQuery.trim(),
-                    city: amapCity.trim() || undefined,
-                  })
-                }
-                className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-              >
-                直接发送地点「{amapQuery.trim()}」
-              </button>
-            )}
           </div>
         </div>
       )}
@@ -3818,116 +3824,122 @@ export const GroupChatScreen: React.FC<Props> = ({
           <div
             data-ui-component="chatWeatherModal"
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col"
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col overflow-hidden"
             style={{
-              ...weatherModalStyle.surfaceStyle,
+              ...weatherModalStyle.boxStyle,
+              paddingLeft: `${Math.max(16, weatherModalStyle.config.paddingX ?? 18)}px`,
+              paddingRight: `${Math.max(16, weatherModalStyle.config.paddingX ?? 18)}px`,
+              paddingTop: `${Math.max(16, weatherModalStyle.config.paddingY ?? 18)}px`,
+              paddingBottom: `${Math.max(16, weatherModalStyle.config.paddingY ?? 18)}px`,
               color: weatherModalStyle.textColor,
             }}
           >
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-bold flex items-center gap-1.5">
-                <CloudSun className="w-4 h-4 text-sky-600" />
-                <span>实时天气查询</span>
+            <div className="flex items-center justify-between gap-2 min-w-0 shrink-0">
+              <div className="text-sm font-bold flex items-center gap-1.5 min-w-0">
+                <CloudSun className="w-4 h-4 text-sky-600 shrink-0" />
+                <span className="truncate">实时天气查询</span>
               </div>
               <button
                 type="button"
                 onClick={() => setWeatherModalOpen(false)}
-                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={weatherCityInput}
-                onChange={e => setWeatherCityInput(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void handleQueryWeather();
-                }}
-                placeholder="输入城市名（如 北京、上海、广州、东京）"
-                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-sky-400"
-              />
-              <button
-                type="button"
-                disabled={weatherLoading || !weatherCityInput.trim()}
-                onClick={() => void handleQueryWeather()}
-                className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
-              >
-                {weatherLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                <span>查询</span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {['北京', '上海', '广州', '深圳', '杭州', '成都', '香港'].map(city => (
-                <button
-                  key={city}
-                  type="button"
-                  onClick={() => {
-                    setWeatherCityInput(city);
-                    void handleQueryWeather(city);
+            <div className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden space-y-3 pr-0.5">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <input
+                  type="text"
+                  value={weatherCityInput}
+                  onChange={e => setWeatherCityInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') void handleQueryWeather();
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 text-[11px] text-slate-700 hover:text-sky-700 cursor-pointer"
+                  placeholder="输入城市名（如 北京、上海）"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  disabled={weatherLoading || !weatherCityInput.trim()}
+                  onClick={() => void handleQueryWeather()}
+                  className="px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
                 >
-                  {city}
+                  {weatherLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                  <span>查询</span>
                 </button>
-              ))}
-            </div>
-
-            {weatherError && (
-              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700">
-                {weatherError}
               </div>
-            )}
 
-            {weatherPreview && (
-              <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">{weatherPreview.city}</div>
-                    <div className="text-xs text-sky-700 font-medium mt-0.5">
-                      {weatherPreview.condition}{weatherPreview.aqi ? ` · 空气${weatherPreview.aqi}` : ''}
+              <div className="flex flex-wrap gap-1.5">
+                {['北京', '上海', '广州', '深圳', '杭州', '成都', '香港'].map(city => (
+                  <button
+                    key={city}
+                    type="button"
+                    onClick={() => {
+                      setWeatherCityInput(city);
+                      void handleQueryWeather(city);
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 text-[11px] text-slate-700 hover:text-sky-700 cursor-pointer"
+                  >
+                    {city}
+                  </button>
+                ))}
+              </div>
+
+              {weatherError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-[11px] text-rose-700 break-words">
+                  {weatherError}
+                </div>
+              )}
+
+              {weatherPreview && (
+                <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 p-3.5 space-y-2.5 min-w-0">
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <div className="min-w-0">
+                      <div className="text-sm font-bold text-slate-900 truncate">{weatherPreview.city}</div>
+                      <div className="text-xs text-sky-700 font-medium mt-0.5 truncate">
+                        {weatherPreview.condition}{weatherPreview.aqi ? ` · 空气${weatherPreview.aqi}` : ''}
+                      </div>
+                    </div>
+                    <div className="text-2xl sm:text-3xl font-bold font-mono tabular-nums text-slate-900 shrink-0">
+                      {weatherPreview.tempC}°C
                     </div>
                   </div>
-                  <div className="text-3xl font-bold font-mono tabular-nums text-slate-900">
-                    {weatherPreview.tempC}°C
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600 break-words">
+                    {weatherPreview.tempMin !== undefined && weatherPreview.tempMax !== undefined && (
+                      <span>今日 {weatherPreview.tempMin}~{weatherPreview.tempMax}°C</span>
+                    )}
+                    {weatherPreview.feelsLikeC !== undefined && <span>体感 {weatherPreview.feelsLikeC}°C</span>}
+                    {weatherPreview.humidity !== undefined && <span>湿度 {weatherPreview.humidity}%</span>}
+                    {weatherPreview.windText ? (
+                      <span>{weatherPreview.windText}</span>
+                    ) : (
+                      weatherPreview.windKmh !== undefined && <span>风速 {weatherPreview.windKmh}km/h</span>
+                    )}
+                    {weatherPreview.source && <span>来源：{weatherPreview.source}</span>}
                   </div>
-                </div>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-slate-600">
-                  {weatherPreview.tempMin !== undefined && weatherPreview.tempMax !== undefined && (
-                    <span>今日 {weatherPreview.tempMin}~{weatherPreview.tempMax}°C</span>
+                  {weatherPreview.forecast && weatherPreview.forecast.length > 0 && (
+                    <div className="grid grid-cols-3 gap-1.5 pt-1">
+                      {weatherPreview.forecast.slice(0, 3).map(f => (
+                        <div key={f.date} className="bg-white/85 rounded-xl px-2 py-1.5 text-center text-[10.5px] min-w-0">
+                          <div className="text-slate-400 text-[10px]">{f.date.slice(5)}</div>
+                          <div className="font-medium text-slate-800 truncate">{f.condition}</div>
+                          <div className="font-mono text-slate-600">{f.minC}~{f.maxC}°</div>
+                        </div>
+                      ))}
+                    </div>
                   )}
-                  {weatherPreview.feelsLikeC !== undefined && <span>体感 {weatherPreview.feelsLikeC}°C</span>}
-                  {weatherPreview.humidity !== undefined && <span>湿度 {weatherPreview.humidity}%</span>}
-                  {weatherPreview.windText ? (
-                    <span>{weatherPreview.windText}</span>
-                  ) : (
-                    weatherPreview.windKmh !== undefined && <span>风速 {weatherPreview.windKmh}km/h</span>
-                  )}
-                  {weatherPreview.source && <span>来源：{weatherPreview.source}</span>}
+                  <button
+                    type="button"
+                    onClick={() => void handleSendWeatherCard(weatherPreview)}
+                    className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer truncate px-3"
+                  >
+                    发送天气卡片到群聊
+                  </button>
                 </div>
-                {weatherPreview.forecast && weatherPreview.forecast.length > 0 && (
-                  <div className="grid grid-cols-3 gap-1.5 pt-1">
-                    {weatherPreview.forecast.slice(0, 3).map(f => (
-                      <div key={f.date} className="bg-white/85 rounded-xl px-2 py-1.5 text-center text-[10.5px]">
-                        <div className="text-slate-400 text-[10px]">{f.date.slice(5)}</div>
-                        <div className="font-medium text-slate-800 truncate">{f.condition}</div>
-                        <div className="font-mono text-slate-600">{f.minC}~{f.maxC}°</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleSendWeatherCard(weatherPreview)}
-                  className="w-full py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-                >
-                  发送天气卡片到群聊
-                </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}

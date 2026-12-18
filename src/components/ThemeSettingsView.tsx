@@ -31,7 +31,7 @@ interface Props {
   onClose: () => void;
 }
 
-type PreviewScreenTab = 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat';
+type PreviewScreenTab = 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels';
 
 const PREVIEW_TABS: { id: PreviewScreenTab; label: string }[] = [
   { id: 'list', label: '1.未眠首页' },
@@ -40,6 +40,7 @@ const PREVIEW_TABS: { id: PreviewScreenTab; label: string }[] = [
   { id: 'moments', label: '4.发现(动态)' },
   { id: 'me', label: '5.我的页面' },
   { id: 'chat', label: '6.聊天详情' },
+  { id: 'chat_panels', label: '7.功能面板与弹框' },
 ];
 
 const ME_ITEM_IDS: ThemeComponentId[] = [
@@ -192,10 +193,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const [previewTab, setPreviewTab] = React.useState<PreviewScreenTab>('list');
   const [activeGroup, setActiveGroup] = React.useState<ThemeComponentGroup>('home');
   const [selectedId, setSelectedId] = React.useState<ThemeComponentId>('homeSessionCard');
-  const [previewToolboxOpen, setPreviewToolboxOpen] = React.useState(true);
   const [specialCardTab, setSpecialCardTab] = React.useState<'red_packet' | 'transfer'>('red_packet');
   const [specialPreviewStatus, setSpecialPreviewStatus] = React.useState<'pending' | 'done' | 'rejected'>('pending');
-  const specialCardSectionRef = React.useRef<HTMLDivElement | null>(null);
   const [applyToast, setApplyToast] = React.useState(false);
   const [copyToast, setCopyToast] = React.useState<string | null>(null);
 
@@ -216,12 +215,16 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     setSelectedId(id);
     if (meta) {
       setActiveGroup(meta.group);
-    }
-    if (switchPreview) {
+      const targetTab =
+        switchPreview ||
+        (id === 'momentsEmptyBox'
+          ? 'moments_empty'
+          : THEME_COMPONENT_GROUPS.find(g => g.id === meta.group)?.previewTab);
+      if (targetTab) {
+        setPreviewTab(targetTab);
+      }
+    } else if (switchPreview) {
       setPreviewTab(switchPreview);
-    }
-    if (id === 'chatToolboxPanel') {
-      setPreviewToolboxOpen(true);
     }
   };
 
@@ -258,8 +261,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
       }
       return next;
     });
-    setCopyToast('已将当前条目样式复制到「我的」页其余独立条目（之后仍可逐个单独修改）');
-    window.setTimeout(() => setCopyToast(null), 2600);
+    setCopyToast('已复制到「我的」页其余条目');
+    window.setTimeout(() => setCopyToast(null), 2200);
   };
 
   const handleConfirmApply = () => {
@@ -379,13 +382,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     specialPreviewStatus === 'done' ? 'received' : specialPreviewStatus === 'rejected' ? 'rejected' : 'pending'
   );
 
-  const focusSpecialCardEditor = (tab: 'red_packet' | 'transfer') => {
-    setSpecialCardTab(tab);
-    window.setTimeout(() => {
-      specialCardSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 40);
-  };
-
   const selectedMeta = THEME_COMPONENT_META_MAP[selectedId];
   const selectedResolved = resolveComponentStyle(current, selectedId);
   const selectedCfg = selectedResolved.config;
@@ -401,6 +397,12 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
 
   const selectRing = (id: ThemeComponentId) =>
     selectedId === id ? 'ring-2 ring-sky-500 ring-offset-1 ring-offset-transparent' : '';
+
+  const previewPillStyle = (st: React.CSSProperties): React.CSSProperties => ({
+    ...st,
+    backdropFilter: undefined,
+    WebkitBackdropFilter: undefined,
+  });
 
   const renderPreviewBottomNav = (active: 'list' | 'contacts' | 'moments' | 'me') => (
     <div
@@ -503,19 +505,19 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
 
       {/* 主滚动区域 */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-4 pb-6 relative z-10">
-        {/* 0. 6大页面真实组件预览区（点击任意框体直接选中调节） */}
+        {/* 0. 实景组件预览区 */}
         <div className="p-3 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
               <Eye className="w-3.5 h-3.5 text-sky-600" />
-              <span>6大界面实景预览（点哪个框调哪个）</span>
+              <span>界面实景预览</span>
             </span>
-            <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-semibold truncate max-w-[140px]">
-              当前：{selectedMeta.label}
+            <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-semibold truncate max-w-[160px]">
+              {selectedMeta.label}
             </span>
           </div>
 
-          {/* 6屏切换胶囊 */}
+          {/* 7屏切换胶囊 */}
           <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5">
             {PREVIEW_TABS.map(tab => (
               <button
@@ -533,8 +535,11 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             ))}
           </div>
 
-          {/* 真实壁纸预览画布（与真实手机使用完全相同的 z-0 壁纸 + z-10 前景渲染层级） */}
-          <div className="rounded-2xl border border-black/15 relative overflow-hidden">
+          {/* 真实壁纸预览画布 */}
+          <div
+            className="rounded-2xl border border-black/15 relative overflow-hidden min-h-[240px]"
+            style={{ isolation: 'isolate', backgroundColor: '#e2e8f0' }}
+          >
             <div
               className="absolute inset-0 z-0 pointer-events-none"
               style={{
@@ -543,7 +548,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     ? `url(${current.backgroundImage}) center/cover no-repeat`
                     : current.backgroundColor,
                 filter: (current.wallpaperBlurPx ?? 0) > 0 ? `blur(${current.wallpaperBlurPx}px)` : undefined,
-                transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.06)' : undefined,
+                transform: (current.wallpaperBlurPx ?? 0) > 0 ? 'scale(1.04)' : undefined,
               }}
             />
             {(current.wallpaperOverlayOpacity ?? 0) > 0 && (
@@ -895,7 +900,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               </div>
             )}
 
-            {/* 第6张：聊天详情页 */}
+            {/* 第6张：聊天详情页（精简稳定层级，防止软件端 WebView 渲染白屏） */}
             {previewTab === 'chat' && (
               <div className="relative z-10 flex flex-col">
                 {/* chatHeaderBar */}
@@ -917,10 +922,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
-                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={chatHeaderStyle.pillButtonStyle}>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={previewPillStyle(chatHeaderStyle.pillButtonStyle)}>
                       <MessageSquarePlus className="w-3 h-3" />
                     </span>
-                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={chatHeaderStyle.pillButtonStyle}>
+                    <span className="w-6 h-6 rounded-full flex items-center justify-center" style={previewPillStyle(chatHeaderStyle.pillButtonStyle)}>
                       <MoreHorizontal className="w-3 h-3" />
                     </span>
                   </div>
@@ -932,7 +937,9 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   className={`flex flex-col cursor-pointer ${selectRing('chatMessageArea')}`}
                   style={{
                     ...chatMsgAreaStyle.boxStyle,
-                    gap: `${Math.min(18, messageGap)}px`,
+                    backdropFilter: undefined,
+                    WebkitBackdropFilter: undefined,
+                    gap: `${Math.min(16, messageGap)}px`,
                   }}
                 >
                   {/* 我方消息气泡 chatUserBubble */}
@@ -957,7 +964,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     </div>
                   </div>
 
-                  {/* 对方文字气泡 + 语音条 + 表情状态卡 */}
+                  {/* 对方文字气泡 + 语音条 + 表情状态卡 + 定位/天气卡 */}
                   <div className="flex items-start gap-2 max-w-[90%]">
                     <div className="w-7 h-7 rounded-md bg-sky-500 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
                       黎
@@ -1008,44 +1015,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                         <MemeStickerCard tag="彻底躺平" themeStyle={chatMemeStyle} compact />
                       </div>
 
-                      {/* 红包预览卡片（点击跳转到底部红包调色面板） */}
-                      <div
-                        onClick={e => {
-                          e.stopPropagation();
-                          focusSpecialCardEditor('red_packet');
-                        }}
-                        className={`w-[186px] px-2.5 py-2 cursor-pointer transition-all ${
-                          specialCardTab === 'red_packet' ? 'ring-2 ring-rose-400 ring-offset-1 ring-offset-transparent' : ''
-                        }`}
-                        style={chatPreviewRedPacket.cardStyle}
-                        title="点击调节红包颜色、文字与透明模糊"
-                      >
-                        <div className="flex items-center gap-2">
-                          <div
-                            className="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs shrink-0"
-                            style={{ ...chatPreviewRedPacket.iconBoxStyle, color: chatPreviewRedPacket.iconTextColor }}
-                          >
-                            {specialPreviewStatus === 'rejected' ? <RotateCcw className="w-3.5 h-3.5" /> : '🧧'}
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="font-bold text-[11px] truncate">恭喜发财，大吉大利</div>
-                            <div className="text-[9.5px] opacity-85 truncate">
-                              {specialPreviewStatus === 'done'
-                                ? '已存入零钱 · ¥88.00'
-                                : specialPreviewStatus === 'rejected'
-                                ? '你已拒收该红包'
-                                : '点击拆开或拒收'}
-                            </div>
-                          </div>
-                        </div>
-                        <div className="mt-1 pt-1 border-t border-current/15 flex items-center justify-between text-[9px] opacity-80">
-                          <span>微信红包</span>
-                          <span>
-                            {specialPreviewStatus === 'done' ? '已领取' : specialPreviewStatus === 'rejected' ? '已退回' : '待领取'}
-                          </span>
-                        </div>
-                      </div>
-
                       {/* 定位卡片预览 chatLocationCard */}
                       <div
                         onClick={e => {
@@ -1057,7 +1026,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                           ...chatLocationStyle.boxStyle,
                           color: chatLocationStyle.textColor,
                         }}
-                        title="点击调节定位与导航卡片的颜色、透明、模糊与文字颜色"
                       >
                         <div className="flex items-center gap-2">
                           <div className="w-6 h-6 rounded-lg bg-emerald-500 text-white flex items-center justify-center shrink-0">
@@ -1095,7 +1063,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                           ...chatWeatherStyle.boxStyle,
                           color: chatWeatherStyle.textColor,
                         }}
-                        title="点击调节天气卡片的颜色、透明、模糊与文字颜色"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 min-w-0">
@@ -1121,120 +1088,19 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                           }}
                         >
                           <span>实时天气</span>
-                          <span>腾讯天气</span>
+                          <span>中国天气</span>
                         </div>
                       </div>
                     </div>
-                  </div>
-
-                  {/* 我方转账卡片（点击跳转到底部转账调色面板） */}
-                  <div className="flex items-end gap-2 justify-end">
-                    <div
-                      onClick={e => {
-                        e.stopPropagation();
-                        focusSpecialCardEditor('transfer');
-                      }}
-                      className={`w-[186px] px-2.5 py-2 cursor-pointer transition-all ${
-                        specialCardTab === 'transfer' ? 'ring-2 ring-amber-400 ring-offset-1 ring-offset-transparent' : ''
-                      }`}
-                      style={chatPreviewTransfer.cardStyle}
-                      title="点击调节转账颜色、文字与透明模糊"
-                    >
-                      <div className="flex items-center gap-2">
-                        <div
-                          className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs shrink-0"
-                          style={{ ...chatPreviewTransfer.iconBoxStyle, color: chatPreviewTransfer.iconTextColor }}
-                        >
-                          {specialPreviewStatus === 'rejected' ? (
-                            <RotateCcw className="w-3.5 h-3.5" />
-                          ) : specialPreviewStatus === 'done' ? (
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                          ) : (
-                            '¥'
-                          )}
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold font-mono tabular-nums">¥ 520.00</div>
-                          <div className="text-[9.5px] opacity-90 truncate">
-                            {specialPreviewStatus === 'done'
-                              ? '对方已收款'
-                              : specialPreviewStatus === 'rejected'
-                              ? '对方已退回'
-                              : '给你买热饮'}
-                          </div>
-                        </div>
-                      </div>
-                      <div className="mt-1 pt-1 border-t border-current/15 flex items-center justify-between text-[9px] opacity-80">
-                        <span>微信转账</span>
-                        <span>
-                          {specialPreviewStatus === 'done' ? '已收款' : specialPreviewStatus === 'rejected' ? '已退回' : '待对方确认'}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-7 h-7 rounded-md bg-rose-400 text-white font-bold text-[10px] flex items-center justify-center shrink-0">
-                      椿
-                    </div>
-                  </div>
-
-                  {/* 长按操作菜单浮动预览 chatContextMenu */}
-                  <div className="flex justify-center pt-0.5">
-                    <div
-                      onClick={e => {
-                        e.stopPropagation();
-                        selectComponent('chatContextMenu');
-                      }}
-                      className={`inline-flex items-center gap-2 text-[10px] font-medium cursor-pointer shadow-lg ${selectRing('chatContextMenu')}`}
-                      style={{
-                        ...chatContextMenuStyle.boxStyle,
-                        color: chatContextMenuStyle.textColor,
-                      }}
-                      title="点击调节长按操作菜单的背景色、模糊、圆角与文字颜色"
-                    >
-                      <span>回复</span>
-                      <span className="opacity-30">|</span>
-                      <span>复制</span>
-                      <span className="opacity-30">|</span>
-                      <span>多选</span>
-                      <span className="opacity-30">|</span>
-                      <span>收藏</span>
-                      <span className="opacity-30">|</span>
-                      <span className="text-rose-300">删除</span>
-                    </div>
-                  </div>
-
-                  {/* 四大弹窗外观可点击预览条 */}
-                  <div className="grid grid-cols-4 gap-1.5 pt-0.5">
-                    {[
-                      { id: 'chatLocationModal' as const, label: '定位弹框', st: chatLocationModalStyle },
-                      { id: 'chatWeatherModal' as const, label: '天气弹框', st: chatWeatherModalStyle },
-                      { id: 'chatMusicModal' as const, label: '音乐弹框', st: chatMusicModalStyle },
-                      { id: 'chatCallLogModal' as const, label: '通话内容框', st: chatCallLogModalStyle },
-                    ].map(m => (
-                      <div
-                        key={m.id}
-                        onClick={e => {
-                          e.stopPropagation();
-                          selectComponent(m.id);
-                        }}
-                        className={`text-center text-[9px] font-semibold cursor-pointer truncate ${selectRing(m.id)}`}
-                        style={{
-                          ...m.st.surfaceStyle,
-                          padding: '5px 4px',
-                          color: m.st.textColor,
-                        }}
-                      >
-                        {m.label}
-                      </div>
-                    ))}
                   </div>
                 </div>
 
                 {/* chatInputBar */}
                 <div
                   onClick={() => selectComponent('chatInputBar')}
-                  className={`px-2.5 pb-2 pt-1 flex items-center gap-1.5 cursor-pointer ${selectRing('chatInputBar')}`}
+                  className={`px-2.5 pb-2.5 pt-1 flex items-center gap-1.5 cursor-pointer ${selectRing('chatInputBar')}`}
                 >
-                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={chatInputStyle.pillButtonStyle}>
+                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={previewPillStyle(chatInputStyle.pillButtonStyle)}>
                     <Mic className="w-3.5 h-3.5" />
                   </span>
                   <div
@@ -1246,73 +1112,130 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   >
                     发消息...
                   </div>
-                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={chatInputStyle.pillButtonStyle}>
+                  <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={previewPillStyle(chatInputStyle.pillButtonStyle)}>
                     <Smile className="w-3.5 h-3.5" />
                   </span>
                   <button
                     type="button"
                     onClick={e => {
                       e.stopPropagation();
-                      setPreviewToolboxOpen(v => !v);
+                      selectComponent('chatToolboxPanel', 'chat_panels');
                     }}
                     className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-                    style={chatInputStyle.pillButtonStyle}
-                    title="展开或收起功能面板预览"
+                    style={previewPillStyle(chatInputStyle.pillButtonStyle)}
                   >
                     <Plus className="w-3.5 h-3.5" />
                   </button>
                 </div>
+              </div>
+            )}
 
-                {/* chatToolboxPanel */}
-                {previewToolboxOpen && (
+            {/* 第7张：展开功能面板与弹框独立调节预览 */}
+            {previewTab === 'chat_panels' && (
+              <div className="relative z-10 p-3 flex flex-col gap-3">
+                {/* 长按操作菜单 chatContextMenu */}
+                <div className="flex justify-center">
                   <div
-                    onClick={() => selectComponent('chatToolboxPanel')}
-                    className={`mx-2.5 mb-2.5 grid grid-cols-5 gap-2 cursor-pointer ${selectRing('chatToolboxPanel')}`}
+                    onClick={e => {
+                      e.stopPropagation();
+                      selectComponent('chatContextMenu', 'chat_panels');
+                    }}
+                    className={`inline-flex items-center gap-2 text-[10px] font-medium cursor-pointer shadow-lg ${selectRing('chatContextMenu')}`}
                     style={{
-                      ...chatToolboxStyle.boxStyle,
-                      color: chatToolboxStyle.textColor,
+                      ...chatContextMenuStyle.boxStyle,
+                      color: chatContextMenuStyle.textColor,
                     }}
                   >
-                    {[
-                      { label: '照片', Icon: ImageIcon },
-                      { label: '要TA发语音', Icon: Volume2 },
-                      { label: '语音通话', Icon: Phone },
-                      { label: '视频通话', Icon: Video },
-                      { label: '红包', text: '🧧' },
-                      { label: '转账', text: '¥' },
-                      { label: '一起听音乐', Icon: Music },
-                      { label: '库', Icon: Wrench },
-                      { label: '小说模式', Icon: BookOpen },
-                      { label: '打开思考链', Icon: Brain },
-                    ].map(btn => {
-                      const Icon = btn.Icon;
-                      return (
-                        <div key={btn.label} className="flex flex-col items-center gap-1">
-                          <div
-                            className="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold"
-                            style={chatToolboxStyle.pillButtonStyle}
-                          >
-                            {Icon ? <Icon className="w-3.5 h-3.5" /> : btn.text}
-                          </div>
-                          <span className="text-[9px] text-center leading-tight truncate max-w-full" style={{ color: chatToolboxStyle.textColor }}>
-                            {btn.label}
-                          </span>
-                        </div>
-                      );
-                    })}
+                    <span>回复</span>
+                    <span className="opacity-30">|</span>
+                    <span>复制</span>
+                    <span className="opacity-30">|</span>
+                    <span>多选</span>
+                    <span className="opacity-30">|</span>
+                    <span>收藏</span>
+                    <span className="opacity-30">|</span>
+                    <span className="text-rose-300">删除</span>
                   </div>
-                )}
+                </div>
+
+                {/* 四大弹窗实景缩略卡片 */}
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'chatLocationModal' as const, title: '定位与导航', sub: '北京 · 实时定位', st: chatLocationModalStyle },
+                    { id: 'chatWeatherModal' as const, title: '天气查询', sub: '北京 晴 12°C', st: chatWeatherModalStyle },
+                    { id: 'chatMusicModal' as const, title: '一起听音乐', sub: '夜曲 · 实时歌词', st: chatMusicModalStyle },
+                    { id: 'chatCallLogModal' as const, title: '通话内容记录', sub: '通话 03:20 · 记录', st: chatCallLogModalStyle },
+                  ].map(m => (
+                    <div
+                      key={m.id}
+                      onClick={e => {
+                        e.stopPropagation();
+                        selectComponent(m.id, 'chat_panels');
+                      }}
+                      className={`cursor-pointer space-y-1 transition-all ${selectRing(m.id)}`}
+                      style={{
+                        ...m.st.boxStyle,
+                        paddingLeft: `${Math.max(10, Math.min(18, m.st.config.paddingX ?? 14))}px`,
+                        paddingRight: `${Math.max(10, Math.min(18, m.st.config.paddingX ?? 14))}px`,
+                        paddingTop: `${Math.max(8, Math.min(16, m.st.config.paddingY ?? 12))}px`,
+                        paddingBottom: `${Math.max(8, Math.min(16, m.st.config.paddingY ?? 12))}px`,
+                        color: m.st.textColor,
+                      }}
+                    >
+                      <div className="text-[10.5px] font-bold truncate">{m.title}</div>
+                      <div className="text-[9px] opacity-75 truncate">{m.sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* 展开功能面板 chatToolboxPanel */}
+                <div
+                  onClick={() => selectComponent('chatToolboxPanel', 'chat_panels')}
+                  className={`grid grid-cols-5 gap-2 cursor-pointer ${selectRing('chatToolboxPanel')}`}
+                  style={{
+                    ...chatToolboxStyle.boxStyle,
+                    color: chatToolboxStyle.textColor,
+                  }}
+                >
+                  {[
+                    { label: '照片', Icon: ImageIcon },
+                    { label: '要TA发语音', Icon: Volume2 },
+                    { label: '语音通话', Icon: Phone },
+                    { label: '视频通话', Icon: Video },
+                    { label: '红包', text: '🧧' },
+                    { label: '转账', text: '¥' },
+                    { label: '一起听音乐', Icon: Music },
+                    { label: '库', Icon: Wrench },
+                    { label: '小说模式', Icon: BookOpen },
+                    { label: '打开思考链', Icon: Brain },
+                  ].map(btn => {
+                    const Icon = btn.Icon;
+                    return (
+                      <div key={btn.label} className="flex flex-col items-center gap-1 min-w-0">
+                        <div
+                          className="w-8 h-8 rounded-xl flex items-center justify-center text-xs font-bold"
+                          style={previewPillStyle(chatToolboxStyle.pillButtonStyle)}
+                        >
+                          {Icon ? <Icon className="w-3.5 h-3.5" /> : btn.text}
+                        </div>
+                        <span className="text-[9px] text-center leading-tight truncate max-w-full" style={{ color: chatToolboxStyle.textColor }}>
+                          {btn.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
           </div>
         </div>
 
-        {/* 1. 按框体独立精调面板（每个框体单独保存、互不联动） */}
+        {/* 1. 按框体独立精调面板 */}
         <div className="p-3.5 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-bold text-xs text-slate-800">
               <Sliders className="w-4 h-4 text-sky-600" />
-              <span>按界面组件独立精调（互不串联）</span>
+              <span>组件独立精调</span>
             </div>
             <button
               type="button"
@@ -1543,12 +1466,12 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           </div>
         </div>
 
-        {/* 3. 背景层设置（单独一层，不与任何卡片/气泡混用） */}
+        {/* 3. 背景层设置 */}
         <div className="p-4 rounded-3xl bg-white/80 border border-white/90 shadow-sm space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
               <ImageIcon className="w-4 h-4 text-sky-600" />
-              背景层设置（独立底图/底色，不混用）
+              背景层设置
             </span>
             <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[11px]">
               <button
@@ -1818,15 +1741,12 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           </div>
         </div>
 
-        {/* 5. 红包与转账卡片专属美化 + 实时预览（独立配置，互不串台） */}
-        <div
-          ref={specialCardSectionRef}
-          className="p-4 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-3"
-        >
+        {/* 5. 红包与转账卡片专属美化 */}
+        <div className="p-4 rounded-3xl bg-white/82 border border-white/90 shadow-sm space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
               <Palette className="w-4 h-4 text-rose-500" />
-              红包与转账卡片美化（可实时预览）
+              红包与转账卡片美化
             </span>
             <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg text-[10.5px]">
               {([
@@ -2374,17 +2294,13 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           {applyToast ? (
             <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
               <Check className="w-3.5 h-3.5" />
-              <span>已保存并同步到小手机全部页面</span>
+              <span>已应用到全部页面</span>
             </span>
           ) : isDirty ? (
             <span className="text-xs font-medium text-slate-700">
-              有未应用的美化修改
+              有未应用修改
             </span>
-          ) : (
-            <span className="text-xs text-slate-500">
-              点击预览图框体即可独立调参
-            </span>
-          )}
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
