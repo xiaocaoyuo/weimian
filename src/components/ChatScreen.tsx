@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AppState, Message, MessageQuote, CharacterCard, WorkbenchItem, PromptMode } from '../types';
 import {
   Send, Plus, Image as ImageIcon, Phone, Video,
@@ -7,7 +8,8 @@ import {
   AlertCircle, Volume2, RotateCcw, CheckCircle2,
   FileText, Square, Play, Loader2, X, Music, Wrench, Paperclip, MoreHorizontal,
   BookOpen, Brain, ChevronDown, ChevronUp, History, Languages,
-  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun
+  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun,
+  Download, LocateFixed
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import {
@@ -15,7 +17,8 @@ import {
   stripBracketedDescriptions, generateMomentPostContent, isTranslatableForeignText, translateMessageToChinese,
   detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig,
   sanitizeLeakedPromptTags, searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, AmapPlaceResult,
-  queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl
+  queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
+  splitReplyIntoBubbles, openAmapApp, reverseGeocodeAmap
 } from '../utils/ai';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
@@ -27,7 +30,7 @@ import {
   resolveRedPacketCardStyle,
   resolveTransferCardStyle,
 } from '../utils/themeStyle';
-import { copyTextToClipboard, showAppToast } from '../utils/deviceTransfer';
+import { copyTextToClipboard, saveExportFile, showAppToast } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
 
 interface SpeechRecognitionAlternativeLike {
@@ -221,14 +224,26 @@ export const ChatScreen: React.FC<Props> = ({
   const [amapResults, setAmapResults] = React.useState<AmapPlaceResult[]>([]);
   const [amapSearching, setAmapSearching] = React.useState(false);
   const [amapSearchError, setAmapSearchError] = React.useState<string | null>(null);
+  const [amapLiveLoading, setAmapLiveLoading] = React.useState(false);
+  const [amapLiveError, setAmapLiveError] = React.useState<string | null>(null);
+  const [amapLivePreview, setAmapLivePreview] = React.useState<{
+    name: string;
+    address: string;
+    city: string;
+    lng?: number;
+    lat?: number;
+  } | null>(null);
+  const [amapShowSearchMode, setAmapShowSearchMode] = React.useState(false);
   const [weatherModalOpen, setWeatherModalOpen] = React.useState(false);
   const [weatherCityInput, setWeatherCityInput] = React.useState('北京');
   const [weatherLoading, setWeatherLoading] = React.useState(false);
   const [weatherError, setWeatherError] = React.useState<string | null>(null);
   const [weatherPreview, setWeatherPreview] = React.useState<Message['weatherData'] | null>(null);
+  const [activeCallLogMsg, setActiveCallLogMsg] = React.useState<Message | null>(null);
   const [selectTextModalContent, setSelectTextModalContent] = React.useState<string | null>(null);
   const selectTextAreaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
+  const [previewImageLoaded, setPreviewImageLoaded] = React.useState(false);
   const [apiFallbackNotice, setApiFallbackNotice] = React.useState<string | null>(null);
   const activeFallbackNotice = externalFallbackNotice || apiFallbackNotice;
   const [playingVoiceId, setPlayingVoiceId] = React.useState<string | null>(null);
@@ -264,6 +279,7 @@ export const ChatScreen: React.FC<Props> = ({
   useBackHandler(Boolean(previewImage), () => setPreviewImage(null), 105);
   useBackHandler(amapLocationModalOpen, () => setAmapLocationModalOpen(false), 100);
   useBackHandler(weatherModalOpen, () => setWeatherModalOpen(false), 100);
+  useBackHandler(Boolean(activeCallLogMsg), () => setActiveCallLogMsg(null), 100);
   useBackHandler(Boolean(selectTextModalContent), () => setSelectTextModalContent(null), 100);
   useBackHandler(Boolean(imagePromptModal), () => setImagePromptModal(null), 100);
   useBackHandler(Boolean(pendingTransferModalMsg), () => setPendingTransferModalMsg(null), 100);
@@ -280,9 +296,20 @@ export const ChatScreen: React.FC<Props> = ({
   }, 80);
 
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const composerRef = React.useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const memeFileInputRef = React.useRef<HTMLInputElement | null>(null);
   const promptEditedByUserRef = React.useRef<boolean>(false);
+
+  React.useEffect(() => {
+    if (!inputText && composerRef.current) {
+      composerRef.current.style.height = 'auto';
+    }
+  }, [inputText]);
+
+  React.useEffect(() => {
+    setPreviewImageLoaded(false);
+  }, [previewImage]);
 
   // 头像双击防重触控
   const lastAvatarTapRef = React.useRef<number>(0);
@@ -421,15 +448,18 @@ export const ChatScreen: React.FC<Props> = ({
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, character);
-          msgs.push({
-            id: `${prefix}${now}`,
-            characterId: character.id,
-            sender: 'character',
-            type: 'text',
-            content: cleanText,
-            thoughtContent,
-            timestamp: now + msgs.length,
-            attachedWorkbenchIds: artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+          const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          segments.forEach((seg, segIdx) => {
+            msgs.push({
+              id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
+              characterId: character.id,
+              sender: 'character',
+              type: 'text',
+              content: seg,
+              thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              timestamp: now + msgs.length,
+              attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+            });
           });
         }
       }
@@ -1880,6 +1910,80 @@ export const ChatScreen: React.FC<Props> = ({
     setSelectedMsgIds(new Set());
   };
 
+  const fetchLiveAmapLocation = () => {
+    setAmapLiveError(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setAmapLiveLoading(false);
+      setAmapLiveError('当前设备不支持浏览器实时定位，请手动编辑或切换搜索地点');
+      setAmapLivePreview({
+        name: '当前位置',
+        address: '',
+        city: amapCity || '',
+      });
+      return;
+    }
+    setAmapLiveLoading(true);
+    navigator.geolocation.getCurrentPosition(
+      async pos => {
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const key = state.apiConfig.amapKey?.trim() || '';
+        const geo = await reverseGeocodeAmap(key, lng, lat);
+        setAmapLiveLoading(false);
+        if (geo) {
+          setAmapLivePreview({
+            name: geo.name || '我的实时位置',
+            address: geo.address || `经度 ${lng}, 纬度 ${lat}`,
+            city: geo.city || '',
+            lng: geo.lng,
+            lat: geo.lat,
+          });
+        } else {
+          setAmapLivePreview({
+            name: '我的当前定位',
+            address: `经度 ${lng}, 纬度 ${lat}`,
+            city: amapCity || '',
+            lng,
+            lat,
+          });
+          setAmapLiveError('已读取 GPS 坐标，若地址描述不够详细可直接手动调整后发送');
+        }
+      },
+      err => {
+        setAmapLiveLoading(false);
+        const reason =
+          err.code === 1
+            ? '未获得定位权限，请在手机或浏览器设置中允许定位，或手动输入/搜索地点'
+            : err.code === 3
+              ? '读取实时定位超时，可点击重新定位或手动编辑/搜索地点'
+              : '暂无法获取实时位置，可手动填写或切换搜索';
+        setAmapLiveError(reason);
+        setAmapLivePreview(prev =>
+          prev || {
+            name: '',
+            address: '',
+            city: amapCity || '',
+          }
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8500, maximumAge: 30_000 }
+    );
+  };
+
+  const handleOpenLocationModal = () => {
+    setToolboxOpen(false);
+    setAmapSearchError(null);
+    setAmapLiveError(null);
+    if (character.enableAmap) {
+      setAmapShowSearchMode(false);
+      setAmapLocationModalOpen(true);
+      fetchLiveAmapLocation();
+    } else {
+      setAmapShowSearchMode(true);
+      setAmapLocationModalOpen(true);
+    }
+  };
+
   const handleSearchAmap = async () => {
     const q = amapQuery.trim();
     if (!q) return;
@@ -2064,6 +2168,9 @@ export const ChatScreen: React.FC<Props> = ({
   const memeCardStyle = resolveComponentStyle(theme, 'chatMemeCard');
   const locationCardStyle = resolveComponentStyle(theme, 'chatLocationCard');
   const weatherCardStyle = resolveComponentStyle(theme, 'chatWeatherCard');
+  const locationModalStyle = resolveComponentStyle(theme, 'chatLocationModal');
+  const weatherModalStyle = resolveComponentStyle(theme, 'chatWeatherModal');
+  const callLogModalStyle = resolveComponentStyle(theme, 'chatCallLogModal');
   const contextMenuStyle = resolveComponentStyle(theme, 'chatContextMenu');
   const inputBarStyle = resolveComponentStyle(theme, 'chatInputBar');
   const toolboxStyle = resolveComponentStyle(theme, 'chatToolboxPanel');
@@ -2908,7 +3015,8 @@ export const ChatScreen: React.FC<Props> = ({
                     <img
                       src={msg.imageUrl}
                       alt="Chat photo"
-                      className="block w-full h-auto min-h-[84px] max-h-60 object-cover bg-white"
+                      decoding="async"
+                      className="block w-full h-auto min-h-[84px] max-h-60 object-cover bg-slate-100"
                     />
                   </div>
                 )}
@@ -3187,16 +3295,17 @@ export const ChatScreen: React.FC<Props> = ({
                       >
                         <span className="opacity-65 shrink-0">位置卡片</span>
                         {!multiSelectMode && (
-                          <a
-                            href={amapHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              openAmapApp(amapHref);
+                            }}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                           >
                             <span>高德地图打开</span>
                             <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                          </button>
                         )}
                       </div>
                     </div>
@@ -3278,16 +3387,17 @@ export const ChatScreen: React.FC<Props> = ({
                       >
                         <span className="opacity-65 shrink-0">高德行程导航</span>
                         {!multiSelectMode && (
-                          <a
-                            href={amapNavHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              openAmapApp(amapNavHref);
+                            }}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                           >
                             <span>高德导航</span>
                             <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                          </button>
                         )}
                       </div>
                     </div>
@@ -3660,8 +3770,9 @@ export const ChatScreen: React.FC<Props> = ({
               <Mic className="w-4 h-4 stroke-[1.8]" />
             </button>
 
-            <input
-              type="text"
+            <textarea
+              ref={composerRef}
+              rows={1}
               value={inputText}
               onFocus={() => {
                 setToolboxOpen(false);
@@ -3669,14 +3780,13 @@ export const ChatScreen: React.FC<Props> = ({
               }}
               onChange={e => {
                 setInputText(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.min(112, e.target.scrollHeight)}px`;
                 if (toolboxOpen) setToolboxOpen(false);
                 if (emojiDrawerOpen) setEmojiDrawerOpen(false);
               }}
-              onKeyDown={e => {
-                if (e.key === 'Enter') handleSendText();
-              }}
               placeholder={isNovelMode ? '续写动作或对话...' : '发消息...'}
-              className="weimian-input flex-1 min-h-8 text-[13px] outline-none transition-all"
+              className="weimian-input flex-1 min-h-8 max-h-28 overflow-y-auto resize-none leading-snug text-[13px] outline-none transition-all"
               style={{
                 ...inputBarStyle.boxStyle,
                 color: inputBarStyle.textColor,
@@ -4003,11 +4113,7 @@ export const ChatScreen: React.FC<Props> = ({
             </button>
             <button
               type="button"
-              onClick={() => {
-                setToolboxOpen(false);
-                setAmapSearchError(null);
-                setAmapLocationModalOpen(true);
-              }}
+              onClick={handleOpenLocationModal}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
             >
               <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
@@ -4377,6 +4483,25 @@ export const ChatScreen: React.FC<Props> = ({
                 color: contextMenuStyle.textColor,
               }}
             >
+              {menuMsg.type === 'call_log' && (
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setActiveCallLogMsg(menuMsg);
+                    setMenuState(null);
+                  }}
+                  className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
+                >
+                  {menuMsg.callType === 'video' ? (
+                    <Video className="w-3.5 h-3.5 text-emerald-400" />
+                  ) : (
+                    <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                  )}
+                  <span>通话内容</span>
+                </button>
+              )}
+
               {menuMsg.type === 'voice' && (
                 <button
                   type="button"
@@ -4535,134 +4660,286 @@ export const ChatScreen: React.FC<Props> = ({
         );
       })()}
 
-      {/* 发送定位弹窗 */}
+      {/* 发送定位弹窗（高德导航开启时优先读取实时定位预览，关闭或切换时支持关键词搜索；支持 chatLocationModal 自定义美化） */}
       {amapLocationModalOpen && (
         <div
           onClick={() => setAmapLocationModalOpen(false)}
           className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
         >
           <div
+            data-ui-component="chatLocationModal"
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[84vh] flex flex-col overflow-hidden"
+            style={{
+              ...locationModalStyle.surfaceStyle,
+              color: locationModalStyle.textColor,
+            }}
           >
-            <div className="flex items-center justify-between">
-              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-bold flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-emerald-600" />
-                <span>发送定位</span>
+                <span>{character.enableAmap && !amapShowSearchMode ? '实时定位预览' : '发送定位'}</span>
               </div>
-              <button
-                type="button"
-                onClick={() => setAmapLocationModalOpen(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={amapCity}
-                onChange={e => setAmapCity(e.target.value)}
-                placeholder="城市(选填)"
-                className="w-20 px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
-              />
-              <input
-                type="text"
-                value={amapQuery}
-                onChange={e => setAmapQuery(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') void handleSearchAmap();
-                }}
-                placeholder="搜地点、餐厅、景点或手动输入地点名..."
-                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-emerald-400"
-              />
-              <button
-                type="button"
-                disabled={amapSearching || !amapQuery.trim()}
-                onClick={() => void handleSearchAmap()}
-                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
-              >
-                {amapSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
-                <span>搜</span>
-              </button>
-            </div>
-
-            <input
-              type="text"
-              value={amapCustomNote}
-              onChange={e => setAmapCustomNote(e.target.value)}
-              placeholder="附言（如：我在这家店等你 / 周末想去这逛逛）"
-              className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-700 outline-none focus:border-emerald-400"
-            />
-
-            {amapSearchError && (
-              <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
-                {amapSearchError}
-              </div>
-            )}
-
-            <div className="flex-1 overflow-y-auto space-y-1.5 max-h-56">
-              {amapResults.map(item => (
+              <div className="flex items-center gap-1.5">
+                {character.enableAmap && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextSearch = !amapShowSearchMode;
+                      setAmapShowSearchMode(nextSearch);
+                      if (!nextSearch && !amapLivePreview) {
+                        fetchLiveAmapLocation();
+                      }
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-black/5 hover:bg-black/10 text-[11px] font-medium cursor-pointer"
+                  >
+                    {amapShowSearchMode ? '实时定位' : '改搜地点'}
+                  </button>
+                )}
                 <button
-                  key={item.id}
                   type="button"
-                  onClick={() =>
-                    void handleSendUserLocation({
-                      name: item.name,
-                      address: item.address,
-                      city: item.cityname,
-                      lat: item.lat,
-                      lng: item.lng,
-                    })
-                  }
-                  className="w-full text-left px-3 py-2 rounded-2xl border border-slate-100 hover:border-emerald-200 hover:bg-emerald-50/50 transition-colors cursor-pointer"
+                  onClick={() => setAmapLocationModalOpen(false)}
+                  className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
                 >
-                  <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
-                  <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
-                    {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '点击发送该定位'}
-                  </div>
+                  <X className="w-4 h-4" />
                 </button>
-              ))}
+              </div>
             </div>
 
-            {amapQuery.trim() && (
-              <button
-                type="button"
-                onClick={() =>
-                  void handleSendUserLocation({
-                    name: amapQuery.trim(),
-                    city: amapCity.trim() || undefined,
-                  })
-                }
-                className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
-              >
-                直接发送地点「{amapQuery.trim()}」
-              </button>
+            {character.enableAmap && !amapShowSearchMode ? (
+              <div className="space-y-2.5 overflow-y-auto pr-0.5">
+                {amapLiveLoading ? (
+                  <div className="py-8 flex flex-col items-center justify-center gap-2 text-xs opacity-75">
+                    <Loader2 className="w-5 h-5 animate-spin text-emerald-600" />
+                    <span>正在获取当前位置与高德地址...</span>
+                  </div>
+                ) : (
+                  <>
+                    {amapLiveError && (
+                      <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
+                        {amapLiveError}
+                      </div>
+                    )}
+
+                    <div className="p-3 rounded-2xl bg-black/[0.04] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold opacity-75">核对或微调定位信息后再发送</span>
+                        <button
+                          type="button"
+                          onClick={fetchLiveAmapLocation}
+                          className="text-[11px] text-emerald-600 hover:text-emerald-700 font-medium inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <LocateFixed className="w-3 h-3" />
+                          <span>重新定位</span>
+                        </button>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10.5px] opacity-65 mb-1">地点名称</label>
+                        <input
+                          type="text"
+                          value={amapLivePreview?.name || ''}
+                          onChange={e =>
+                            setAmapLivePreview(prev => ({
+                              name: e.target.value,
+                              address: prev?.address || '',
+                              city: prev?.city || '',
+                              lng: prev?.lng,
+                              lat: prev?.lat,
+                            }))
+                          }
+                          placeholder="例如：国贸大厦 / 家里楼下咖啡店"
+                          className="w-full px-3 py-2 rounded-xl border border-slate-200/80 bg-white/90 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-1">
+                          <label className="block text-[10.5px] opacity-65 mb-1">城市</label>
+                          <input
+                            type="text"
+                            value={amapLivePreview?.city || ''}
+                            onChange={e =>
+                              setAmapLivePreview(prev => ({
+                                name: prev?.name || '',
+                                address: prev?.address || '',
+                                city: e.target.value,
+                                lng: prev?.lng,
+                                lat: prev?.lat,
+                              }))
+                            }
+                            placeholder="城市"
+                            className="w-full px-2.5 py-2 rounded-xl border border-slate-200/80 bg-white/90 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="block text-[10.5px] opacity-65 mb-1">详细地址</label>
+                          <input
+                            type="text"
+                            value={amapLivePreview?.address || ''}
+                            onChange={e =>
+                              setAmapLivePreview(prev => ({
+                                name: prev?.name || '',
+                                address: e.target.value,
+                                city: prev?.city || '',
+                                lng: prev?.lng,
+                                lat: prev?.lat,
+                              }))
+                            }
+                            placeholder="街道、门牌号或补充说明"
+                            className="w-full px-3 py-2 rounded-xl border border-slate-200/80 bg-white/90 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                          />
+                        </div>
+                      </div>
+
+                      {amapLivePreview?.lng !== undefined && amapLivePreview?.lat !== undefined && (
+                        <div className="text-[10.5px] font-mono opacity-65">
+                          实时坐标：{amapLivePreview.lng}, {amapLivePreview.lat}
+                        </div>
+                      )}
+                    </div>
+
+                    <input
+                      type="text"
+                      value={amapCustomNote}
+                      onChange={e => setAmapCustomNote(e.target.value)}
+                      placeholder="附言（如：我就在这附近，一起逛逛吗）"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200/80 bg-white/90 text-xs text-slate-700 outline-none focus:border-emerald-400"
+                    />
+
+                    <button
+                      type="button"
+                      disabled={!amapLivePreview?.name?.trim()}
+                      onClick={() => {
+                        if (!amapLivePreview?.name?.trim()) return;
+                        void handleSendUserLocation({
+                          name: amapLivePreview.name.trim(),
+                          address: amapLivePreview.address.trim() || undefined,
+                          city: amapLivePreview.city.trim() || undefined,
+                          lat: amapLivePreview.lat,
+                          lng: amapLivePreview.lng,
+                        });
+                      }}
+                      className="w-full py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold disabled:opacity-45 cursor-pointer"
+                    >
+                      确认发送定位给 {character.name || 'TA'}
+                    </button>
+                  </>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={amapCity}
+                    onChange={e => setAmapCity(e.target.value)}
+                    placeholder="城市(选填)"
+                    className="w-20 px-2.5 py-2 rounded-xl border border-slate-200/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                  />
+                  <input
+                    type="text"
+                    value={amapQuery}
+                    onChange={e => setAmapQuery(e.target.value)}
+                    onKeyDown={e => {
+                      if (e.key === 'Enter') void handleSearchAmap();
+                    }}
+                    placeholder="搜地点、餐厅、景点或手动输入地点名..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-emerald-400"
+                  />
+                  <button
+                    type="button"
+                    disabled={amapSearching || !amapQuery.trim()}
+                    onClick={() => void handleSearchAmap()}
+                    className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center gap-1 disabled:opacity-45 shrink-0 cursor-pointer"
+                  >
+                    {amapSearching ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Search className="w-3.5 h-3.5" />}
+                    <span>搜</span>
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={amapCustomNote}
+                  onChange={e => setAmapCustomNote(e.target.value)}
+                  placeholder="附言（如：我在这家店等你 / 周末想去这逛逛）"
+                  className="w-full px-3 py-1.5 rounded-xl border border-slate-200/80 bg-white/85 text-[11px] text-slate-700 outline-none focus:border-emerald-400"
+                />
+
+                {amapSearchError && (
+                  <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-800 leading-relaxed">
+                    {amapSearchError}
+                  </div>
+                )}
+
+                <div className="flex-1 overflow-y-auto space-y-1.5 max-h-56">
+                  {amapResults.map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() =>
+                        void handleSendUserLocation({
+                          name: item.name,
+                          address: item.address,
+                          city: item.cityname,
+                          lat: item.lat,
+                          lng: item.lng,
+                        })
+                      }
+                      className="w-full text-left px-3 py-2 rounded-2xl border border-slate-200/60 bg-white/70 hover:border-emerald-300 hover:bg-emerald-50/70 transition-colors cursor-pointer"
+                    >
+                      <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
+                      <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                        {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '点击发送该定位'}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {amapQuery.trim() && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleSendUserLocation({
+                        name: amapQuery.trim(),
+                        city: amapCity.trim() || undefined,
+                      })
+                    }
+                    className="w-full py-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    直接发送地点「{amapQuery.trim()}」
+                  </button>
+                )}
+              </>
             )}
           </div>
         </div>
       )}
 
-      {/* 实时查天气弹窗 */}
+      {/* 实时查天气弹窗（支持 chatWeatherModal 自定义美化） */}
       {weatherModalOpen && (
         <div
           onClick={() => setWeatherModalOpen(false)}
           className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
         >
           <div
+            data-ui-component="chatWeatherModal"
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col"
+            style={{
+              ...weatherModalStyle.surfaceStyle,
+              color: weatherModalStyle.textColor,
+            }}
           >
             <div className="flex items-center justify-between">
-              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+              <div className="text-sm font-bold flex items-center gap-1.5">
                 <CloudSun className="w-4 h-4 text-sky-600" />
                 <span>实时天气查询</span>
               </div>
               <button
                 type="button"
                 onClick={() => setWeatherModalOpen(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -4677,7 +4954,7 @@ export const ChatScreen: React.FC<Props> = ({
                   if (e.key === 'Enter') void handleQueryWeather();
                 }}
                 placeholder="输入城市名（如 北京、上海、广州、东京）"
-                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-sky-400"
+                className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-200/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-sky-400"
               />
               <button
                 type="button"
@@ -4699,7 +4976,7 @@ export const ChatScreen: React.FC<Props> = ({
                     setWeatherCityInput(city);
                     void handleQueryWeather(city);
                   }}
-                  className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 text-[11px] text-slate-700 hover:text-sky-700 cursor-pointer"
+                  className="px-2.5 py-1 rounded-lg bg-black/[0.06] hover:bg-sky-500/15 text-[11px] hover:text-sky-700 cursor-pointer"
                 >
                   {city}
                 </button>
@@ -4713,7 +4990,7 @@ export const ChatScreen: React.FC<Props> = ({
             )}
 
             {weatherPreview && (
-              <div className="rounded-2xl border border-sky-200 bg-gradient-to-br from-sky-50 via-blue-50 to-indigo-50 p-3.5 space-y-2.5">
+              <div className="rounded-2xl border border-sky-200/80 bg-gradient-to-br from-sky-50/90 via-blue-50/90 to-indigo-50/90 p-3.5 space-y-2.5 text-slate-900">
                 <div className="flex items-center justify-between gap-2">
                   <div>
                     <div className="text-sm font-bold text-slate-900">{weatherPreview.city}</div>
@@ -4762,15 +5039,154 @@ export const ChatScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 图片全屏查看器 */}
-      {previewImage && (
+      {/* 通话内容记录弹窗（支持 chatCallLogModal 自定义美化） */}
+      {activeCallLogMsg && (
         <div
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
+          onClick={() => setActiveCallLogMsg(null)}
+          className="fixed inset-0 z-[75] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <img src={previewImage} alt="Large preview" className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl" />
+          <div
+            data-ui-component="chatCallLogModal"
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col overflow-hidden"
+            style={{
+              ...callLogModalStyle.surfaceStyle,
+              color: callLogModalStyle.textColor,
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+                  {activeCallLogMsg.callType === 'video' ? (
+                    <Video className="w-4 h-4" />
+                  ) : (
+                    <Phone className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold truncate">
+                    {activeCallLogMsg.callType === 'video' ? '视频通话内容' : '语音通话内容'}
+                  </div>
+                  <div className="text-[11px] opacity-70 truncate">
+                    {activeCallLogMsg.content} · {new Date(activeCallLogMsg.timestamp).toLocaleString()}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveCallLogMsg(null)}
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 max-h-[54vh]">
+              {activeCallLogMsg.callTranscript && activeCallLogMsg.callTranscript.length > 0 ? (
+                activeCallLogMsg.callTranscript.map((turn, tIdx) => {
+                  const isTurnUser = turn.speaker === 'user';
+                  return (
+                    <div
+                      key={tIdx}
+                      className={`flex flex-col ${isTurnUser ? 'items-end' : 'items-start'}`}
+                    >
+                      <span className="text-[10px] opacity-65 mb-0.5 px-1">
+                        {isTurnUser ? userName : character.name || 'TA'}
+                      </span>
+                      <div
+                        className={`max-w-[88%] px-3 py-2 rounded-2xl text-xs leading-relaxed select-text ${
+                          isTurnUser
+                            ? 'bg-sky-500/15 border border-sky-400/25'
+                            : 'bg-black/[0.06] border border-black/[0.06]'
+                        }`}
+                      >
+                        {turn.text}
+                      </div>
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="py-8 text-center text-xs opacity-65">
+                  本次通话未记录语音文字回合（打字或语音通话过程中产生的内容会自动同步在此并记入共同记忆）
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2 pt-1">
+              {activeCallLogMsg.callTranscript && activeCallLogMsg.callTranscript.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const text = activeCallLogMsg.callTranscript!
+                      .map(t => `${t.speaker === 'user' ? userName : character.name || 'TA'}：${t.text}`)
+                      .join('\n');
+                    void copyTextToClipboard(text, '已复制通话内容');
+                  }}
+                  className="flex-1 py-2.5 rounded-xl bg-black/[0.07] hover:bg-black/[0.12] text-xs font-semibold cursor-pointer"
+                >
+                  复制通话记录
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveCallLogMsg(null)}
+                className="flex-1 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer"
+              >
+                关闭
+              </button>
+            </div>
+          </div>
         </div>
       )}
+
+      {/* 图片全屏查看器（Portal 至 body，避开容器 transform 裁切，解决首张图片落到左上角半截的问题） */}
+      {previewImage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-[9999] bg-black/92 flex flex-col items-center justify-center p-4 cursor-pointer"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="absolute top-4 right-4 z-10 flex items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const extMatch = previewImage.match(/^data:image\/([a-zA-Z0-9+]+);/);
+                  const ext = extMatch ? (extMatch[1] === 'jpeg' ? 'jpg' : extMatch[1]) : 'png';
+                  void saveExportFile({
+                    filename: `weimian_image_${Date.now()}.${ext}`,
+                    dataUrl: previewImage,
+                    mimeType: ext === 'jpg' ? 'image/jpeg' : `image/${ext}`,
+                  });
+                }}
+                className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>保存图片</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center backdrop-blur-md cursor-pointer"
+                title="关闭大图"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewImage}
+              alt="Large preview"
+              onLoad={() => setPreviewImageLoaded(true)}
+              className={`max-w-[94vw] max-h-[82vh] w-auto h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-200 ${
+                previewImageLoaded ? 'opacity-100' : 'opacity-95'
+              }`}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

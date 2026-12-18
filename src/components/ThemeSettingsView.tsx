@@ -144,6 +144,43 @@ const ColorWithHexField: React.FC<{
   );
 };
 
+function isThemeDraftDirty(a: ThemeColors, b: ThemeColors): boolean {
+  if (a === b) return false;
+  if ((a.backgroundImage || '') !== (b.backgroundImage || '')) return true;
+  const keysA = Object.keys(a) as (keyof ThemeColors)[];
+  const keysB = Object.keys(b) as (keyof ThemeColors)[];
+  for (const k of new Set([...keysA, ...keysB])) {
+    if (k === 'backgroundImage' || k === 'components' || k === 'updatedAt') continue;
+    if (a[k] !== b[k]) return true;
+  }
+  const compA = a.components || {};
+  const compB = b.components || {};
+  const compKeys = new Set([
+    ...Object.keys(compA),
+    ...Object.keys(compB),
+  ]) as Set<ThemeComponentId>;
+  for (const cid of compKeys) {
+    const ca = compA[cid];
+    const cb = compB[cid];
+    if (ca === cb) continue;
+    if (!ca || !cb) return true;
+    if (
+      ca.bgColor !== cb.bgColor ||
+      ca.bgOpacity !== cb.bgOpacity ||
+      ca.blurPx !== cb.blurPx ||
+      ca.borderColor !== cb.borderColor ||
+      ca.borderOpacity !== cb.borderOpacity ||
+      ca.radiusPx !== cb.radiusPx ||
+      ca.paddingX !== cb.paddingX ||
+      ca.paddingY !== cb.paddingY ||
+      ca.textColor !== cb.textColor
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
   const committed = React.useMemo(
     () => materializeThemeComponents({ ...defaultTheme, ...theme }),
@@ -170,7 +207,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   }, [committed]);
 
   const isDirty = React.useMemo(
-    () => JSON.stringify(current) !== JSON.stringify(committed),
+    () => isThemeDraftDirty(current, committed),
     [current, committed]
   );
 
@@ -328,6 +365,11 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const chatInputStyle = resolveComponentStyle(current, 'chatInputBar');
   const chatToolboxStyle = resolveComponentStyle(current, 'chatToolboxPanel');
   const chatContextMenuStyle = resolveComponentStyle(current, 'chatContextMenu');
+  const homeLongPressStyle = resolveComponentStyle(current, 'homeLongPressMenu');
+  const chatLocationModalStyle = resolveComponentStyle(current, 'chatLocationModal');
+  const chatWeatherModalStyle = resolveComponentStyle(current, 'chatWeatherModal');
+  const chatMusicModalStyle = resolveComponentStyle(current, 'chatMusicModal');
+  const chatCallLogModalStyle = resolveComponentStyle(current, 'chatCallLogModal');
   const chatPreviewRedPacket = resolveRedPacketCardStyle(
     current,
     specialPreviewStatus === 'done' ? 'opened' : specialPreviewStatus === 'rejected' ? 'rejected' : 'unread'
@@ -570,9 +612,24 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                           {row.msg}
                         </div>
                       </div>
-                      <MoreVertical className="w-3.5 h-3.5 opacity-60 shrink-0" style={{ color: current.subtitleColor }} />
                     </div>
                   ))}
+                  {/* 首页长按弹窗预览 homeLongPressMenu */}
+                  <div className="flex justify-end pr-1 pt-0.5">
+                    <div
+                      onClick={() => selectComponent('homeLongPressMenu')}
+                      className={`inline-flex items-center gap-2 text-[9.5px] font-medium cursor-pointer shadow-md ${selectRing('homeLongPressMenu')}`}
+                      style={{
+                        ...homeLongPressStyle.boxStyle,
+                        color: homeLongPressStyle.textColor,
+                      }}
+                      title="点击调节未眠首页长按弹出框样式"
+                    >
+                      <span>置顶聊天</span>
+                      <span className="opacity-30">|</span>
+                      <span>不显示该角色</span>
+                    </div>
+                  </div>
                 </div>
 
                 {renderPreviewBottomNav('list')}
@@ -1143,6 +1200,32 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                       <span className="opacity-30">|</span>
                       <span className="text-rose-300">删除</span>
                     </div>
+                  </div>
+
+                  {/* 四大弹窗外观可点击预览条 */}
+                  <div className="grid grid-cols-4 gap-1.5 pt-0.5">
+                    {[
+                      { id: 'chatLocationModal' as const, label: '定位弹框', st: chatLocationModalStyle },
+                      { id: 'chatWeatherModal' as const, label: '天气弹框', st: chatWeatherModalStyle },
+                      { id: 'chatMusicModal' as const, label: '音乐弹框', st: chatMusicModalStyle },
+                      { id: 'chatCallLogModal' as const, label: '通话内容框', st: chatCallLogModalStyle },
+                    ].map(m => (
+                      <div
+                        key={m.id}
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent(m.id);
+                        }}
+                        className={`text-center text-[9px] font-semibold cursor-pointer truncate ${selectRing(m.id)}`}
+                        style={{
+                          ...m.st.surfaceStyle,
+                          padding: '5px 4px',
+                          color: m.st.textColor,
+                        }}
+                      >
+                        {m.label}
+                      </div>
+                    ))}
                   </div>
                 </div>
 

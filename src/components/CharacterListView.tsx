@@ -1,7 +1,7 @@
 import React from 'react';
 import { CharacterCard, GroupChat, ThemeColors } from '../types';
 import {
-  Plus, Search, Pin, MoreVertical, Trash2,
+  Plus, Search, Pin, Trash2, EyeOff,
   MessageSquareOff, UserPlus, X, AlertTriangle, Users
 } from 'lucide-react';
 import { resolveComponentStyle } from '../utils/themeStyle';
@@ -21,6 +21,7 @@ interface Props {
   onEditCharacter?: (char: CharacterCard) => void;
   onEditGroup?: (group: GroupChat) => void;
   onDeleteCharacter: (id: string) => void;
+  onHideCharacter?: (id: string) => void;
   onDeleteGroup?: (id: string) => void;
   onClearChatHistory: (id: string) => void;
   onClearGroupHistory?: (id: string) => void;
@@ -52,6 +53,7 @@ export const CharacterListView: React.FC<Props> = ({
   onCreateGroup,
   onEditGroup,
   onDeleteCharacter,
+  onHideCharacter,
   onDeleteGroup,
   onClearChatHistory,
   onClearGroupHistory,
@@ -70,11 +72,17 @@ export const CharacterListView: React.FC<Props> = ({
   const topBarStyle = resolveComponentStyle(theme, 'homeTopBar');
   const searchBoxStyle = resolveComponentStyle(theme, 'homeSearchBox');
   const sessionCardStyle = resolveComponentStyle(theme, 'homeSessionCard');
+  const longPressMenuStyle = resolveComponentStyle(theme, 'homeLongPressMenu');
+
+  const homeVisibleCharacters = React.useMemo(
+    () => characters.filter(c => !c.hiddenOnHome),
+    [characters]
+  );
 
   const sortedItems = React.useMemo<UnifiedChatItem[]>(() => {
     const combined: UnifiedChatItem[] = [
       ...groups.map(g => ({ kind: 'group' as const, data: g })),
-      ...characters.map(c => ({ kind: 'char' as const, data: c })),
+      ...homeVisibleCharacters.map(c => ({ kind: 'char' as const, data: c })),
     ];
     return combined.sort((a, b) => {
       if (a.data.isPinned && !b.data.isPinned) return -1;
@@ -83,7 +91,7 @@ export const CharacterListView: React.FC<Props> = ({
       const timeB = b.data.lastMessageTime || (b.kind === 'group' ? b.data.createdAt : 0);
       return timeB - timeA;
     });
-  }, [characters, groups]);
+  }, [homeVisibleCharacters, groups]);
 
   const filteredItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -243,7 +251,7 @@ export const CharacterListView: React.FC<Props> = ({
             未眠
           </span>
           <span className="text-[11px] font-medium tabular-nums opacity-70" style={{ color: topBarStyle.textColor }}>
-            ({characters.length + groups.length})
+            ({homeVisibleCharacters.length + groups.length})
           </span>
         </div>
 
@@ -381,21 +389,6 @@ export const CharacterListView: React.FC<Props> = ({
                       {group.lastMessage || '点击进入群聊一起聊天...'}
                     </p>
                   </div>
-
-                  <button
-                    type="button"
-                    onMouseDown={e => e.stopPropagation()}
-                    onTouchStart={e => e.stopPropagation()}
-                    onClick={e => {
-                      e.stopPropagation();
-                      const rowEl = (e.currentTarget.parentElement as HTMLElement) || e.currentTarget;
-                      openAnchoredPopover(item, rowEl);
-                    }}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl opacity-55 hover:opacity-100 hover:bg-white/40 transition-all cursor-pointer"
-                    style={{ color: theme.titleColor }}
-                  >
-                    <MoreVertical className="w-4 h-4" />
-                  </button>
                 </div>
               );
             }
@@ -476,22 +469,6 @@ export const CharacterListView: React.FC<Props> = ({
                     </p>
                   )}
                 </div>
-
-                {/* 更多快捷按钮 */}
-                <button
-                  type="button"
-                  onMouseDown={e => e.stopPropagation()}
-                  onTouchStart={e => e.stopPropagation()}
-                  onClick={e => {
-                    e.stopPropagation();
-                    const rowEl = (e.currentTarget.parentElement as HTMLElement) || e.currentTarget;
-                    openAnchoredPopover(item, rowEl);
-                  }}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl opacity-55 hover:opacity-100 hover:bg-white/40 transition-all cursor-pointer"
-                  style={{ color: theme.titleColor }}
-                >
-                  <MoreVertical className="w-4 h-4" />
-                </button>
               </div>
             );
           })
@@ -506,15 +483,13 @@ export const CharacterListView: React.FC<Props> = ({
             onClick={closeSheet}
           />
           <div
-            className="absolute z-50 w-[238px] rounded-2xl p-2 shadow-2xl border space-y-1.5 animate-fade-in"
+            className="absolute z-50 w-[238px] shadow-2xl space-y-1.5 animate-fade-in"
             style={{
               top: popoverPos.top,
               bottom: popoverPos.bottom,
               right: popoverPos.right,
-              backgroundColor: 'rgba(255, 255, 255, 0.94)',
-              backdropFilter: 'blur(24px)',
-              WebkitBackdropFilter: 'blur(24px)',
-              borderColor: 'rgba(255, 255, 255, 0.92)',
+              ...longPressMenuStyle.boxStyle,
+              color: longPressMenuStyle.textColor,
             }}
             onClick={e => e.stopPropagation()}
           >
@@ -603,7 +578,8 @@ export const CharacterListView: React.FC<Props> = ({
                       onTogglePin(actionSheetItem.data.id);
                       closeSheet();
                     }}
-                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-800 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    style={{ color: longPressMenuStyle.textColor }}
                   >
                     <Pin className={`w-4 h-4 ${actionSheetItem.data.isPinned ? 'text-amber-500' : 'text-sky-500'}`} />
                     <span>{actionSheetItem.data.isPinned ? '取消置顶聊天' : '置顶聊天'}</span>
@@ -612,7 +588,7 @@ export const CharacterListView: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmMode('clear_history')}
-                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-amber-50 text-amber-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-amber-50/70 text-amber-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                   >
                     <MessageSquareOff className="w-4 h-4" />
                     <span>删除聊天记录</span>
@@ -620,11 +596,19 @@ export const CharacterListView: React.FC<Props> = ({
 
                   <button
                     type="button"
-                    onClick={() => setConfirmMode('delete_target')}
-                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-rose-50 text-rose-600 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    onClick={() => {
+                      if (onHideCharacter) {
+                        onHideCharacter(actionSheetItem.data.id);
+                        closeSheet();
+                      } else {
+                        setConfirmMode('delete_target');
+                      }
+                    }}
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    style={{ color: longPressMenuStyle.textColor }}
                   >
-                    <Trash2 className="w-4 h-4" />
-                    <span>从角色库删除该人物</span>
+                    <EyeOff className="w-4 h-4 opacity-75" />
+                    <span>不显示该角色</span>
                   </button>
                 </div>
               )
@@ -639,7 +623,7 @@ export const CharacterListView: React.FC<Props> = ({
                         : `解散并删除群「${actionSheetItem.data.name}」？`
                       : confirmMode === 'clear_history'
                         ? `清空与「${actionSheetItem.data.name || 'TA'}」的聊天记录？人设与记忆保留。`
-                        : `彻底删除「${actionSheetItem.data.name || 'TA'}」及其聊天记录和记忆？`}
+                        : `仅在未眠首页隐藏「${actionSheetItem.data.name || 'TA'}」？仍可从通讯录继续聊天。`}
                   </span>
                 </div>
                 <div className="flex items-center justify-end gap-1.5">
@@ -662,6 +646,8 @@ export const CharacterListView: React.FC<Props> = ({
                       } else {
                         if (confirmMode === 'clear_history') {
                           onClearChatHistory(actionSheetItem.data.id);
+                        } else if (onHideCharacter) {
+                          onHideCharacter(actionSheetItem.data.id);
                         } else {
                           onDeleteCharacter(actionSheetItem.data.id);
                         }
@@ -670,7 +656,7 @@ export const CharacterListView: React.FC<Props> = ({
                     }}
                     className="min-h-[36px] px-3.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold shadow-xs cursor-pointer"
                   >
-                    {confirmMode === 'clear_history' ? '确认清空' : '确认删除'}
+                    {confirmMode === 'clear_history' ? '确认清空' : actionSheetItem.kind === 'char' ? '确认隐藏' : '确认删除'}
                   </button>
                 </div>
               </div>

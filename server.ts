@@ -836,7 +836,7 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // 0.5 轻量多语种翻译代理（用于非中文消息长按翻译兜底）
+  // 0.5 轻量多语种翻译代理（用于非简体中文消息长按翻译兜底：支持英语/粤语/繁体/德/法/日/韩/西/俄等全语种）
   app.post('/api/translate', async (req, res) => {
     try {
       const { text, sourceLang } = req.body || {};
@@ -846,32 +846,62 @@ async function startServer() {
       }
       let sl = 'auto';
       if (sourceLang === 'zh-HK') sl = 'yue';
+      else if (sourceLang === 'zh-TW') sl = 'zh-TW';
       else if (typeof sourceLang === 'string' && sourceLang !== 'auto') {
         sl = sourceLang.split('-')[0] || 'auto';
       }
-      const gtxUrl =
-        `https://translate.googleapis.com/translate_a/single?client=gtx` +
-        `&sl=${encodeURIComponent(sl)}&tl=zh-CN&dt=t&q=${encodeURIComponent(clean)}`;
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 8000);
-      const r = await fetch(gtxUrl, {
-        signal: controller.signal,
-        headers: { 'User-Agent': 'Mozilla/5.0' },
-      });
-      clearTimeout(timer);
-      if (!r.ok) {
-        return res.status(r.status).json({ error: `翻译服务返回 HTTP ${r.status}` });
+
+      // 1) 主通道：Google 翻译免 Key 代理
+      try {
+        const gtxUrl =
+          `https://translate.googleapis.com/translate_a/single?client=gtx` +
+          `&sl=${encodeURIComponent(sl)}&tl=zh-CN&dt=t&q=${encodeURIComponent(clean)}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 9000);
+        const r = await fetch(gtxUrl, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+        });
+        clearTimeout(timer);
+        if (r.ok) {
+          const data = await r.json().catch(() => null);
+          const segments = Array.isArray(data?.[0]) ? data[0] : [];
+          const translatedText = segments
+            .map((seg: unknown) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
+            .join('')
+            .trim();
+          if (translatedText) {
+            return res.json({ translatedText });
+          }
+        }
+      } catch {
+        // fall through to MyMemory fallback
       }
-      const data = await r.json();
-      const segments = Array.isArray(data?.[0]) ? data[0] : [];
-      const translatedText = segments
-        .map((seg: unknown) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
-        .join('')
-        .trim();
-      if (!translatedText) {
-        return res.status(500).json({ error: '翻译结果为空' });
+
+      // 2) 备选通道：MyMemory 免费多语种翻译（当直连受限或语种为外语时兜底）
+      try {
+        const mmSource =
+          sl === 'auto'
+            ? 'en'
+            : sl === 'yue' || sl === 'zh-TW'
+              ? 'zh-TW'
+              : sl;
+        const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=${encodeURIComponent(mmSource)}|zh-CN`;
+        const mmRes = await fetch(mmUrl, { headers: { 'User-Agent': 'WeimianCompanion/1.0' } });
+        if (mmRes.ok) {
+          const mmJson = (await mmRes.json().catch(() => ({}))) as {
+            responseData?: { translatedText?: string };
+          };
+          const mmText = String(mmJson.responseData?.translatedText || '').trim();
+          if (mmText) {
+            return res.json({ translatedText: mmText });
+          }
+        }
+      } catch {
+        // ignore fallback failure
       }
-      return res.json({ translatedText });
+
+      return res.status(502).json({ error: '翻译服务暂时不可用' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(500).json({ error: `翻译请求异常: ${msg}` });
@@ -2814,6 +2844,137 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(502).json({ error: `地点搜索异常: ${msg}` });
+    }
+  });
+
+  // 8.5 逆地理编码：将实时 GPS 经纬度解析为详细中文位置名称与街道地址
+  app.post('/api/place/regeo', async (req, res) => {
+    try {
+      const { key, lng, lat } = req.body || {};
+      const numLng = Number(lng);
+      const numLat = Number(lat);
+      if (!Number.isFinite(numLng) || !Number.isFinite(numLat)) {
+        return res.status(400).json({ error: '无效的经纬度坐标' });
+      }
+      const amapKey = String(key || '').trim();
+
+      if (amapKey) {
+        const qs = new URLSearchParams({
+          key: amapKey,
+          location: `${numLng.toFixed(6)},${numLat.toFixed(6)}`,
+          extensions: 'all',
+          radius: '1000',
+        });
+        const apiRes = await fetch(`https://restapi.amap.com/v3/geocode/regeo?${qs.toString()}`);
+        const json = (await apiRes.json().catch(() => ({}))) as {
+          status?: string;
+          regeocode?: {
+            formatted_address?: string;
+            addressComponent?: {
+              province?: string;
+              city?: string | string[];
+              district?: string;
+              township?: string;
+              streetNumber?: { street?: string; number?: string };
+            };
+            pois?: Array<{ name?: string; address?: string }>;
+          };
+        };
+        if (json.status === '1' && json.regeocode) {
+          const ac = json.regeocode.addressComponent;
+          const cityStr =
+            (typeof ac?.city === 'string' && ac.city) ||
+            (Array.isArray(ac?.city) ? ac.city[0] : '') ||
+            ac?.province ||
+            '';
+          const topPoi = json.regeocode.pois?.[0];
+          const streetPart = ac?.streetNumber?.street
+            ? `${ac.streetNumber.street}${ac.streetNumber.number || ''}`
+            : '';
+          const name =
+            topPoi?.name ||
+            [ac?.district, ac?.township, streetPart].filter(Boolean).join('') ||
+            '我的实时位置';
+          const address =
+            json.regeocode.formatted_address ||
+            [cityStr, ac?.district, topPoi?.address || streetPart].filter(Boolean).join('');
+          return res.json({
+            ok: true,
+            name,
+            address,
+            city: cityStr,
+            lng: numLng,
+            lat: numLat,
+            provider: 'amap',
+          });
+        }
+      }
+
+      // 免 Key 逆地理编码兜底
+      try {
+        const nomQs = new URLSearchParams({
+          lat: String(numLat),
+          lon: String(numLng),
+          format: 'json',
+          'accept-language': 'zh-CN,zh',
+          addressdetails: '1',
+        });
+        const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?${nomQs.toString()}`, {
+          headers: { 'User-Agent': 'WeimianCompanion/1.0' },
+        });
+        if (nomRes.ok) {
+          const nomJson = (await nomRes.json().catch(() => ({}))) as {
+            name?: string;
+            display_name?: string;
+            address?: {
+              city?: string;
+              town?: string;
+              state?: string;
+              district?: string;
+              suburb?: string;
+              road?: string;
+              house_number?: string;
+            };
+          };
+          const a = nomJson.address || {};
+          const cityStr = a.city || a.town || a.state || '';
+          const street = [a.road, a.house_number].filter(Boolean).join('');
+          const name =
+            nomJson.name ||
+            street ||
+            a.suburb ||
+            a.district ||
+            cityStr ||
+            '我的实时位置';
+          const parts = nomJson.display_name
+            ? nomJson.display_name.split(',').map(s => s.trim()).slice(0, 4).reverse()
+            : [cityStr, a.district || a.suburb, street].filter(Boolean);
+          return res.json({
+            ok: true,
+            name,
+            address: parts.join(' ') || `${numLat.toFixed(5)}, ${numLng.toFixed(5)}`,
+            city: cityStr,
+            lng: numLng,
+            lat: numLat,
+            provider: 'free',
+          });
+        }
+      } catch {
+        // fallback below
+      }
+
+      return res.json({
+        ok: true,
+        name: '我的实时位置',
+        address: `经度 ${numLng.toFixed(5)}, 纬度 ${numLat.toFixed(5)}`,
+        city: '',
+        lng: numLng,
+        lat: numLat,
+        provider: 'gps',
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `逆地理编码异常: ${msg}` });
     }
   });
 

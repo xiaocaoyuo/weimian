@@ -1,5 +1,5 @@
 import React from 'react';
-import { AppState, BootSplashConfig, CharacterCard, WorldBookEntry, MemoryEntry, ApiConfig, ThemeColors, WalletTransaction, WorkbenchItem } from '../types';
+import { AppState, BootSplashConfig, CharacterCard, WorldBookEntry, MemoryEntry, ApiConfig, ThemeColors, WalletTransaction, WorkbenchItem, LingqiantongState } from '../types';
 import { CharacterCardView } from './CharacterCardView';
 import { MemorySettingsView } from './MemorySettingsView';
 import { WorldBookView } from './WorldBookView';
@@ -11,6 +11,7 @@ import { WalletView } from './WalletView';
 import { FavoritesView } from './FavoritesView';
 import { WorkbenchView } from './WorkbenchView';
 import { SamplingPresetView } from './SamplingPresetView';
+import { PromptOrganizerView } from './PromptOrganizerView';
 import { ConsoleLogView } from './ConsoleLogView';
 import { EdgeSwipeBack } from './EdgeSwipeBack';
 import { dispatchBackStepOnly } from '../utils/backNav';
@@ -21,6 +22,7 @@ export type SettingsTab =
   | 'worldbook'
   | 'api'
   | 'sampling'
+  | 'prompt_organizer'
   | 'backup'
   | 'theme'
   | 'boot_splash'
@@ -45,6 +47,9 @@ interface Props {
   onPreviewBootSplash: (cfg: BootSplashConfig) => void;
   onRestoreState: (state: AppState) => void;
   onUpdateWallet: (balance: number, tx: WalletTransaction) => void;
+  onDepositLingqiantong?: (amount: number, productId?: string, annualYieldPct?: number) => void;
+  onWithdrawLingqiantong?: (amount: number) => void;
+  onUpdateLingqiantongConfig?: (patch: Partial<Pick<LingqiantongState, 'annualYieldPct' | 'selectedProductId'>>) => void;
   onRemoveFavorite: (id: string) => void;
   onApplyCustomCss: (css: string) => void;
   onResetThemeAndCss: () => void;
@@ -71,6 +76,9 @@ export const SettingsModal: React.FC<Props> = ({
   onPreviewBootSplash,
   onRestoreState,
   onUpdateWallet,
+  onDepositLingqiantong,
+  onWithdrawLingqiantong,
+  onUpdateLingqiantongConfig,
   onRemoveFavorite,
   onApplyCustomCss,
   onResetThemeAndCss,
@@ -230,8 +238,12 @@ export const SettingsModal: React.FC<Props> = ({
               <WalletView
                 balance={state.walletBalance}
                 transactions={state.walletTransactions}
+                lingqiantong={state.lingqiantong}
                 theme={state.theme}
                 onUpdateBalance={onUpdateWallet}
+                onDepositLingqiantong={onDepositLingqiantong}
+                onWithdrawLingqiantong={onWithdrawLingqiantong}
+                onUpdateLingqiantongConfig={onUpdateLingqiantongConfig}
                 onClose={onClose}
               />
             )}
@@ -262,6 +274,15 @@ export const SettingsModal: React.FC<Props> = ({
 
             {tab === 'sampling' && (
               <SamplingPresetView
+                config={state.apiConfig}
+                state={state}
+                onSave={onUpdateApiConfig}
+                onClose={onClose}
+              />
+            )}
+
+            {tab === 'prompt_organizer' && (
+              <PromptOrganizerView
                 config={state.apiConfig}
                 state={state}
                 onSave={onUpdateApiConfig}

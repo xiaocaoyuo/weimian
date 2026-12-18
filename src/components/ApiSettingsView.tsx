@@ -508,16 +508,21 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
 
             {formData.enableProactiveMessage && (
               <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
-                <span>平均间隔 ({formData.proactiveIntervalMinutes || 15} 分钟)</span>
-                <input
-                  type="range"
-                  min={2}
-                  max={60}
-                  step={1}
-                  value={formData.proactiveIntervalMinutes || 15}
-                  onChange={e => handleChange('proactiveIntervalMinutes', Number(e.target.value))}
-                  className="w-32 accent-emerald-600 cursor-pointer"
-                />
+                <span className="whitespace-nowrap shrink-0">时间间隔</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    step={1}
+                    value={formData.proactiveIntervalMinutes || 15}
+                    onChange={e =>
+                      handleChange('proactiveIntervalMinutes', Math.max(1, Math.min(1440, Number(e.target.value) || 1)))
+                    }
+                    className="w-20 px-2.5 py-1 rounded-xl border border-white/85 bg-white/85 text-xs font-mono text-center text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                  <span className="whitespace-nowrap text-slate-500">分钟</span>
+                </div>
               </div>
             )}
           </div>

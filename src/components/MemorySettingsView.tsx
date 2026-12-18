@@ -367,9 +367,9 @@ export const MemorySettingsView: React.FC<Props> = ({
               state.apiConfig.novelPreset?.maxContextTokens ?? 65536;
             return (
               <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-indigo-900">上下文 Token 上限 (对话记忆容量)</span>
-                  <span className="font-mono font-bold text-indigo-600">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="font-semibold text-indigo-900 whitespace-nowrap shrink-0">上下文 Token 上限</span>
+                  <span className="font-mono font-bold text-indigo-600 whitespace-nowrap">
                     微信 {Math.round(wechatLimit / 1024)}K · 小说 {Math.round(novelLimit / 1024)}K
                   </span>
                 </div>

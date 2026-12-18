@@ -1,7 +1,8 @@
 import React from 'react';
 import {
   ApiConfig, AppState, BootSplashConfig, Message, CharacterCard, GroupChat, MemoryEntry, WalletTransaction,
-  CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry, PromptMode, CustomMemeSticker, ThemeColors
+  CallRecord, MomentPost, WorkbenchItem, MusicTrack, WorldBookEntry, PromptMode, CustomMemeSticker, ThemeColors,
+  LingqiantongState, LingqiantongTransaction
 } from './types';
 import {
   loadAppState,
@@ -14,6 +15,8 @@ import {
   syncThemeFastCache,
   TEST_ASSISTANT_ID,
   testAssistantCharacter,
+  createDefaultLingqiantongState,
+  settleLingqiantongYield,
 } from './utils/storage';
 import { materializeThemeComponents } from './utils/themeStyle';
 import { reinforceMemoryEntry } from './utils/memory';
@@ -30,6 +33,7 @@ import {
   queryWeather,
   resolveAmapRoute,
   sendChatMessage,
+  splitReplyIntoBubbles,
   stripBracketedDescriptions,
 } from './utils/ai';
 import { extractWorkbenchArtifacts } from './utils/workbench';
@@ -44,7 +48,7 @@ import { ContactsScreen } from './components/ContactsScreen';
 import { MomentsScreen } from './components/MomentsScreen';
 import { MeScreen } from './components/MeScreen';
 import { SettingsModal, SettingsTab } from './components/SettingsModal';
-import { CallModal } from './components/CallModal';
+import { CallModal, CallDialogueTurn } from './components/CallModal';
 import { RedPacketModal } from './components/RedPacketModal';
 import { SendRedPacketModal } from './components/SendRedPacketModal';
 import { TransferModal } from './components/TransferModal';
@@ -80,6 +84,15 @@ export default function App() {
   const [quotedWorkbenchItem, setQuotedWorkbenchItem] = React.useState<WorkbenchItem | null>(null);
   const [storageWarning, setStorageWarning] = React.useState(false);
   const [appToast, setAppToast] = React.useState<string | null>(null);
+  const [proactiveBanner, setProactiveBanner] = React.useState<{
+    charId: string;
+    charName: string;
+    avatarUrl?: string;
+    avatarText: string;
+    avatarColor: string;
+    preview: string;
+    nonce: number;
+  } | null>(null);
   const idbHydratedRef = React.useRef(false);
   const [pendingReplyCounts, setPendingReplyCounts] = React.useState<Record<string, number>>({});
   const pendingReplyCountsRef = React.useRef(pendingReplyCounts);
@@ -127,6 +140,12 @@ export default function App() {
     };
   }, []);
 
+  React.useEffect(() => {
+    if (!proactiveBanner) return;
+    const t = window.setTimeout(() => setProactiveBanner(null), 5500);
+    return () => window.clearTimeout(t);
+  }, [proactiveBanner?.nonce]);
+
   // 从大容量 IndexedDB 异步恢复完整记录（支持 10GB+），并向系统申请持久化存储防自动清理
   React.useEffect(() => {
     let active = true;
@@ -134,14 +153,34 @@ export default function App() {
       const hydrated = await hydrateAppStateFromIdb();
       if (!active) return;
       if (hydrated) {
-        stateRef.current = hydrated;
-        setState(hydrated);
+        const settled = settleLingqiantongYield(hydrated.lingqiantong);
+        const merged = settled.daysSettled > 0 ? { ...hydrated, lingqiantong: settled.next } : hydrated;
+        stateRef.current = merged;
+        setState(merged);
       }
       idbHydratedRef.current = true;
       void requestPersistentStorage();
     })();
     return () => {
       active = false;
+    };
+  }, []);
+
+  // 零钱通每日次日收益自动入账检查（跨日或唤醒窗口时自动结算）
+  React.useEffect(() => {
+    const checkSettle = () => {
+      if (!idbHydratedRef.current) return;
+      setState(prev => {
+        const res = settleLingqiantongYield(prev.lingqiantong);
+        if (res.daysSettled <= 0) return prev;
+        return { ...prev, lingqiantong: res.next };
+      });
+    };
+    const timer = window.setInterval(checkSettle, 60_000);
+    window.addEventListener('focus', checkSettle);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkSettle);
     };
   }, []);
 
@@ -341,7 +380,7 @@ export default function App() {
 
         const res = await sendChatMessage(
           latest,
-          `距离上一条消息已经过了一会儿，请以「${targetChar.name}」的身份自然地主动发一条微信消息关心或分享日常给玩家（15~60字）。`,
+          `距离上一条消息已经过了一会儿，请以「${targetChar.name}」的身份自然地主动发一条日常关心或分享近况的消息给玩家（15~60字）。`,
           {
             overrideChar: targetChar,
             appendExtraUserPrompt: true,
@@ -352,13 +391,14 @@ export default function App() {
         if (cancelled) return;
         sounds.playReceive();
         const parsed = parseCharacterRichActions(res.text);
+        const isNovelMode = targetChar.chatDisplayMode === 'novel';
         const isNaturalPureChat =
-          (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel';
+          (targetChar.roleplayStyle || 'natural') === 'natural' && !isNovelMode;
         const safeCleanText = isNaturalPureChat
           ? stripBracketedDescriptions(parsed.cleanText)
           : parsed.cleanText;
         const msgNow = Date.now();
-        let newMsg: Message;
+        let newMsgs: Message[] = [];
         let snippet = safeCleanText;
 
         const matchedMeme = parsed.memeTag
@@ -366,33 +406,33 @@ export default function App() {
           : undefined;
 
         if (parsed.redPacket) {
-          newMsg = {
+          newMsgs = [{
             id: 'msg_auto_rp_' + msgNow,
             characterId: targetChar.id,
             sender: 'character',
             type: 'red_packet',
-            content: '[微信红包]',
+            content: '[红包]',
             redPacketAmount: parsed.redPacket.amount,
             redPacketWish: parsed.redPacket.wish,
             redPacketStatus: 'unread',
             timestamp: msgNow,
-          };
-          snippet = '[微信红包]';
+          }];
+          snippet = '[红包]';
         } else if (parsed.transfer) {
-          newMsg = {
+          newMsgs = [{
             id: 'msg_auto_tr_' + msgNow,
             characterId: targetChar.id,
             sender: 'character',
             type: 'transfer',
-            content: `[微信转账] ¥${parsed.transfer.amount.toFixed(2)}`,
+            content: `[转账] ¥${parsed.transfer.amount.toFixed(2)}`,
             transferAmount: parsed.transfer.amount,
             transferRemark: parsed.transfer.remark,
             transferStatus: 'pending',
             timestamp: msgNow,
-          };
-          snippet = `[微信转账] ¥${parsed.transfer.amount.toFixed(2)}`;
+          }];
+          snippet = `[转账] ¥${parsed.transfer.amount.toFixed(2)}`;
         } else if (parsed.sing) {
-          newMsg = {
+          newMsgs = [{
             id: 'msg_auto_sing_' + msgNow,
             characterId: targetChar.id,
             sender: 'character',
@@ -402,10 +442,10 @@ export default function App() {
             singStyle: parsed.sing.style,
             thoughtContent: res.thoughtContent,
             timestamp: msgNow,
-          };
+          }];
           snippet = `[唱歌] 《${parsed.sing.title}》`;
         } else if (parsed.isVoice && safeCleanText) {
-          newMsg = {
+          newMsgs = [{
             id: 'msg_auto_v_' + msgNow,
             characterId: targetChar.id,
             sender: 'character',
@@ -414,10 +454,10 @@ export default function App() {
             voiceSeconds: Math.max(2, Math.min(25, Math.ceil(safeCleanText.length / 4))),
             transcriptVisible: false,
             timestamp: msgNow,
-          };
+          }];
           snippet = `[语音] ${safeCleanText}`;
         } else if (!safeCleanText && parsed.memeTag) {
-          newMsg = {
+          newMsgs = [{
             id: 'msg_auto_meme_' + msgNow,
             characterId: targetChar.id,
             sender: 'character',
@@ -427,33 +467,70 @@ export default function App() {
             memeImageUrl: matchedMeme?.imageUrl,
             thoughtContent: res.thoughtContent,
             timestamp: msgNow,
-          };
+          }];
           snippet = `[表情包] ${parsed.memeTag}`;
         } else {
           const fallbackFinal = safeCleanText || (parsed.hasPoke ? `${targetChar.name} 拍了拍你` : localPick);
-          newMsg = {
-            id: parsed.hasPoke && !safeCleanText ? 'msg_auto_pk_' + msgNow : 'msg_auto_' + msgNow,
-            characterId: targetChar.id,
-            sender: 'character',
-            type: parsed.hasPoke && !safeCleanText ? 'poke' : 'text',
-            content: fallbackFinal,
-            memeTag: parsed.memeTag,
-            memeImageUrl: matchedMeme?.imageUrl,
-            thoughtContent: res.thoughtContent,
-            timestamp: msgNow,
-          };
-          snippet = fallbackFinal;
+          if (parsed.hasPoke && !safeCleanText) {
+            newMsgs = [{
+              id: 'msg_auto_pk_' + msgNow,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'poke',
+              content: fallbackFinal,
+              memeTag: parsed.memeTag,
+              memeImageUrl: matchedMeme?.imageUrl,
+              thoughtContent: res.thoughtContent,
+              timestamp: msgNow,
+            }];
+            snippet = fallbackFinal;
+          } else {
+            const segments = !isNovelMode ? splitReplyIntoBubbles(fallbackFinal) : [fallbackFinal];
+            newMsgs = segments.map((seg, idx) => ({
+              id: `msg_auto_${msgNow}${idx > 0 ? '_' + idx : ''}`,
+              characterId: targetChar.id,
+              sender: 'character' as const,
+              type: 'text' as const,
+              content: seg,
+              memeTag: idx === segments.length - 1 ? parsed.memeTag : undefined,
+              memeImageUrl: idx === segments.length - 1 ? matchedMeme?.imageUrl : undefined,
+              thoughtContent: idx === 0 ? res.thoughtContent : undefined,
+              timestamp: msgNow + idx,
+            }));
+            snippet = segments[segments.length - 1] || fallbackFinal;
+          }
         }
 
         setState(prev => ({
           ...prev,
-          messages: [...prev.messages, newMsg],
+          messages: [...prev.messages, ...newMsgs],
           characters: prev.characters.map(c =>
             c.id === targetChar.id
-              ? { ...c, lastMessage: snippet, lastMessageTime: msgNow }
+              ? { ...c, hiddenOnHome: false, lastMessage: snippet, lastMessageTime: msgNow }
               : c
           ),
         }));
+
+        const charDisplay = targetChar.name || 'TA';
+        setProactiveBanner({
+          charId: targetChar.id,
+          charName: charDisplay,
+          avatarUrl: targetChar.avatarUrl,
+          avatarText: targetChar.avatarText || charDisplay[0] || 'TA',
+          avatarColor: targetChar.avatarColor || '#5B8DEF',
+          preview: snippet,
+          nonce: msgNow,
+        });
+        try {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            new Notification(`${charDisplay} 发来一条信息`, {
+              body: snippet,
+              tag: `weimian_proactive_${targetChar.id}`,
+            });
+          }
+        } catch {
+          // ignore notification failure
+        }
 
         if (parsed.moment) {
           void handleCharacterPostMomentFromChat(targetChar, parsed.moment.content, parsed.moment.imagePrompt);
@@ -563,15 +640,18 @@ export default function App() {
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, targetChar);
-          msgs.push({
-            id: `${prefix}${now}`,
-            characterId: targetChar.id,
-            sender: 'character',
-            type: 'text',
-            content: cleanText,
-            thoughtContent,
-            timestamp: now + msgs.length,
-            attachedWorkbenchIds: artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+          const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          segments.forEach((seg, segIdx) => {
+            msgs.push({
+              id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
+              characterId: targetChar.id,
+              sender: 'character',
+              type: 'text',
+              content: seg,
+              thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              timestamp: now + msgs.length,
+              attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+            });
           });
         }
       }
@@ -829,7 +909,7 @@ export default function App() {
         workbenchItems: artifacts.length > 0 ? [...artifacts, ...(prev.workbenchItems || [])] : prev.workbenchItems,
         characters: prev.characters.map(c =>
           c.id === targetId
-            ? { ...c, lastMessage: snippet, lastMessageTime: Date.now() }
+            ? { ...c, hiddenOnHome: false, lastMessage: snippet, lastMessageTime: Date.now() }
             : c
         ),
       }));
@@ -990,7 +1070,7 @@ export default function App() {
         ...prev,
         characters: prev.characters.map(c =>
           c.id === targetId
-            ? { ...c, lastMessage: lastMsg, lastMessageTime: Date.now() }
+            ? { ...c, hiddenOnHome: false, lastMessage: lastMsg, lastMessageTime: Date.now() }
             : c
         ),
       };
@@ -1400,8 +1480,20 @@ export default function App() {
 
   const handleUpdateApiConfig = (nextCfgOrPartial: ApiConfig | Partial<ApiConfig>) => {
     const prevWasOn = Boolean(stateRef.current.apiConfig.enableTestAssistant);
+    const prevProactiveOn = Boolean(stateRef.current.apiConfig.enableProactiveMessage);
     const mergedCfg: ApiConfig = { ...stateRef.current.apiConfig, ...nextCfgOrPartial };
     const nextIsOn = Boolean(mergedCfg.enableTestAssistant);
+    const nextProactiveOn = Boolean(mergedCfg.enableProactiveMessage);
+
+    if (!prevProactiveOn && nextProactiveOn) {
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+          void Notification.requestPermission().catch(() => {});
+        }
+      } catch {
+        // ignore notification permission error
+      }
+    }
 
     setState(prev => {
       let nextChars = prev.characters || [];
@@ -1430,6 +1522,105 @@ export default function App() {
     if (prevWasOn && !nextIsOn && stateRef.current.activeCharacterId === TEST_ASSISTANT_ID) {
       setActiveChatView('list');
     }
+  };
+
+  // 仅从“未眠”首页隐藏该角色，保留角色本体、全部历史聊天记录与记忆；通讯录仍可进入并恢复显示
+  const handleHideCharacter = (charId: string) => {
+    setState(prev => ({
+      ...prev,
+      characters: prev.characters.map(c =>
+        c.id === charId ? { ...c, hiddenOnHome: true } : c
+      ),
+    }));
+    if (stateRef.current.activeCharacterId === charId && activeChatView === 'chat') {
+      setActiveChatView('list');
+    }
+  };
+
+  const handleDepositLingqiantong = (amount: number, productId?: string, annualYieldPct?: number) => {
+    const cleanAmt = Math.round(amount * 100) / 100;
+    if (cleanAmt <= 0) return;
+    const now = Date.now();
+    setState(prev => {
+      if (prev.walletBalance < cleanAmt) return prev;
+      const baseLqt = prev.lingqiantong || createDefaultLingqiantongState(now);
+      const lqtTx: LingqiantongTransaction = {
+        id: 'lqt_in_' + now,
+        title: '零钱转入',
+        amount: cleanAmt,
+        timestamp: now,
+        type: 'deposit',
+      };
+      const walletTx: WalletTransaction = {
+        id: 'tx_lqt_in_' + now,
+        title: '转入零钱通',
+        amount: -cleanAmt,
+        timestamp: now,
+        type: 'transfer_out',
+      };
+      return {
+        ...prev,
+        walletBalance: Math.round((prev.walletBalance - cleanAmt) * 100) / 100,
+        walletTransactions: [walletTx, ...prev.walletTransactions],
+        lingqiantong: {
+          ...baseLqt,
+          balance: Math.round((baseLqt.balance + cleanAmt) * 100) / 100,
+          selectedProductId: productId || baseLqt.selectedProductId,
+          annualYieldPct: typeof annualYieldPct === 'number' ? annualYieldPct : baseLqt.annualYieldPct,
+          transactions: [lqtTx, ...(baseLqt.transactions || [])].slice(0, 200),
+        },
+      };
+    });
+  };
+
+  const handleWithdrawLingqiantong = (amount: number) => {
+    const cleanAmt = Math.round(amount * 100) / 100;
+    if (cleanAmt <= 0) return;
+    const now = Date.now();
+    setState(prev => {
+      const baseLqt = prev.lingqiantong || createDefaultLingqiantongState(now);
+      const actualAmt = Math.min(cleanAmt, baseLqt.balance);
+      if (actualAmt <= 0) return prev;
+      const lqtTx: LingqiantongTransaction = {
+        id: 'lqt_out_' + now,
+        title: '转出至零钱',
+        amount: -actualAmt,
+        timestamp: now,
+        type: 'withdraw',
+      };
+      const walletTx: WalletTransaction = {
+        id: 'tx_lqt_out_' + now,
+        title: '零钱通转出至零钱',
+        amount: actualAmt,
+        timestamp: now,
+        type: 'transfer_in',
+      };
+      return {
+        ...prev,
+        walletBalance: Math.round((prev.walletBalance + actualAmt) * 100) / 100,
+        walletTransactions: [walletTx, ...prev.walletTransactions],
+        lingqiantong: {
+          ...baseLqt,
+          balance: Math.round((baseLqt.balance - actualAmt) * 100) / 100,
+          transactions: [lqtTx, ...(baseLqt.transactions || [])].slice(0, 200),
+        },
+      };
+    });
+  };
+
+  const handleUpdateLingqiantongConfig = (
+    patch: Partial<Pick<LingqiantongState, 'annualYieldPct' | 'selectedProductId'>>
+  ) => {
+    setState(prev => {
+      const baseLqt = prev.lingqiantong || createDefaultLingqiantongState();
+      return {
+        ...prev,
+        lingqiantong: {
+          ...baseLqt,
+          ...patch,
+        },
+      };
+    });
   };
 
   const handleDeleteCharacter = (charId: string) => {
@@ -1663,18 +1854,20 @@ export default function App() {
         timestamp: now,
       };
       const parsedReply = parseCharacterRichActions(decision.replyText);
+      const isNovel = targetChar.chatDisplayMode === 'novel';
       const safeReplyText =
-        (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+        (targetChar.roleplayStyle || 'natural') === 'natural' && !isNovel
           ? stripBracketedDescriptions(parsedReply.cleanText || decision.replyText) || parsedReply.cleanText || decision.replyText
           : parsedReply.cleanText || decision.replyText;
-      const charReplyMsg: Message = {
-        id: 'msg_r_' + (now + 1),
+      const segs = !isNovel ? splitReplyIntoBubbles(safeReplyText) : [safeReplyText];
+      const charReplyMsgs: Message[] = segs.map((seg, idx) => ({
+        id: `msg_r_${now + 1}${idx > 0 ? '_' + idx : ''}`,
         characterId: targetChar.id,
-        sender: 'character',
-        type: 'text',
-        content: safeReplyText,
-        timestamp: now + 1,
-      };
+        sender: 'character' as const,
+        type: 'text' as const,
+        content: seg,
+        timestamp: now + 1 + idx,
+      }));
 
       setState(prev => {
         const refundTx: WalletTransaction[] = decision.accepted
@@ -1698,10 +1891,10 @@ export default function App() {
                 ? { ...m, redPacketStatus: decision.accepted ? ('opened' as const) : ('rejected' as const) }
                 : m
             )
-            .concat(statusNotice, charReplyMsg),
+            .concat(statusNotice, ...charReplyMsgs),
         };
       });
-      handleUpdateCharacterSnippet(charReplyMsg.content, targetChar.id);
+      handleUpdateCharacterSnippet(charReplyMsgs[charReplyMsgs.length - 1]?.content || safeReplyText, targetChar.id);
     }, decisionDelay);
   };
 
@@ -1759,18 +1952,20 @@ export default function App() {
         timestamp: now,
       };
       const parsedReply = parseCharacterRichActions(decision.replyText);
+      const isNovel = targetChar.chatDisplayMode === 'novel';
       const safeReplyText =
-        (targetChar.roleplayStyle || 'natural') === 'natural' && targetChar.chatDisplayMode !== 'novel'
+        (targetChar.roleplayStyle || 'natural') === 'natural' && !isNovel
           ? stripBracketedDescriptions(parsedReply.cleanText || decision.replyText) || parsedReply.cleanText || decision.replyText
           : parsedReply.cleanText || decision.replyText;
-      const charReplyMsg: Message = {
-        id: 'msg_r_' + (now + 1),
+      const segs = !isNovel ? splitReplyIntoBubbles(safeReplyText) : [safeReplyText];
+      const charReplyMsgs: Message[] = segs.map((seg, idx) => ({
+        id: `msg_r_${now + 1}${idx > 0 ? '_' + idx : ''}`,
         characterId: targetChar.id,
-        sender: 'character',
-        type: 'text',
-        content: safeReplyText,
-        timestamp: now + 1,
-      };
+        sender: 'character' as const,
+        type: 'text' as const,
+        content: seg,
+        timestamp: now + 1 + idx,
+      }));
 
       setState(prev => {
         const refundTx: WalletTransaction[] = decision.accepted
@@ -1794,10 +1989,10 @@ export default function App() {
                 ? { ...m, transferStatus: decision.accepted ? ('received' as const) : ('rejected' as const) }
                 : m
             )
-            .concat(statusNotice, charReplyMsg),
+            .concat(statusNotice, ...charReplyMsgs),
         };
       });
-      handleUpdateCharacterSnippet(charReplyMsg.content, targetChar.id);
+      handleUpdateCharacterSnippet(charReplyMsgs[charReplyMsgs.length - 1]?.content || safeReplyText, targetChar.id);
     }, decisionDelay);
   };
 
@@ -2294,13 +2489,14 @@ export default function App() {
     return true;
   };
 
-  // 结束通话记录（仅保留微信通话时长气泡在发起方一侧，不将通话对话写入文字聊天记录）
-  const handleEndCall = (record: CallRecord) => {
+  // 结束通话记录（保存通话时长气泡与完整语音/视频通话文字记录，使通话记忆与文字聊天共通）
+  const handleEndCall = (record: CallRecord, spokenTurns?: CallDialogueTurn[]) => {
     const targetChar = activeCall?.targetChar || activeChar;
     setActiveCall(null);
     const m = String(Math.floor(record.durationSeconds / 60)).padStart(2, '0');
     const s = String(record.durationSeconds % 60).padStart(2, '0');
     const now = Date.now();
+    const transcript = spokenTurns && spokenTurns.length > 0 ? spokenTurns : undefined;
 
     const logMsg: Message = {
       id: 'call_log_' + now,
@@ -2310,6 +2506,7 @@ export default function App() {
       callType: record.type,
       callDurationSeconds: record.durationSeconds,
       callStatus: record.status,
+      callTranscript: transcript,
       content:
         record.status === 'completed'
           ? `${record.type === 'video' ? '视频通话时长' : '通话时长'} ${m}:${s}`
@@ -2325,7 +2522,7 @@ export default function App() {
 
     setState(prev => ({
       ...prev,
-      callRecords: [{ ...record, characterId: targetChar.id }, ...prev.callRecords],
+      callRecords: [{ ...record, characterId: targetChar.id, transcript }, ...prev.callRecords],
       messages: [...prev.messages, logMsg],
     }));
     handleUpdateCharacterSnippet(logMsg.content, targetChar.id);
@@ -2507,7 +2704,13 @@ export default function App() {
                 theme={state.theme}
                 pendingRepliesByCharId={pendingRepliesByCharId}
                 onSelectCharacter={id => {
-                  setState(prev => ({ ...prev, activeCharacterId: id }));
+                  setState(prev => ({
+                    ...prev,
+                    activeCharacterId: id,
+                    characters: prev.characters.map(c =>
+                      c.id === id ? { ...c, hiddenOnHome: false } : c
+                    ),
+                  }));
                   setActiveChatView('chat');
                 }}
                 onSelectGroup={groupId => {
@@ -2527,6 +2730,7 @@ export default function App() {
                   setEditingGroup(grp);
                   setCreateGroupModalOpen(true);
                 }}
+                onHideCharacter={handleHideCharacter}
                 onDeleteCharacter={handleDeleteCharacter}
                 onDeleteGroup={handleDeleteGroup}
                 onClearChatHistory={handleClearChatHistory}
@@ -2655,7 +2859,13 @@ export default function App() {
               theme={state.theme}
               onStartChat={charId => {
                 if (charId) {
-                  setState(prev => ({ ...prev, activeCharacterId: charId }));
+                  setState(prev => ({
+                    ...prev,
+                    activeCharacterId: charId,
+                    characters: prev.characters.map(c =>
+                      c.id === charId ? { ...c, hiddenOnHome: false } : c
+                    ),
+                  }));
                 }
                 setWechatTab('chat');
                 setActiveChatView('chat');
@@ -2788,6 +2998,9 @@ export default function App() {
               walletTransactions: [tx, ...prev.walletTransactions],
             }))
           }
+          onDepositLingqiantong={handleDepositLingqiantong}
+          onWithdrawLingqiantong={handleWithdrawLingqiantong}
+          onUpdateLingqiantongConfig={handleUpdateLingqiantongConfig}
           onRemoveFavorite={id =>
             setState(prev => ({
               ...prev,
@@ -2907,6 +3120,7 @@ export default function App() {
           currentTrack={currentTrack}
           isPlaying={isMusicPlaying}
           kugouAuth={state.kugouAuth}
+          theme={state.theme}
           onUpdateKugouAuth={kugouAuth => setState(prev => ({ ...prev, kugouAuth }))}
           onPlayTrack={(track, announce) => handlePlayTrack(track, announce)}
           onAddToPlaylist={track =>
@@ -2927,6 +3141,46 @@ export default function App() {
         />
       )}
     </PhoneFrame>
+    {proactiveBanner && (
+      <button
+        type="button"
+        onClick={() => {
+          const cid = proactiveBanner.charId;
+          setProactiveBanner(null);
+          setState(prev => ({
+            ...prev,
+            activeCharacterId: cid,
+            characters: prev.characters.map(c =>
+              c.id === cid ? { ...c, hiddenOnHome: false } : c
+            ),
+          }));
+          setActiveSettingsTab(null);
+          setWechatTab('chat');
+          setActiveChatView('chat');
+        }}
+        className="fixed top-3 left-1/2 -translate-x-1/2 z-[210] w-[92vw] max-w-[388px] px-3.5 py-2.5 rounded-2xl bg-white/95 backdrop-blur-xl shadow-2xl border border-slate-200/80 flex items-center gap-2.5 text-left animate-pop-in cursor-pointer"
+      >
+        <div
+          className="w-9 h-9 rounded-xl flex items-center justify-center text-white text-xs font-bold shrink-0 overflow-hidden shadow-xs"
+          style={{ backgroundColor: proactiveBanner.avatarColor }}
+        >
+          {proactiveBanner.avatarUrl ? (
+            <img src={proactiveBanner.avatarUrl} alt={proactiveBanner.charName} className="w-full h-full object-cover" />
+          ) : (
+            proactiveBanner.avatarText
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-bold text-slate-900 truncate">
+            {proactiveBanner.charName} 发来一条信息
+          </div>
+          <div className="text-[11px] text-slate-500 truncate mt-0.5">
+            {proactiveBanner.preview}
+          </div>
+        </div>
+        <span className="text-[10px] font-medium text-sky-600 shrink-0">查看</span>
+      </button>
+    )}
     {appToast && (
       <div className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[200] max-w-[88vw] sm:max-w-[380px] px-3.5 py-2 rounded-2xl bg-slate-900/90 text-white text-[12px] font-medium shadow-lg backdrop-blur-md text-center animate-pop-in">
         {appToast}

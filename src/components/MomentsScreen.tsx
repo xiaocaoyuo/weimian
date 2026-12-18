@@ -1,10 +1,12 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { AppState, MomentPost, MomentComment } from '../types';
-import { Heart, MessageSquare, Camera, Feather, X, Plus, Trash2, Loader2 } from 'lucide-react';
+import { Heart, MessageSquare, Camera, Feather, X, Plus, Trash2, Loader2, Download } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import { generateMomentReaction, generateMutualMomentInteractions } from '../utils/ai';
 import { compressImageFile, TEST_ASSISTANT_ID } from '../utils/storage';
 import { resolveComponentStyle } from '../utils/themeStyle';
+import { saveExportFile } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
 
 interface Props {
@@ -74,7 +76,9 @@ export const MomentsScreen: React.FC<Props> = ({
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
   const [confirmClearAll, setConfirmClearAll] = React.useState(false);
   const [postNotice, setPostNotice] = React.useState<string | null>(null);
+  const [previewImage, setPreviewImage] = React.useState<string | null>(null);
 
+  useBackHandler(Boolean(previewImage), () => setPreviewImage(null), 105);
   useBackHandler(createModalOpen, () => setCreateModalOpen(false), 100);
   useBackHandler(Boolean(confirmDeleteId), () => setConfirmDeleteId(null), 100);
   useBackHandler(confirmClearAll, () => setConfirmClearAll(false), 100);
@@ -528,7 +532,8 @@ export const MomentsScreen: React.FC<Props> = ({
                             <img
                               src={img}
                               alt="Moment"
-                              className={`${post.images!.length === 1 ? 'w-full max-h-56' : 'w-full h-28'} object-cover block`}
+                              onClick={() => setPreviewImage(img)}
+                              className={`${post.images!.length === 1 ? 'w-full max-h-56' : 'w-full h-28'} object-cover block cursor-pointer`}
                               style={{ borderRadius: `${Math.max(0, (imageFrameStyle.config.radiusPx ?? 14) - 2)}px` }}
                             />
                           </div>
@@ -708,6 +713,51 @@ export const MomentsScreen: React.FC<Props> = ({
           </div>
         </div>
       )}
+
+      {previewImage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-[9999] bg-black/92 flex flex-col items-center justify-center p-4 cursor-pointer"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="absolute top-4 right-4 z-10 flex items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const extMatch = previewImage.match(/^data:image\/([a-zA-Z0-9+]+);/);
+                  const ext = extMatch ? (extMatch[1] === 'jpeg' ? 'jpg' : extMatch[1]) : 'png';
+                  void saveExportFile({
+                    filename: `weimian_moment_${Date.now()}.${ext}`,
+                    dataUrl: previewImage,
+                    mimeType: ext === 'jpg' ? 'image/jpeg' : `image/${ext}`,
+                  });
+                }}
+                className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>保存图片</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center backdrop-blur-md cursor-pointer"
+                title="关闭大图"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewImage}
+              alt="Moment full view"
+              className="max-w-[94vw] max-h-[82vh] w-auto h-auto object-contain rounded-2xl shadow-2xl"
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

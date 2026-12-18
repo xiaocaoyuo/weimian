@@ -8,6 +8,8 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.INTERNET',
     'android.permission.RECORD_AUDIO',
     'android.permission.MODIFY_AUDIO_SETTINGS',
+    'android.permission.ACCESS_FINE_LOCATION',
+    'android.permission.ACCESS_COARSE_LOCATION',
   ];
   for (const p of perms) {
     if (!xml.includes(p)) {
@@ -34,6 +36,20 @@ if (fs.existsSync(manifestPath)) {
       '<application',
       '<application android:requestLegacyExternalStorage="true"'
     );
+  }
+  if (!xml.includes('android:scheme="androidamap"')) {
+    const queriesBlock = `    <queries>
+        <package android:name="com.autonavi.minimap" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="androidamap" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="amapuri" />
+        </intent>
+    </queries>\n</manifest>`;
+    xml = xml.replace('</manifest>', queriesBlock);
   }
   fs.writeFileSync(manifestPath, xml);
 }
@@ -231,6 +247,7 @@ public class MainActivity extends BridgeActivity {
         ws.setMediaPlaybackRequiresUserGesture(false);
         ws.setDomStorageEnabled(true);
         ws.setDatabaseEnabled(true);
+        ws.setGeolocationEnabled(true);
         if (!bridgeAttached) {
           wv.addJavascriptInterface(new EdgeTtsNativeBridge(), "WeimianNativeTts");
           wv.addJavascriptInterface(new FilesNativeBridge(), "WeimianNativeFiles");

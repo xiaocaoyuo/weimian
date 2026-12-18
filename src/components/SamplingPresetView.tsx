@@ -4,18 +4,16 @@ import {
   AppState,
   GlobalPresetScope,
   ModeSamplingPreset,
-  PromptBlockItem,
   PromptMode,
   QuickReplyItem,
   RegexScriptItem,
 } from '../types';
 import {
-  ArrowLeft, Sliders, CheckCircle2, Eye, X, Plus, Trash2,
-  ChevronDown, ChevronUp, Shield, ArrowUp, ArrowDown, RotateCcw,
-  Upload, Download, Zap, Code2, Layers, BookmarkPlus, Save, Pencil, Check
+  ArrowLeft, Sliders, CheckCircle2, Plus, Trash2,
+  ChevronDown, ChevronUp, Shield, RotateCcw,
+  Upload, Download, Zap, Code2, BookmarkPlus, Save, Pencil, Check
 } from 'lucide-react';
 import {
-  buildPromptContext,
   resolveModePreset,
   resolvePresetJailbreakText,
   resolveRawGlobalPreset,
@@ -23,8 +21,6 @@ import {
 import {
   DEFAULT_WECHAT_CORE_RULES,
   DEFAULT_NOVEL_CORE_RULES,
-  DEFAULT_WECHAT_PROMPT_BLOCKS,
-  DEFAULT_NOVEL_PROMPT_BLOCKS,
   DEFAULT_QUICK_REPLIES,
 } from '../utils/stDefaults';
 import { resolveThemeBars } from '../utils/themeStyle';
@@ -91,10 +87,8 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     regexScripts: Array.isArray(config.regexScripts) ? config.regexScripts : [],
   });
 
-  const [showPromptManager, setShowPromptManager] = React.useState(true);
   const [showQuickReplies, setShowQuickReplies] = React.useState(false);
   const [showRegexScripts, setShowRegexScripts] = React.useState(false);
-  const [showPromptInspector, setShowPromptInspector] = React.useState(false);
   const [presetFeedback, setPresetFeedback] = React.useState<string | null>(null);
   const [savedTip, setSavedTip] = React.useState(false);
   const [newSamplingPresetName, setNewSamplingPresetName] = React.useState('');
@@ -153,48 +147,13 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     });
   };
 
-  const defaultBlocksForMode = editingMode === 'novel' ? DEFAULT_NOVEL_PROMPT_BLOCKS : DEFAULT_WECHAT_PROMPT_BLOCKS;
-  const currentPromptBlocks: PromptBlockItem[] =
-    editingMode === 'global'
-      ? Array.isArray(activeModePreset.promptBlocks)
-        ? activeModePreset.promptBlocks
-        : []
-      : Array.isArray(activeModePreset.promptBlocks) && activeModePreset.promptBlocks.length > 0
-        ? activeModePreset.promptBlocks
-        : defaultBlocksForMode.map(b => ({ ...b }));
-
-  const updatePromptBlocks = (blocks: PromptBlockItem[]) => {
-    updateModePreset({ promptBlocks: blocks });
-  };
-
-  const handleMoveBlock = (idx: number, dir: -1 | 1) => {
-    const target = idx + dir;
-    if (target < 0 || target >= currentPromptBlocks.length) return;
-    const next = [...currentPromptBlocks];
-    const [item] = next.splice(idx, 1);
-    next.splice(target, 0, item);
-    updatePromptBlocks(next);
-  };
-
-  const handleAddCustomBlock = () => {
-    const next: PromptBlockItem[] = [
-      ...currentPromptBlocks,
-      {
-        id: 'custom_' + Date.now(),
-        name: `自定义指令块 ${currentPromptBlocks.filter(b => b.kind === 'custom').length + 1}`,
-        role: 'system',
-        enabled: true,
-        kind: 'custom',
-        content: '',
-      },
-    ];
-    updatePromptBlocks(next);
-  };
-
   const handleExportStPreset = () => {
     const jbText = resolvePresetJailbreakText(activeModePreset, formData);
+    const currentPromptBlocks = Array.isArray(activeModePreset.promptBlocks)
+      ? activeModePreset.promptBlocks
+      : [];
     const payload = {
-      name: `WeChatRP_${editingMode}_Preset`,
+      name: `Weimian_${editingMode}_Preset`,
       temperature: activeModePreset.temperature,
       top_p: activeModePreset.topP,
       top_k: activeModePreset.topK,
@@ -231,13 +190,13 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
       prompt_order_wechat_rp: currentPromptBlocks,
     };
     void saveExportFile({
-      filename: `sillytavern_${editingMode}_preset.json`,
+      filename: `weimian_${editingMode}_preset.json`,
       content: JSON.stringify(payload, null, 2),
       mimeType: 'application/json',
     }).then(res => {
       if (res.ok) {
         const modeText = editingMode === 'global' ? '全局预设' : editingMode === 'novel' ? '小说模式' : '微信模式';
-        setPresetFeedback(`已导出 ${modeText} SillyTavern 预设 JSON`);
+        setPresetFeedback(`已导出 ${modeText}预设 JSON`);
       } else {
         setPresetFeedback(res.detail);
       }
@@ -291,15 +250,16 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               p.identifier !== 'nsfw'
           );
           if (customStPrompts.length > 0 && !Array.isArray(json.prompt_order_wechat_rp)) {
-            const addedBlocks: PromptBlockItem[] = customStPrompts.map((cp, i) => ({
+            const addedBlocks = customStPrompts.map((cp, i) => ({
               id: cp.identifier || `custom_imp_${Date.now()}_${i}`,
               name: cp.name || `导入片段 ${i + 1}`,
-              role: cp.role === 'user' || cp.role === 'assistant' ? cp.role : 'system',
+              role: (cp.role === 'user' || cp.role === 'assistant' ? cp.role : 'system') as 'system' | 'user' | 'assistant',
               enabled: cp.enabled !== false,
-              kind: 'custom',
+              kind: 'custom' as const,
               content: cp.content || '',
             }));
-            patch.promptBlocks = [...currentPromptBlocks, ...addedBlocks];
+            const existingBlocks = Array.isArray(activeModePreset.promptBlocks) ? activeModePreset.promptBlocks : [];
+            patch.promptBlocks = [...existingBlocks, ...addedBlocks];
           }
         }
 
@@ -308,7 +268,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
         }
 
         updateModePreset(patch);
-        setPresetFeedback(`已成功导入 SillyTavern 预设「${file.name}」，点击底部保存即可生效`);
+        setPresetFeedback(`已成功导入预设「${file.name}」，点击底部保存即可生效`);
       } catch {
         setPresetFeedback('导入失败：JSON 格式无法解析');
       }
@@ -462,23 +422,6 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     setTimeout(() => setSavedTip(false), 2000);
   };
 
-  const previewMode: PromptMode =
-    editingMode === 'global'
-      ? formData.globalPresetScope === 'novel'
-        ? 'novel'
-        : 'wechat'
-      : editingMode;
-
-  const promptPreview = React.useMemo(() => {
-    if (!showPromptInspector || !state) return null;
-    const activeChar = state.characters?.find(c => c.id === state.activeCharacterId);
-    return buildPromptContext({ ...state, apiConfig: formData }, '(预览当前对话输入)', {
-      ignoreProbability: true,
-      chatMode: previewMode,
-      includeThoughtChain: Boolean(activeChar?.showThoughtChain),
-    });
-  }, [showPromptInspector, state, formData, previewMode]);
-
   const cardClass = 'p-4 rounded-3xl bg-white/75 backdrop-blur-xl border border-white/85 shadow-sm space-y-4';
 
   return (
@@ -500,7 +443,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
           </button>
           <div className="w-[1px] h-4 bg-slate-400/30 mx-0.5" />
           <Sliders className="w-4 h-4 text-blue-600" />
-          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>对话预设（酒馆预设）</h2>
+          <h2 className="font-bold text-sm" style={{ color: bars.navTextColor }}>预设和破限</h2>
         </div>
       </div>
 
@@ -844,6 +787,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               onChange={e => updateModePreset({ temperature: parseFloat(e.target.value) })}
               className="w-full accent-blue-600 cursor-pointer"
             />
+            <p className="text-[10px] text-slate-400 mt-0.5">控制表达发散度：越低越稳重逻辑强，越高越富有创造力与感情张力</p>
           </div>
 
           <div>
@@ -860,6 +804,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               onChange={e => updateModePreset({ topP: parseFloat(e.target.value) })}
               className="w-full accent-blue-600 cursor-pointer"
             />
+            <p className="text-[10px] text-slate-400 mt-0.5">只从累计概率前 P 的候选词中采样，数值越小用词越保守稳定</p>
           </div>
 
           <div className="grid grid-cols-2 gap-3">
@@ -877,6 +822,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 onChange={e => updateModePreset({ repetitionPenalty: parseFloat(e.target.value) })}
                 className="w-full accent-blue-600 cursor-pointer"
               />
+              <p className="text-[10px] text-slate-400 mt-0.5">抑制角色连续复读相同句式或口头禅</p>
             </div>
             <div>
               <label className="text-[11px] font-medium text-slate-600 block mb-1">
@@ -891,6 +837,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 onChange={e => updateModePreset({ topK: Number(e.target.value) })}
                 className="w-full px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
               />
+              <p className="text-[10px] text-slate-400 mt-0.5">每步仅从概率最高的 K 个词里抽取</p>
             </div>
           </div>
 
@@ -909,6 +856,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 onChange={e => updateModePreset({ frequencyPenalty: parseFloat(e.target.value) })}
                 className="w-full accent-blue-600 cursor-pointer"
               />
+              <p className="text-[10px] text-slate-400 mt-0.5">出现次数越多的词，惩罚力度越大</p>
             </div>
             <div>
               <div className="flex items-center justify-between text-[11px] mb-1">
@@ -924,6 +872,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 onChange={e => updateModePreset({ presencePenalty: parseFloat(e.target.value) })}
                 className="w-full accent-blue-600 cursor-pointer"
               />
+              <p className="text-[10px] text-slate-400 mt-0.5">提高未出现过的新话题与新词汇概率</p>
             </div>
           </div>
 
@@ -984,13 +933,13 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
           </div>
         </div>
 
-        {/* 角色扮演核心规则 + SillyTavern Prompt Manager 预设导入导出 */}
+        {/* 角色扮演核心规则 + 预设导入导出 */}
         <div className={cardClass}>
           <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
               <Shield className="w-4 h-4 text-indigo-600" />
               <span>
-                {editingMode === 'global' ? '全局核心规则、自定义指令块与破限' : editingMode === 'novel' ? '小说模式核心规则、Prompt 编排与破限' : '微信模式核心规则、Prompt 编排与破限'}
+                {editingMode === 'global' ? '全局核心规则与破限' : editingMode === 'novel' ? '小说模式核心规则与破限' : '微信模式核心规则与破限'}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
@@ -1005,7 +954,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 type="button"
                 onClick={() => presetFileInputRef.current?.click()}
                 className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
-                title="导入 SillyTavern 预设 JSON"
+                title="导入预设 JSON"
               >
                 <Upload className="w-3 h-3 text-blue-600" />
                 <span>导入预设</span>
@@ -1014,7 +963,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 type="button"
                 onClick={handleExportStPreset}
                 className="px-2 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-medium text-slate-700 hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
-                title="导出 SillyTavern 预设 JSON"
+                title="导出预设 JSON"
               >
                 <Download className="w-3 h-3 text-emerald-600" />
                 <span>导出预设</span>
@@ -1055,142 +1004,6 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               placeholder={editingMode === 'global' ? '填写全局附加核心规则，将按所选生效范围自动叠加...' : '直接在此修改角色扮演的核心底线与格式指令...'}
               className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 resize-y leading-relaxed"
             />
-          </div>
-
-          {/* SillyTavern Prompt Manager 提示词块顺序与开关 */}
-          <div className="rounded-2xl bg-white/70 border border-slate-200/70 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowPromptManager(v => !v)}
-              className="w-full px-3 py-2.5 flex items-center justify-between text-left cursor-pointer hover:bg-white/60"
-            >
-              <span className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
-                <Layers className="w-3.5 h-3.5 text-indigo-600" />
-                <span>SillyTavern Prompt 编排器 ({currentPromptBlocks.filter(b => b.enabled).length}/{currentPromptBlocks.length} 启用)</span>
-              </span>
-              {showPromptManager ? <ChevronUp className="w-3.5 h-3.5 text-slate-500" /> : <ChevronDown className="w-3.5 h-3.5 text-slate-500" />}
-            </button>
-
-            {showPromptManager && (
-              <div className="p-3 pt-1.5 border-t border-slate-200/60 space-y-2">
-                <div className="flex items-center justify-between text-[10px] text-slate-500">
-                  <span className="text-slate-600">{editingMode === 'global' ? '可添加随全局预设叠加的自定义指令块' : '调整注入顺序与开关'}</span>
-                  <div className="flex items-center gap-2">
-                    {editingMode !== 'global' && (
-                      <button
-                        type="button"
-                        onClick={() => updatePromptBlocks(defaultBlocksForMode.map(b => ({ ...b })))}
-                        className="text-slate-600 hover:text-blue-600 cursor-pointer"
-                      >
-                        恢复默认排序
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleAddCustomBlock}
-                      className="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium hover:bg-blue-100 cursor-pointer flex items-center gap-0.5"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>自定义块</span>
-                    </button>
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 max-h-64 overflow-y-auto pr-0.5">
-                  {currentPromptBlocks.map((block, idx) => (
-                    <div
-                      key={block.id}
-                      className={`p-2 rounded-xl border text-xs space-y-1.5 ${
-                        block.enabled ? 'bg-white border-slate-200' : 'bg-slate-50/70 border-slate-200/60 opacity-65'
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="checkbox"
-                          checked={block.enabled}
-                          onChange={e => {
-                            const next = [...currentPromptBlocks];
-                            next[idx] = { ...block, enabled: e.target.checked };
-                            updatePromptBlocks(next);
-                          }}
-                          className="w-3.5 h-3.5 accent-blue-600 cursor-pointer shrink-0"
-                        />
-                        {block.kind === 'custom' ? (
-                          <input
-                            type="text"
-                            value={block.name}
-                            onChange={e => {
-                              const next = [...currentPromptBlocks];
-                              next[idx] = { ...block, name: e.target.value };
-                              updatePromptBlocks(next);
-                            }}
-                            className="flex-1 min-w-0 px-1.5 py-0.5 rounded border border-slate-200 text-[11px] font-medium text-slate-800 outline-none"
-                          />
-                        ) : (
-                          <span className="flex-1 min-w-0 truncate text-[11px] font-medium text-slate-800">
-                            {block.name}
-                          </span>
-                        )}
-                        <select
-                          value={block.role}
-                          onChange={e => {
-                            const next = [...currentPromptBlocks];
-                            next[idx] = { ...block, role: e.target.value as 'system' | 'user' | 'assistant' };
-                            updatePromptBlocks(next);
-                          }}
-                          className="px-1.5 py-0.5 rounded border border-slate-200 bg-white text-[10px] font-mono text-slate-700 outline-none"
-                        >
-                          <option value="system">system</option>
-                          <option value="user">user</option>
-                          <option value="assistant">assistant</option>
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveBlock(idx, -1)}
-                          disabled={idx === 0}
-                          className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                          title="上移"
-                        >
-                          <ArrowUp className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleMoveBlock(idx, 1)}
-                          disabled={idx === currentPromptBlocks.length - 1}
-                          className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                          title="下移"
-                        >
-                          <ArrowDown className="w-3 h-3" />
-                        </button>
-                        {block.kind === 'custom' && (
-                          <button
-                            type="button"
-                            onClick={() => updatePromptBlocks(currentPromptBlocks.filter((_, i) => i !== idx))}
-                            className="p-1 text-rose-400 hover:text-rose-600 cursor-pointer"
-                            title="删除自定义块"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
-                      {block.kind === 'custom' && (
-                        <textarea
-                          value={block.content || ''}
-                          onChange={e => {
-                            const next = [...currentPromptBlocks];
-                            next[idx] = { ...block, content: e.target.value };
-                            updatePromptBlocks(next);
-                          }}
-                          rows={2}
-                          placeholder="编写该自定义 Prompt 块正文（支持 {{char}} / {{user}} 等宏变量）..."
-                          className="w-full p-2 rounded-lg border border-slate-200 bg-slate-50 text-[11px] text-slate-800 outline-none focus:border-blue-500 resize-y"
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
 
           {/* 作者注释（带独立开关） */}
@@ -1245,7 +1058,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
             )}
           </div>
 
-          {/* 预设自带破限 / 后置指令（与 SillyTavern Preset 统一管理） */}
+          {/* 预设自带破限 / 后置指令 */}
           <div className="p-3 rounded-2xl bg-white/70 border border-slate-200/70 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -1279,17 +1092,6 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               />
             )}
           </div>
-
-          {state && (
-            <button
-              type="button"
-              onClick={() => setShowPromptInspector(true)}
-              className="w-full py-2 rounded-xl border border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-700 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span>预览{previewMode === 'novel' ? '小说模式' : '微信模式'}完整提示词组装与 Token 估算</span>
-            </button>
-          )}
         </div>
 
         {/* SillyTavern 快捷指令 (Quick Replies) & 正则替换脚本 (Regex) */}
@@ -1580,50 +1382,6 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
           保存设置
         </button>
       </div>
-
-      {/* Prompt 组装预览弹窗 */}
-      {showPromptInspector && promptPreview && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-sm flex items-center justify-center p-4"
-          onClick={() => setShowPromptInspector(false)}
-        >
-          <div
-            className="w-full max-w-md max-h-[82vh] bg-white/95 backdrop-blur-xl rounded-3xl p-4 shadow-2xl flex flex-col space-y-3 border border-white"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <div>
-                <h3 className="font-bold text-sm text-slate-800">
-                  Prompt 组装检查器 · {previewMode === 'novel' ? '小说模式' : '微信模式'}
-                </h3>
-                <div className="text-[11px] text-slate-500">
-                  预估消耗: <span className="font-mono font-bold text-indigo-600">~{promptPreview.estimatedTokens}</span> tokens · 命中世界书: {promptPreview.matchedWorldBookTitles.length} 条
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowPromptInspector(false)}
-                className="p-1.5 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto space-y-2 text-[11px] font-mono">
-              {promptPreview.messagesToSend.map((m, idx) => (
-                <div key={idx} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                  <div className="text-[10px] font-bold uppercase text-indigo-600">
-                    [{m.role}]
-                  </div>
-                  <div className="whitespace-pre-wrap text-slate-700 leading-relaxed break-words">
-                    {m.content}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

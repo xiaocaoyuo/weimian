@@ -544,6 +544,95 @@ export const defaultMoments: MomentPost[] = [];
 
 export const defaultInitialMessages: Message[] = [];
 
+export function getChinaDateKey(ts = Date.now()): string {
+  const cn = new Date(ts + 8 * 3600 * 1000);
+  const y = cn.getUTCFullYear();
+  const m = String(cn.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(cn.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function createDefaultLingqiantongState(nowTs = Date.now()): NonNullable<AppState['lingqiantong']> {
+  return {
+    balance: 0,
+    annualYieldPct: 2.18,
+    selectedProductId: 'lqt_yuebao_a',
+    totalEarnings: 0,
+    yesterdayEarnings: 0,
+    lastSettledDate: getChinaDateKey(nowTs),
+    transactions: [],
+  };
+}
+
+export function settleLingqiantongYield(
+  raw: AppState['lingqiantong'] | undefined,
+  nowTs = Date.now()
+): { next: NonNullable<AppState['lingqiantong']>; creditedAmount: number; daysSettled: number } {
+  const base = raw ? { ...createDefaultLingqiantongState(nowTs), ...raw } : createDefaultLingqiantongState(nowTs);
+  const todayKey = getChinaDateKey(nowTs);
+  const lastKey = base.lastSettledDate || todayKey;
+
+  if (base.balance <= 0 || base.annualYieldPct <= 0) {
+    if (lastKey !== todayKey) {
+      return {
+        next: { ...base, yesterdayEarnings: 0, lastSettledDate: todayKey },
+        creditedAmount: 0,
+        daysSettled: 0,
+      };
+    }
+    return { next: base, creditedAmount: 0, daysSettled: 0 };
+  }
+
+  const lastMs = Date.parse(`${lastKey}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayKey}T00:00:00Z`);
+  const elapsedDays = Number.isFinite(lastMs) && Number.isFinite(todayMs)
+    ? Math.max(0, Math.min(365, Math.floor((todayMs - lastMs) / 86400000)))
+    : 0;
+
+  if (elapsedDays <= 0) {
+    return { next: base, creditedAmount: 0, daysSettled: 0 };
+  }
+
+  let runningBalance = base.balance;
+  let runningTotal = base.totalEarnings;
+  let lastDayYield = 0;
+  let creditedSum = 0;
+  const addedTxs = [...(base.transactions || [])];
+
+  for (let i = 0; i < elapsedDays; i++) {
+    const dailyYield = Math.floor(runningBalance * (base.annualYieldPct / 100 / 365) * 100) / 100;
+    if (dailyYield >= 0.01) {
+      runningBalance = Math.round((runningBalance + dailyYield) * 100) / 100;
+      runningTotal = Math.round((runningTotal + dailyYield) * 100) / 100;
+      creditedSum = Math.round((creditedSum + dailyYield) * 100) / 100;
+      lastDayYield = dailyYield;
+      const dayTs = (Number.isFinite(lastMs) ? lastMs + (i + 1) * 86400000 : nowTs) - 8 * 3600 * 1000 + 3600 * 1000;
+      addedTxs.unshift({
+        id: `lqt_yield_${dayTs}_${i}`,
+        title: `每日收益入账 (${base.annualYieldPct.toFixed(2)}%)`,
+        amount: dailyYield,
+        timestamp: dayTs,
+        type: 'yield',
+      });
+    } else {
+      lastDayYield = 0;
+    }
+  }
+
+  return {
+    next: {
+      ...base,
+      balance: runningBalance,
+      totalEarnings: runningTotal,
+      yesterdayEarnings: lastDayYield,
+      lastSettledDate: todayKey,
+      transactions: addedTxs.slice(0, 120),
+    },
+    creditedAmount: creditedSum,
+    daysSettled: elapsedDays,
+  };
+}
+
 export function getDefaultState(): AppState {
   const cachedBootSplash = readBootSplashFastCache();
   const cachedTheme = readThemeFastCache();
@@ -579,6 +668,7 @@ export function getDefaultState(): AppState {
         type: 'recharge',
       },
     ],
+    lingqiantong: createDefaultLingqiantongState(),
     callRecords: [],
     favorites: [],
     migratedCleanPresetsV1: true,
@@ -824,6 +914,10 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
     musicPlaylist: Array.isArray(parsed.musicPlaylist) ? (parsed.musicPlaylist as AppState['musicPlaylist']) : [],
     walletBalance: Number.isFinite(Number(parsed.walletBalance)) ? Number(parsed.walletBalance) : 888.88,
     walletTransactions: Array.isArray(parsed.walletTransactions) ? (parsed.walletTransactions as AppState['walletTransactions']) : [],
+    lingqiantong:
+      parsed.lingqiantong && typeof parsed.lingqiantong === 'object'
+        ? settleLingqiantongYield(parsed.lingqiantong as AppState['lingqiantong']).next
+        : createDefaultLingqiantongState(),
     callRecords: Array.isArray(parsed.callRecords) ? (parsed.callRecords as AppState['callRecords']) : [],
     favorites: sanitizeMessagesList(parsed.favorites),
     kugouAuth: parsed.kugouAuth && typeof parsed.kugouAuth === 'object' ? (parsed.kugouAuth as AppState['kugouAuth']) : undefined,
@@ -1216,62 +1310,100 @@ export async function clearAllAppStorage(): Promise<void> {
 /**
  * 压缩用户上传的本地图片，防止大体积 Data URL 撑爆 localStorage 配额
  */
-export function compressImageFile(file: File, maxDim = 1080, quality = 0.84): Promise<string> {
-  return new Promise((resolve, reject) => {
+export async function compressImageFile(file: File, maxDim = 1080, quality = 0.84): Promise<string> {
+  const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('读取图片失败'));
     reader.onload = ev => {
-      const rawDataUrl = String(ev.target?.result || '');
-      if (!rawDataUrl) {
-        reject(new Error('图片数据为空'));
-        return;
-      }
-      const isGif = file.type === 'image/gif' || rawDataUrl.startsWith('data:image/gif');
-      const isJpeg = file.type === 'image/jpeg' || rawDataUrl.startsWith('data:image/jpeg');
-      // 动图 GIF 或足够小的纯 JPEG 直接保留；PNG / WebP 统一重编码为白底 JPEG 以避免透明通道变黑框或视觉接口拒收 WebP
-      if (isGif || (isJpeg && rawDataUrl.length <= 220 * 1024)) {
-        resolve(rawDataUrl);
-        return;
-      }
-      const img = new Image();
-      img.onload = async () => {
-        try {
-          if (typeof img.decode === 'function') {
-            await img.decode().catch(() => {});
-          }
-          let w = img.naturalWidth || img.width;
-          let h = img.naturalHeight || img.height;
-          if (!w || !h) {
-            resolve(rawDataUrl);
-            return;
-          }
-          if (w > maxDim || h > maxDim) {
-            const ratio = Math.min(maxDim / w, maxDim / h);
-            w = Math.max(1, Math.round(w * ratio));
-            h = Math.max(1, Math.round(h * ratio));
-          }
-          const canvas = document.createElement('canvas');
-          canvas.width = w;
-          canvas.height = h;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(rawDataUrl);
-            return;
-          }
-          // 关键：先铺白底再绘制图片，防止 PNG/WebP 透明区域或 Android WebView Canvas 初始化出现纯黑底
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(img, 0, 0, w, h);
-          const compressed = canvas.toDataURL('image/jpeg', quality);
-          resolve(compressed.startsWith('data:image/jpeg') ? compressed : rawDataUrl);
-        } catch {
-          resolve(rawDataUrl);
-        }
-      };
-      img.onerror = () => resolve(rawDataUrl);
-      img.src = rawDataUrl;
+      const val = String(ev.target?.result || '');
+      if (!val) reject(new Error('图片数据为空'));
+      else resolve(val);
     };
     reader.readAsDataURL(file);
+  });
+
+  const isGif = file.type === 'image/gif' || rawDataUrl.startsWith('data:image/gif');
+  const isJpeg = file.type === 'image/jpeg' || rawDataUrl.startsWith('data:image/jpeg');
+  if (isGif || (isJpeg && rawDataUrl.length <= 220 * 1024)) {
+    return rawDataUrl;
+  }
+
+  // 优先使用 createImageBitmap，确保像素在首次绘制到 Canvas 前已完成完整解码（彻底消除首次上传左上角白/黑块与裁切问题）
+  if (typeof createImageBitmap === 'function') {
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      let w = bitmap.width;
+      let h = bitmap.height;
+      if (w > 0 && h > 0) {
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(bitmap, 0, 0, w, h);
+          const compressed = canvas.toDataURL('image/jpeg', quality);
+          if (compressed.startsWith('data:image/jpeg') && compressed.length > 64) {
+            return compressed;
+          }
+        }
+      }
+    } catch {
+      // fall back to Image path
+    } finally {
+      try {
+        bitmap?.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return await new Promise<string>(resolve => {
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode().catch(() => {});
+        }
+        await new Promise<void>(r => requestAnimationFrame(() => r()));
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(rawDataUrl);
+          return;
+        }
+        if (w > maxDim || h > maxDim) {
+          const ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawDataUrl);
+          return;
+        }
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL('image/jpeg', quality);
+        resolve(compressed.startsWith('data:image/jpeg') ? compressed : rawDataUrl);
+      } catch {
+        resolve(rawDataUrl);
+      }
+    };
+    img.onerror = () => resolve(rawDataUrl);
+    img.src = rawDataUrl;
   });
 }
 

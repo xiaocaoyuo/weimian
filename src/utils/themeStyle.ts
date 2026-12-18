@@ -138,6 +138,19 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
+  {
+    id: 'homeLongPressMenu',
+    group: 'home',
+    label: '首页 · 长按弹出框',
+    desc: '长按未眠首页会话弹出的置顶、清空、不显示操作菜单框',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 16,
+    maxPaddingY: 16,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
   // 第2张：通讯录页
   {
     id: 'contactsTopBar',
@@ -558,6 +571,58 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBgColor: '#0f172a',
     defaultBorderColor: '#ffffff',
   },
+  {
+    id: 'chatLocationModal',
+    group: 'chat',
+    label: '弹框 · 定位与导航',
+    desc: '发送定位、实时定位预览与高德导航弹窗外框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatWeatherModal',
+    group: 'chat',
+    label: '弹框 · 天气查询',
+    desc: '搜索并发送城市实时天气弹窗外框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatMusicModal',
+    group: 'chat',
+    label: '弹框 · 一起听音乐',
+    desc: '点开一起听歌搜索与歌单弹窗外框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'chatCallLogModal',
+    group: 'chat',
+    label: '弹框 · 通话内容记录',
+    desc: '语音与视频通话结束后的历史对话内容大框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
 ];
 
 export const THEME_COMPONENT_META_MAP: Record<ThemeComponentId, ThemeComponentMeta> = THEME_COMPONENT_META.reduce(
@@ -647,6 +712,18 @@ export function getComponentSeed(
         radiusPx: 18,
         paddingX: 14,
         paddingY: 12,
+      };
+    case 'homeLongPressMenu':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: t.pureTransparent ? 0.16 : Math.max(0.9, glassOpacity),
+        blurPx: t.pureTransparent ? 8 : Math.max(18, glassBlur),
+        borderColor: bubbleBorder.hex,
+        borderOpacity: Math.max(0.6, bubbleBorder.alpha),
+        radiusPx: 18,
+        paddingX: 8,
+        paddingY: 8,
+        textColor: t.titleColor || '#1e293b',
       };
     case 'contactsGroupCard':
       return {
@@ -875,6 +952,21 @@ export function getComponentSeed(
         paddingY: 6,
         textColor: '#ffffff',
       };
+    case 'chatLocationModal':
+    case 'chatWeatherModal':
+    case 'chatMusicModal':
+    case 'chatCallLogModal':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: t.pureTransparent ? 0.22 : Math.max(0.9, glassOpacity),
+        blurPx: t.pureTransparent ? 10 : Math.max(18, glassBlur),
+        borderColor: '#ffffff',
+        borderOpacity: Math.max(0.6, bubbleBorder.alpha),
+        radiusPx: 26,
+        paddingX: 16,
+        paddingY: 16,
+        textColor: t.titleColor || '#1e293b',
+      };
   }
 }
 
@@ -974,6 +1066,21 @@ export function applyPresetToAllComponents(
         bgOpacity: preset === 'pure_transparent' ? 0.84 : preset === 'frosted_light' ? 0.88 : 0.92,
         blurPx: 14,
         borderOpacity: 0.2,
+      };
+      continue;
+    }
+    if (
+      meta.id === 'homeLongPressMenu' ||
+      meta.id === 'chatLocationModal' ||
+      meta.id === 'chatWeatherModal' ||
+      meta.id === 'chatMusicModal' ||
+      meta.id === 'chatCallLogModal'
+    ) {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgOpacity: preset === 'pure_transparent' ? 0.22 : preset === 'frosted_light' ? 0.56 : 0.9,
+        blurPx: preset === 'pure_transparent' ? 8 : 18,
+        borderOpacity: 0.58,
       };
       continue;
     }

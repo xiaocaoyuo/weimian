@@ -66,6 +66,7 @@ export interface CharacterCard {
   enableAmap?: boolean; // 是否允许该角色接入高德地图规划行程与导航
   jailbreakPrompt?: string; // 角色专属破限指令（可与全局破限同时生效）
   autoSummaryLastMsgTs?: number; // 自动总结进长期记忆的最后消息时间戳
+  hiddenOnHome?: boolean; // 在未眠首页临时隐藏，不删角色也不清空记录；发收新消息后自动恢复显示
 }
 
 export interface GroupChat {
@@ -184,6 +185,7 @@ export interface Message {
   callType?: 'voice' | 'video';
   callDurationSeconds?: number;
   callStatus?: 'completed' | 'missed' | 'rejected';
+  callTranscript?: { speaker: 'user' | 'character'; text: string }[];
   locationData?: {
     name: string;
     address?: string;
@@ -549,6 +551,7 @@ export type ThemeComponentId =
   | 'homeTopBar'
   | 'homeSearchBox'
   | 'homeSessionCard'
+  | 'homeLongPressMenu'
   // 第2张：通讯录页
   | 'contactsTopBar'
   | 'contactsSearchBox'
@@ -573,7 +576,7 @@ export type ThemeComponentId =
   | 'meApiVoiceItem'
   | 'meLogsItem'
   | 'meOtherItem'
-  // 第6张：聊天详情页
+  // 第6张：聊天详情页与弹框
   | 'chatHeaderBar'
   | 'chatMessageArea'
   | 'chatUserBubble'
@@ -584,7 +587,11 @@ export type ThemeComponentId =
   | 'chatWeatherCard'
   | 'chatInputBar'
   | 'chatToolboxPanel'
-  | 'chatContextMenu';
+  | 'chatContextMenu'
+  | 'chatLocationModal'
+  | 'chatWeatherModal'
+  | 'chatMusicModal'
+  | 'chatCallLogModal';
 
 export interface ComponentBoxStyle {
   bgColor?: string;
@@ -635,7 +642,33 @@ export interface WalletTransaction {
   title: string;
   amount: number;
   timestamp: number;
-  type: 'transfer_out' | 'transfer_in' | 'red_packet_out' | 'red_packet_in' | 'recharge';
+  type:
+    | 'transfer_out'
+    | 'transfer_in'
+    | 'red_packet_out'
+    | 'red_packet_in'
+    | 'recharge'
+    | 'lingqiantong_in'
+    | 'lingqiantong_out'
+    | 'lingqiantong_yield';
+}
+
+export interface LingqiantongTransaction {
+  id: string;
+  title: string;
+  amount: number;
+  timestamp: number;
+  type: 'deposit' | 'withdraw' | 'yield';
+}
+
+export interface LingqiantongState {
+  balance: number;
+  annualYieldPct: number;
+  selectedProductId: string;
+  totalEarnings: number;
+  yesterdayEarnings: number;
+  lastSettledDate: string; // YYYY-MM-DD (UTC+8)
+  transactions: LingqiantongTransaction[];
 }
 
 export interface CallRecord {
@@ -647,6 +680,7 @@ export interface CallRecord {
   timestamp: number;
   status: 'completed' | 'missed' | 'rejected';
   outcomeReason?: 'user_cancelled' | 'char_rejected' | 'no_answer';
+  transcript?: { speaker: 'user' | 'character'; text: string }[];
 }
 
 export interface WorkbenchItem {
@@ -713,6 +747,7 @@ export interface AppState {
   bootSplash?: BootSplashConfig;
   walletBalance: number;
   walletTransactions: WalletTransaction[];
+  lingqiantong?: LingqiantongState;
   callRecords: CallRecord[];
   favorites: Message[];
   chatBackground?: string;

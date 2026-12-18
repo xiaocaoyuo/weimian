@@ -1,9 +1,10 @@
 import React from 'react';
-import { KugouAuthState, MusicTrack } from '../types';
+import { KugouAuthState, MusicTrack, ThemeColors } from '../types';
 import {
   X, Search, Music, Play, Pause, Plus, Trash2,
   Loader2, Disc3, Flame, Link as LinkIcon, QrCode, KeyRound, LogOut, CheckCircle2
 } from 'lucide-react';
+import { resolveComponentStyle } from '../utils/themeStyle';
 
 interface Props {
   characterName: string;
@@ -11,6 +12,7 @@ interface Props {
   currentTrack: MusicTrack | null;
   isPlaying: boolean;
   kugouAuth?: KugouAuthState;
+  theme?: ThemeColors;
   onUpdateKugouAuth: (auth?: KugouAuthState) => void;
   onPlayTrack: (track: MusicTrack, announceInChat?: boolean) => void;
   onAddToPlaylist: (track: MusicTrack) => void;
@@ -24,12 +26,14 @@ export const MusicModal: React.FC<Props> = ({
   currentTrack,
   isPlaying,
   kugouAuth,
+  theme,
   onUpdateKugouAuth,
   onPlayTrack,
   onAddToPlaylist,
   onRemoveFromPlaylist,
   onClose,
 }) => {
+  const modalTheme = resolveComponentStyle(theme, 'chatMusicModal');
   const [tab, setTab] = React.useState<'hot' | 'search' | 'playlist' | 'kugou' | 'custom'>('hot');
   const [platform, setPlatform] = React.useState<'all' | 'netease' | 'kugou'>('all');
   const [query, setQuery] = React.useState('');
@@ -333,7 +337,13 @@ export const MusicModal: React.FC<Props> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/55 backdrop-blur-sm select-none">
-      <div className="w-full max-w-md bg-white/95 backdrop-blur-xl rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[86vh] border border-white">
+      <div
+        className="w-full max-w-md shadow-2xl overflow-hidden flex flex-col max-h-[86vh]"
+        style={{
+          ...modalTheme.surfaceStyle,
+          color: modalTheme.textColor,
+        }}
+      >
         {/* 头部 */}
         <div className="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">

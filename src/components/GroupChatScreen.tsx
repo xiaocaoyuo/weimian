@@ -1,4 +1,5 @@
 import React from 'react';
+import { createPortal } from 'react-dom';
 import {
   AppState, Message, MessageQuote, CharacterCard, GroupChat, WorkbenchItem
 } from '../types';
@@ -7,7 +8,7 @@ import {
   Users, ChevronLeft, Bookmark, Copy, Trash2, Reply, Star, RefreshCw,
   AlertCircle, Volume2, RotateCcw, CheckCircle2, FileText, Square,
   Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages, BookOpen,
-  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun
+  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun, Download
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import {
@@ -15,7 +16,8 @@ import {
   pickGroupResponders, generateGroupMemberReply, sendChatMessage, stripBracketedDescriptions,
   isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags,
   searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, AmapPlaceResult,
-  queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl
+  queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
+  splitReplyIntoBubbles, openAmapApp
 } from '../utils/ai';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
@@ -26,7 +28,7 @@ import {
   resolveRedPacketCardStyle,
   resolveTransferCardStyle,
 } from '../utils/themeStyle';
-import { copyTextToClipboard, showAppToast } from '../utils/deviceTransfer';
+import { copyTextToClipboard, saveExportFile, showAppToast } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
 
 interface SpeechRecognitionAlternativeLike {
@@ -180,6 +182,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   const [selectTextModalContent, setSelectTextModalContent] = React.useState<string | null>(null);
   const selectTextAreaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const [previewImage, setPreviewImage] = React.useState<string | null>(null);
+  const [previewImageLoaded, setPreviewImageLoaded] = React.useState(false);
   const [apiFallbackNotice, setApiFallbackNotice] = React.useState<string | null>(null);
   const [playingVoiceId, setPlayingVoiceId] = React.useState<string | null>(null);
   const [playingSingId, setPlayingSingId] = React.useState<string | null>(null);
@@ -223,7 +226,17 @@ export const GroupChatScreen: React.FC<Props> = ({
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const imageInputRef = React.useRef<HTMLInputElement | null>(null);
   const memeFileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const inputRef = React.useRef<HTMLTextAreaElement | null>(null);
+
+  React.useEffect(() => {
+    setPreviewImageLoaded(false);
+  }, [previewImage]);
+
+  React.useEffect(() => {
+    if (inputText === '' && inputRef.current) {
+      inputRef.current.style.height = 'auto';
+    }
+  }, [inputText]);
 
   // 双击头像拍一拍
   const lastAvatarTapRef = React.useRef<{ id: string; ts: number }>({ id: '', ts: 0 });
@@ -353,15 +366,18 @@ export const GroupChatScreen: React.FC<Props> = ({
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, member);
-          msgs.push({
-            id: `${prefix}${now}_${Math.random().toString(36).slice(2, 6)}`,
-            ...senderMeta,
-            sender: 'character',
-            type: 'text',
-            content: cleanText,
-            thoughtContent,
-            timestamp: now,
-            attachedWorkbenchIds: artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+          const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          segments.forEach((seg, segIdx) => {
+            msgs.push({
+              id: `${prefix}${now}_${segIdx}_${Math.random().toString(36).slice(2, 6)}`,
+              ...senderMeta,
+              sender: 'character',
+              type: 'text',
+              content: seg,
+              thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              timestamp: now + msgs.length,
+              attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
+            });
           });
         }
       }
@@ -1437,6 +1453,8 @@ export const GroupChatScreen: React.FC<Props> = ({
   const locationCardStyle = resolveComponentStyle(theme, 'chatLocationCard');
   const weatherCardStyle = resolveComponentStyle(theme, 'chatWeatherCard');
   const contextMenuStyle = resolveComponentStyle(theme, 'chatContextMenu');
+  const locationModalStyle = resolveComponentStyle(theme, 'chatLocationModal');
+  const weatherModalStyle = resolveComponentStyle(theme, 'chatWeatherModal');
   const inputBarStyle = resolveComponentStyle(theme, 'chatInputBar');
   const toolboxStyle = resolveComponentStyle(theme, 'chatToolboxPanel');
 
@@ -2484,16 +2502,17 @@ export const GroupChatScreen: React.FC<Props> = ({
                       >
                         <span className="opacity-65 shrink-0">位置卡片</span>
                         {!multiSelectMode && (
-                          <a
-                            href={amapHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              openAmapApp(amapHref);
+                            }}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                           >
                             <span>高德地图打开</span>
                             <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                          </button>
                         )}
                       </div>
                     </div>
@@ -2575,16 +2594,17 @@ export const GroupChatScreen: React.FC<Props> = ({
                       >
                         <span className="opacity-65 shrink-0">高德行程导航</span>
                         {!multiSelectMode && (
-                          <a
-                            href={amapNavHref}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            onClick={e => e.stopPropagation()}
-                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0"
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              openAmapApp(amapNavHref);
+                            }}
+                            className="text-sky-600 hover:text-sky-700 font-semibold inline-flex items-center gap-0.5 shrink-0 cursor-pointer"
                           >
                             <span>高德导航</span>
                             <ExternalLink className="w-2.5 h-2.5" />
-                          </a>
+                          </button>
                         )}
                       </div>
                     </div>
@@ -2973,9 +2993,9 @@ export const GroupChatScreen: React.FC<Props> = ({
               <Mic className="w-4 h-4 stroke-[1.8]" />
             </button>
 
-            <input
+            <textarea
               ref={inputRef}
-              type="text"
+              rows={1}
               value={inputText}
               onFocus={() => {
                 setToolboxOpen(false);
@@ -2983,18 +3003,17 @@ export const GroupChatScreen: React.FC<Props> = ({
               }}
               onChange={e => {
                 setInputText(e.target.value);
+                e.target.style.height = 'auto';
+                e.target.style.height = `${Math.min(112, e.target.scrollHeight)}px`;
                 if (toolboxOpen) setToolboxOpen(false);
                 if (emojiDrawerOpen) setEmojiDrawerOpen(false);
-              }}
-              onKeyDown={e => {
-                if (e.key === 'Enter') handleSendText();
               }}
               placeholder={
                 isNovelMode
                   ? `在「${group.name}」续写群像剧情或对话，可 @成员...`
                   : `在「${group.name}」发消息，可 @成员...`
               }
-              className="weimian-input flex-1 min-h-8 text-[13px] outline-none transition-all"
+              className="weimian-input flex-1 min-h-8 max-h-28 overflow-y-auto resize-none leading-snug text-[13px] outline-none transition-all"
               style={{
                 ...inputBarStyle.boxStyle,
                 color: inputBarStyle.textColor,
@@ -3676,25 +3695,30 @@ export const GroupChatScreen: React.FC<Props> = ({
         );
       })()}
 
-      {/* 群聊发送定位弹窗 */}
+      {/* 群聊发送定位弹窗（支持 chatLocationModal 自定义美化） */}
       {amapLocationModalOpen && (
         <div
           onClick={() => setAmapLocationModalOpen(false)}
           className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
         >
           <div
+            data-ui-component="chatLocationModal"
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col overflow-hidden"
+            style={{
+              ...locationModalStyle.surfaceStyle,
+              color: locationModalStyle.textColor,
+            }}
           >
             <div className="flex items-center justify-between">
-              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+              <div className="text-sm font-bold flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-emerald-600" />
                 <span>发送定位到群聊</span>
               </div>
               <button
                 type="button"
                 onClick={() => setAmapLocationModalOpen(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3785,25 +3809,30 @@ export const GroupChatScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 群聊实时查天气弹窗 */}
+      {/* 群聊实时查天气弹窗（支持 chatWeatherModal 自定义美化） */}
       {weatherModalOpen && (
         <div
           onClick={() => setWeatherModalOpen(false)}
           className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-3 sm:p-4"
         >
           <div
+            data-ui-component="chatWeatherModal"
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-white p-4 shadow-2xl border border-slate-100 space-y-3 max-h-[82vh] flex flex-col"
+            className="w-full max-w-sm shadow-2xl space-y-3 max-h-[82vh] flex flex-col"
+            style={{
+              ...weatherModalStyle.surfaceStyle,
+              color: weatherModalStyle.textColor,
+            }}
           >
             <div className="flex items-center justify-between">
-              <div className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+              <div className="text-sm font-bold flex items-center gap-1.5">
                 <CloudSun className="w-4 h-4 text-sky-600" />
                 <span>实时天气查询</span>
               </div>
               <button
                 type="button"
                 onClick={() => setWeatherModalOpen(false)}
-                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                className="p-1.5 rounded-full opacity-60 hover:opacity-100 hover:bg-black/5 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -3903,15 +3932,54 @@ export const GroupChatScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 大图预览 */}
-      {previewImage && (
-        <div
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-4 cursor-pointer"
-        >
-          <img src={previewImage} alt="Large preview" className="max-w-full max-h-[85vh] object-contain rounded-2xl shadow-2xl" />
-        </div>
-      )}
+      {/* 大图预览（Portal 至 body，避免被父级 transform 裁切至左上角） */}
+      {previewImage &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            onClick={() => setPreviewImage(null)}
+            className="fixed inset-0 z-[9999] bg-black/92 flex flex-col items-center justify-center p-4 cursor-pointer"
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="absolute top-4 right-4 z-10 flex items-center gap-2"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  const extMatch = previewImage.match(/^data:image\/([a-zA-Z0-9+]+);/);
+                  const ext = extMatch ? (extMatch[1] === 'jpeg' ? 'jpg' : extMatch[1]) : 'png';
+                  void saveExportFile({
+                    filename: `weimian_group_image_${Date.now()}.${ext}`,
+                    dataUrl: previewImage,
+                    mimeType: ext === 'jpg' ? 'image/jpeg' : `image/${ext}`,
+                  });
+                }}
+                className="px-3 py-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-medium flex items-center gap-1.5 backdrop-blur-md cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>保存图片</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewImage(null)}
+                className="w-9 h-9 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center backdrop-blur-md cursor-pointer"
+                title="关闭大图"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={previewImage}
+              alt="Large preview"
+              onLoad={() => setPreviewImageLoaded(true)}
+              className={`max-w-[94vw] max-h-[82vh] w-auto h-auto object-contain rounded-2xl shadow-2xl transition-opacity duration-200 ${
+                previewImageLoaded ? 'opacity-100' : 'opacity-95'
+              }`}
+            />
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

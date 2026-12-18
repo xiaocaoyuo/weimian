@@ -648,19 +648,19 @@ const WEIMIAN_TUTORIAL_TOPICS: { pattern: RegExp; title: string; guide: string }
     pattern: /(采样|温度|破限|预设|小说模式|微信模式|截断|max.?token)/i,
     title: '采样预设、破限与双模式',
     guide:
-      '1. 进入「我」→「对话预设（酒馆预设）」，可统一配置微信预设、小说预设与全局预设（含采样参数、核心规则、破限与 Prompt 编排），也支持导入 SillyTavern 预设 JSON 与保存自定义方案。\n2. 微信模式主打真人短句口语，小说模式适合长段沉浸描写；在单角色右上角「…」里可随时切换该角色的聊天模式。',
+      '1. 进入「我」→「预设和破限」，可统一配置微信预设、小说预设与全局预设（含采样参数、核心规则与破限），「我」→「Prompt 编排器」可单独编排微信与小说两栏提示词模块。也支持导入 SillyTavern 预设 JSON 与保存自定义方案。\n2. 微信模式主打真人短句口语，小说模式适合长段沉浸描写；在单角色右上角「…」里可随时切换该角色的聊天模式。',
   },
   {
     pattern: /(主动|发消息|推送|定时|寂寞|思念)/i,
     title: '不定时主动发消息',
     guide:
-      '1. 在「接口与语音配置」或设置里打开「允许角色不定时主动发消息」，并设置大致触发间隔（如 5 分钟或 30 分钟）。\n2. 开启后只要你在 24 小时内有过互动，角色就会在后台按当前真实时段给你主动发一条问候或分享近况。',
+      '1. 在「接口与语音配置」或设置里打开「允许角色不定时主动发消息」，并填写触发时间间隔（分钟）。\n2. 开启后只要你在 24 小时内有过互动，角色就会在后台按当前真实时段给你主动发一条问候或分享近况。',
   },
   {
     pattern: /(角色|人设|记忆|群聊|朋友圈|通话|红包|转账|工作台|材料库|生图|画图|备份|导出|导入)/i,
     title: '角色卡、记忆与互动功能',
     guide:
-      '1. 「通讯录」或消息页点右上角「+」可新建角色或拉群聊，每个角色与另一位角色的聊天记录、长期记忆完全隔离。\n2. 点聊天输入框右侧「+」可发红包、转账、照片、位置、拍一拍或发起语音/视频通话；让角色“画一张…”或“发张自拍”会自动弹出确认提示词生图。\n3. 「备份中心」支持把全部聊天记录、人设、世界书与外观主题一键导出/恢复 JSON，也支持导入 SillyTavern 角色卡。',
+      '1. 「通讯录」或消息页点右上角「+」可新建角色或拉群聊，每个角色与另一位角色的聊天记录、长期记忆完全隔离。\n2. 点聊天输入框右侧「+」可发红包、转账、照片、位置、拍一拍或发起语音/视频通话；让角色“画一张…”或“发张自拍”会自动弹出确认提示词生图。\n3. 「备份中心」支持把全部聊天记录、人设、世界书与外观主题一键导出/恢复 JSON，也支持导入角色卡。',
   },
 ];
 
@@ -669,9 +669,9 @@ const WEIMIAN_CORE_TUTORIAL_SUMMARY = [
   '- 接口与预设：「设置 → 接口与语音配置」填 Base URL 与 Key → 拉取模型；底部可填名称点「存为预设」长期保存。',
   '- 外观与纯透明：「我 → 外观与桌面美化」支持 5 个界面（私聊/消息/通讯录/朋友圈/我的）实时预览及壁纸缩略图预览，调完必须点「确认应用」才生效。',
   '- 角色与隔离：「通讯录」可编辑「人设」、专属语音与语种；各角色记忆与对话严格隔离。',
-  '- 世界书与采样：「我 → 世界书」支持条目折叠/展开；「对话预设（酒馆预设）」把采样、核心规则与破限合并管理，支持新建、命名、切换、覆盖与删除。',
+  '- 世界书与预设：「我 → 世界书」支持条目折叠/展开；「预设和破限」把采样、核心规则与破限合并管理，支持新建、命名、切换、覆盖与删除。',
   '- 语音TTS：选好男/女声音色后确保「自定义语音 ID」为空；「语音与唱歌引擎」支持唱歌。',
-  '- 主动发消息/库/备份：打开主动消息开关后会按时间间隔定时触发；聊到做组件/换肤才会写入库；「备份中心」支持导入导出 JSON 与酒馆角色卡。',
+  '- 主动发消息/库/备份：打开主动消息开关后会按时间间隔定时触发；聊到做组件/换肤才会写入库；「备份中心」支持导入导出 JSON 与角色卡。',
 ].join('\n');
 
 export function detectWorkbenchOrCodeIntent(userText: string): boolean {
@@ -878,7 +878,8 @@ export function buildPromptContext(
         m.type === 'sing' ||
         m.type === 'location' ||
         m.type === 'amap_route' ||
-        m.type === 'weather')
+        m.type === 'weather' ||
+        m.type === 'call_log')
   );
   const lastMsgTs = charMessages.length > 0 ? charMessages[charMessages.length - 1].timestamp : undefined;
   const realTimeStr = isRealTimeScoped ? getRealTimeContextString(lastMsgTs) : '';
@@ -1169,6 +1170,17 @@ export function buildPromptContext(
       content = wd
         ? `[实时天气] ${wd.city}：${wd.condition} ${wd.tempC}°C${typeof wd.tempMin === 'number' && typeof wd.tempMax === 'number' ? `（${wd.tempMin}~${wd.tempMax}°C）` : ''}`
         : `[天气卡片] ${m.content}`;
+    }
+    if (m.type === 'call_log') {
+      const turns = m.callTranscript || [];
+      if (turns.length > 0) {
+        const lines = turns
+          .map(t => `${t.speaker === 'user' ? userName : charName}: ${t.text}`)
+          .join('\n');
+        content = `[${m.callType === 'video' ? '视频通话内容记录' : '语音通话内容记录'}（${m.content}）：\n${lines}]`;
+      } else {
+        content = `[通话状态] ${m.content}`;
+      }
     }
 
     return {
@@ -1498,7 +1510,7 @@ export function generateLocalReplyDetailed(
       reply = `【未眠教程 · ${matchedTutorial.title}】\n${matchedTutorial.guide}\n\n还想了解其他设置，直接问我（比如“怎么调纯透明”、“怎么建采样预设”、“怎么选男声音色”）就行~`;
     } else {
       thoughtHint = '作为「未眠」APP 内置小助手，展示完整教程目录与功能测试指令';
-      reply = `欢迎来到「未眠」！我是内置教程与功能测试小助手~你可以随时这样问我或测试：\n\n📖【内置教程直达】（直接回复关键词即可看详细步骤）\n· 怎么连 API / 存预设？\n· 怎么调纯透明与桌面美化？\n· 怎么改角色人设与 TTS 男声女声音色？\n· 怎么用世界书与对话预设（酒馆预设）？\n· 怎么开不定时主动发消息 / 备份导入？\n\n🧪【一键功能测试】\n发“发语音 / 唱首歌 / 发红包 / 转点钱 / 发朋友圈 / 拍一拍 / 写个倒计时 / 换套粉色主题”我都能当场演示给你看！ [POKE] [MEME:收到收到]`;
+      reply = `欢迎来到「未眠」！我是内置教程与功能测试小助手~你可以随时这样问我或测试：\n\n📖【内置教程直达】（直接回复关键词即可看详细步骤）\n· 怎么连 API / 存预设？\n· 怎么调纯透明与桌面美化？\n· 怎么改角色人设与 TTS 男声女声音色？\n· 怎么用世界书与预设和破限？\n· 怎么开不定时主动发消息 / 备份导入？\n\n🧪【一键功能测试】\n发“发语音 / 唱首歌 / 发红包 / 转点钱 / 发朋友圈 / 拍一拍 / 写个倒计时 / 换套粉色主题”我都能当场演示给你看！ [POKE] [MEME:收到收到]`;
     }
   } else if (matchedTutorial && /(怎么|如何|教程|在哪|设置|步骤|为什么|不行|失效)/.test(text)) {
     thoughtHint = `为玩家详细讲解「未眠」APP 的${matchedTutorial.title}`;
@@ -1775,7 +1787,180 @@ function extractOpenAiContentString(rawContent: unknown): string {
   return '';
 }
 
-async function performLlmRequestDetailed(
+function parseLlmRawPayload(
+  rawText: string,
+  apiType: ApiProviderType
+): { replyText: string; collectedThoughts: string[]; truncated: boolean } {
+  const cleanedRaw = String(rawText || '').replace(/^\uFEFF/, '').trim();
+  const collectedThoughts: string[] = [];
+  let replyText = '';
+  let truncated = false;
+
+  if (!cleanedRaw) {
+    return { replyText: '', collectedThoughts, truncated: false };
+  }
+
+  // 1) 兼容公益站 / 中转站强制返回的 SSE (text/event-stream) 流式文本
+  const lines = cleanedRaw.split(/\r?\n/);
+  const dataLines = lines.filter(l => /^data:/i.test(l.trim()));
+  if (dataLines.length > 0 && !cleanedRaw.startsWith('{') && !cleanedRaw.startsWith('[')) {
+    let sseReply = '';
+    let sseThought = '';
+    let sseJsonFallback = '';
+    for (const rawLine of dataLines) {
+      const payloadStr = rawLine.trim().replace(/^data:\s*/i, '').trim();
+      if (!payloadStr || payloadStr === '[DONE]') continue;
+      let chunk: Record<string, unknown> | null = null;
+      try {
+        chunk = JSON.parse(payloadStr) as Record<string, unknown>;
+      } catch {
+        // 某些非标准流式接口直接返回纯文本片段
+        if (!payloadStr.startsWith('{') && !payloadStr.startsWith('[')) {
+          sseReply += payloadStr;
+        }
+        continue;
+      }
+      if (!chunk || typeof chunk !== 'object') continue;
+
+      const choices = Array.isArray(chunk.choices) ? (chunk.choices as Record<string, unknown>[]) : [];
+      const firstChoice = choices[0];
+      if (firstChoice) {
+        const finish = String(firstChoice.finish_reason || '').toLowerCase();
+        if (finish === 'length' || finish === 'max_tokens') truncated = true;
+        const delta = (firstChoice.delta && typeof firstChoice.delta === 'object'
+          ? (firstChoice.delta as Record<string, unknown>)
+          : null);
+        const msg = (firstChoice.message && typeof firstChoice.message === 'object'
+          ? (firstChoice.message as Record<string, unknown>)
+          : null);
+
+        const dReason = delta?.reasoning_content ?? delta?.reasoning ?? delta?.thinking;
+        if (typeof dReason === 'string') sseThought += dReason;
+        const mReason = msg?.reasoning_content ?? msg?.reasoning ?? msg?.thinking;
+        if (typeof mReason === 'string' && !sseThought) sseThought = mReason;
+
+        const dContent = extractOpenAiContentString(delta?.content);
+        if (dContent) sseReply += dContent;
+        else if (typeof delta?.text === 'string') sseReply += delta.text;
+
+        const mContent = extractOpenAiContentString(msg?.content);
+        if (mContent && !sseReply) sseJsonFallback = mContent;
+        else if (typeof firstChoice.text === 'string' && !dContent) sseReply += firstChoice.text;
+      } else if (chunk.type === 'content_block_delta' && chunk.delta && typeof chunk.delta === 'object') {
+        const delta = chunk.delta as Record<string, unknown>;
+        if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+          sseThought += delta.thinking;
+        } else if (typeof delta.text === 'string') {
+          sseReply += delta.text;
+        }
+      } else if (Array.isArray(chunk.candidates)) {
+        const cand = chunk.candidates[0] as { finishReason?: string; content?: { parts?: Array<{ thought?: boolean; text?: string }> } } | undefined;
+        if (cand?.finishReason === 'MAX_TOKENS') truncated = true;
+        for (const p of cand?.content?.parts || []) {
+          if (p?.thought && p.text) sseThought += p.text;
+          else if (!p?.thought && p.text) sseReply += p.text;
+        }
+      } else if (chunk.message && typeof chunk.message === 'object') {
+        const msg = chunk.message as Record<string, unknown>;
+        const c = extractOpenAiContentString(msg.content);
+        if (c) sseReply += c;
+      } else if (typeof chunk.response === 'string') {
+        sseReply += chunk.response;
+      }
+    }
+
+    if (sseThought.trim()) collectedThoughts.push(sseThought.trim());
+    replyText = (sseReply || sseJsonFallback).trim();
+    return { replyText, collectedThoughts, truncated };
+  }
+
+  // 2) 标准 JSON 解析（兼容多层 data 包装与非标准中转字段）
+  let data: Record<string, unknown> | null = null;
+  try {
+    const parsed = JSON.parse(cleanedRaw);
+    if (parsed && typeof parsed === 'object') {
+      const top = parsed as Record<string, unknown>;
+      // 部分公益站包装 { code: 0, data: { choices: [...] } }
+      data =
+        !top.choices &&
+        !top.candidates &&
+        !Array.isArray(top.content) &&
+        top.data &&
+        typeof top.data === 'object' &&
+        !Array.isArray(top.data)
+          ? (top.data as Record<string, unknown>)
+          : top;
+    }
+  } catch {
+    // 非 JSON 纯文本兜底
+    if (cleanedRaw && !/^</.test(cleanedRaw)) {
+      replyText = cleanedRaw;
+    }
+    return { replyText, collectedThoughts, truncated };
+  }
+
+  if (!data) {
+    return { replyText: '', collectedThoughts, truncated };
+  }
+
+  const contentArr = Array.isArray(data.content) ? (data.content as Array<{ type?: string; text?: string; thinking?: string }>) : null;
+  if ((apiType === 'claude' || (contentArr && !data.choices)) && contentArr) {
+    truncated = data.stop_reason === 'max_tokens';
+    contentArr.forEach(b => {
+      if (b?.type === 'thinking' && b.thinking) collectedThoughts.push(b.thinking.trim());
+      if (b?.type === 'text' && b.text) replyText += (replyText ? '\n' : '') + b.text.trim();
+    });
+    if (!replyText) replyText = contentArr[0]?.text?.trim() || '';
+  } else if (Array.isArray(data.candidates)) {
+    const firstCand = data.candidates[0] as {
+      finishReason?: string;
+      content?: { parts?: Array<{ thought?: boolean; text?: string }> };
+    } | undefined;
+    truncated = firstCand?.finishReason === 'MAX_TOKENS';
+    const parts = firstCand?.content?.parts || [];
+    parts.forEach(p => {
+      if (p?.thought && p.text) collectedThoughts.push(p.text.trim());
+      else if (!p?.thought && p.text) replyText += (replyText ? '\n' : '') + p.text.trim();
+    });
+    if (!replyText) replyText = firstCand?.content?.parts?.[0]?.text?.trim() || '';
+  } else {
+    const choices = Array.isArray(data.choices) ? (data.choices as Array<Record<string, unknown>>) : [];
+    const firstChoice = choices[0];
+    const finishReason = String(firstChoice?.finish_reason || '').toLowerCase();
+    truncated = finishReason === 'length' || finishReason === 'max_tokens';
+    const msg = (firstChoice?.message && typeof firstChoice.message === 'object'
+      ? (firstChoice.message as Record<string, unknown>)
+      : undefined);
+    const delta = (firstChoice?.delta && typeof firstChoice.delta === 'object'
+      ? (firstChoice.delta as Record<string, unknown>)
+      : undefined);
+    const topMsg = (data.message && typeof data.message === 'object'
+      ? (data.message as Record<string, unknown>)
+      : undefined);
+    const reasoning =
+      msg?.reasoning_content ||
+      msg?.reasoning ||
+      delta?.reasoning_content ||
+      topMsg?.thinking ||
+      '';
+    if (typeof reasoning === 'string' && reasoning.trim()) {
+      collectedThoughts.push(reasoning.trim());
+    }
+    replyText =
+      extractOpenAiContentString(msg?.content).trim() ||
+      extractOpenAiContentString(delta?.content).trim() ||
+      extractOpenAiContentString(topMsg?.content).trim() ||
+      (typeof firstChoice?.text === 'string' ? firstChoice.text.trim() : '') ||
+      (typeof data.output_text === 'string' ? data.output_text.trim() : '') ||
+      (typeof data.response === 'string' ? data.response.trim() : '') ||
+      (typeof data.result === 'string' ? data.result.trim() : '') ||
+      (typeof data.content === 'string' ? data.content.trim() : '');
+  }
+
+  return { replyText, collectedThoughts, truncated };
+}
+
+async function performLlmRequestOnce(
   endpoint: string,
   apiType: ApiProviderType,
   model: string,
@@ -1888,6 +2073,7 @@ async function performLlmRequestDetailed(
       bodyObj = {
         model: model || 'deepseek-chat',
         messages,
+        stream: false,
         temperature: params.temperature ?? 0.75,
         top_p: params.topP ?? 0.9,
         max_tokens: params.maxTokens || 2048,
@@ -1926,44 +2112,14 @@ async function performLlmRequestDetailed(
       }
       const errMsg = `[HTTP ${res.status}] ${parsedErr.slice(0, 240)}`;
       recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, errMsg);
-      addLog('error', 'LLM', `模型请求失败 (${model || apiType})`, `${fetchUrl}\n${errMsg}`);
       throw new Error(errMsg);
     }
 
-    const data = await res.json();
-    let replyText = '';
-    const collectedThoughts: string[] = [];
-    let truncated = false;
-
-    if (apiType === 'claude' || (Array.isArray(data.content) && !data.choices)) {
-      truncated = data.stop_reason === 'max_tokens';
-      const blocks = Array.isArray(data.content) ? data.content : [];
-      blocks.forEach((b: { type?: string; text?: string; thinking?: string }) => {
-        if (b?.type === 'thinking' && b.thinking) collectedThoughts.push(b.thinking.trim());
-        if (b?.type === 'text' && b.text && !replyText) replyText = b.text.trim();
-      });
-      if (!replyText) replyText = data.content?.[0]?.text?.trim() || '';
-    } else if (data.candidates) {
-      truncated = data.candidates?.[0]?.finishReason === 'MAX_TOKENS';
-      const parts = data.candidates?.[0]?.content?.parts || [];
-      parts.forEach((p: { thought?: boolean; text?: string }) => {
-        if (p?.thought && p.text) collectedThoughts.push(p.text.trim());
-        else if (!p?.thought && p.text) replyText += (replyText ? '\n' : '') + p.text.trim();
-      });
-      if (!replyText) replyText = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || '';
-    } else {
-      const finishReason = String(data.choices?.[0]?.finish_reason || '').toLowerCase();
-      truncated = finishReason === 'length' || finishReason === 'max_tokens';
-      const msg = data.choices?.[0]?.message;
-      const reasoning = msg?.reasoning_content || msg?.reasoning || data.message?.thinking || '';
-      if (typeof reasoning === 'string' && reasoning.trim()) {
-        collectedThoughts.push(reasoning.trim());
-      }
-      replyText =
-        extractOpenAiContentString(msg?.content).trim() ||
-        extractOpenAiContentString(data.message?.content).trim() ||
-        (typeof data.choices?.[0]?.text === 'string' ? data.choices[0].text.trim() : '');
-    }
+    const rawText = await res.text();
+    const parsed = parseLlmRawPayload(rawText, apiType);
+    let replyText = parsed.replyText;
+    const collectedThoughts = [...parsed.collectedThoughts];
+    const truncated = parsed.truncated;
 
     // 捕获各类思考链标签（<think> / <thought> / <thinking> / <cot> 等），并剥离 <type>non</type> 等预设控制标签
     if (replyText) {
@@ -1983,7 +2139,6 @@ async function performLlmRequestDetailed(
         return { text: '', thoughtContent, truncated, hadOnlyThought: true };
       }
       recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, '模型返回内容为空或格式不匹配');
-      addLog('error', 'LLM', '模型返回内容为空或格式不匹配', data);
       throw new Error('模型返回内容为空或格式不匹配');
     }
 
@@ -1993,11 +2148,54 @@ async function performLlmRequestDetailed(
   } catch (err) {
     clearTimeout(timeoutId);
     const errMsg = err instanceof Error ? err.message : String(err);
+    const isAbort = err instanceof Error && err.name === 'AbortError';
     if (!errMsg.includes('HTTP ') && !errMsg.includes('模型返回内容为空')) {
-      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, errMsg);
+      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, isAbort ? '请求超时' : errMsg);
     }
-    addLog('error', 'LLM', `接口调用异常 (${model || apiType})`, err);
     throw err;
+  }
+}
+
+async function performLlmRequestDetailed(
+  endpoint: string,
+  apiType: ApiProviderType,
+  model: string,
+  apiKey: string,
+  messages: LlmMessage[],
+  params: {
+    temperature: number;
+    topP?: number;
+    topK?: number;
+    repetitionPenalty?: number;
+    frequencyPenalty?: number;
+    presencePenalty?: number;
+    maxTokens?: number;
+    stripThoughtTags?: boolean;
+    allowThoughtOnly?: boolean;
+  },
+  timeoutMs: number
+): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
+  try {
+    return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
+  } catch (firstErr) {
+    const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    const shouldRetry =
+      firstMsg.includes('模型返回内容为空') ||
+      /HTTP (502|503|504|429)/i.test(firstMsg) ||
+      /Failed to fetch|NetworkError|Load failed|AbortError|timed out/i.test(firstMsg);
+    if (shouldRetry) {
+      addLog('warn', 'LLM', `公益站/中转波动，正在自动重试 (${model || apiType})`, firstMsg);
+      await new Promise(r => setTimeout(r, 650));
+      try {
+        return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
+      } catch (retryErr) {
+        const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+        addLog('warn', 'LLM', `重试后仍未收到完整回复 (${model || apiType})`, retryMsg);
+        throw retryErr;
+      }
+    }
+    addLog('warn', 'LLM', `模型请求未成功 (${model || apiType})`, firstMsg);
+    throw firstErr;
   }
 }
 
@@ -2238,7 +2436,7 @@ export async function sendChatMessage(
         apiConfig.apiKey,
         multimodalMessages,
         baseParams,
-        32000
+        65000
       );
       const replyData = await stitchContinuationIfTruncated(rawReplyData, multimodalMessages);
       return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
@@ -2256,7 +2454,7 @@ export async function sendChatMessage(
       apiConfig.apiKey,
       messagesToSend,
       baseParams,
-      32000
+      65000
     );
     const replyData = await stitchContinuationIfTruncated(rawReplyData, messagesToSend);
     return { text: finalizeReplyText(replyData.text), thoughtContent: replyData.thoughtContent, source: 'api' };
@@ -3022,18 +3220,98 @@ export function buildBaiduMapDirectionUrl(rd: NonNullable<Message['routeData']>)
   };
 }
 
+function isAppleMobileDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+/**
+ * 将单次模型回复按换行拆分为多条连续聊天气泡（小说模式与含代码块/歌单的回复除外）
+ */
+export function splitReplyIntoBubbles(rawText: string): string[] {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return [];
+  if (/```[\s\S]*```/.test(trimmed)) {
+    return [trimmed];
+  }
+  const parts = trimmed
+    .split(/\r?\n+/)
+    .map(p => p.trim())
+    .filter(Boolean);
+  return parts.length > 0 ? parts : [trimmed];
+}
+
+export function openAmapApp(schemeUrl: string): void {
+  if (typeof window === 'undefined' || !schemeUrl) return;
+  window.location.href = schemeUrl;
+}
+
 export function buildAmapMarkerUrl(loc: NonNullable<Message['locationData']>): string {
-  return loc.lng && loc.lat
-    ? `https://uri.amap.com/marker?position=${loc.lng},${loc.lat}&name=${encodeURIComponent(loc.name)}`
-    : `https://uri.amap.com/search?query=${encodeURIComponent(loc.name)}`;
+  const isIos = isAppleMobileDevice();
+  const poiName = encodeURIComponent(loc.name || '目的地');
+  if (loc.lng !== undefined && loc.lat !== undefined && Number.isFinite(loc.lng) && Number.isFinite(loc.lat)) {
+    return isIos
+      ? `iosamap://viewMap?sourceApplication=weimian&poiname=${poiName}&lat=${loc.lat}&lon=${loc.lng}&dev=0`
+      : `androidamap://viewMap?sourceApplication=weimian&poiname=${poiName}&lat=${loc.lat}&lon=${loc.lng}&dev=0`;
+  }
+  return isIos
+    ? `iosamap://poi?sourceApplication=weimian&name=${poiName}&dev=0`
+    : `androidamap://poi?sourceApplication=weimian&keywords=${poiName}&dev=0`;
 }
 
 export function buildAmapDirectionUrl(rd: NonNullable<Message['routeData']>): string {
-  const navMode = rd.mode === 'walking' ? 'walk' : rd.mode === 'transit' ? 'bus' : 'car';
-  const destParam = rd.destCoord ? `${rd.destCoord},${encodeURIComponent(rd.destination)}` : encodeURIComponent(rd.destination);
-  return rd.destCoord
-    ? `https://uri.amap.com/navigation?to=${destParam}&mode=${navMode}&coordinate=gaode`
-    : `https://uri.amap.com/search?query=${encodeURIComponent(rd.destination)}`;
+  const isIos = isAppleMobileDevice();
+  const modeCode = rd.mode === 'walking' ? '2' : rd.mode === 'transit' ? '1' : '0';
+  const origSplit = rd.originCoord ? rd.originCoord.split(',').map(Number) : null;
+  const destSplit = rd.destCoord ? rd.destCoord.split(',').map(Number) : null;
+  const hasOriginCoord = Boolean(origSplit && origSplit.length === 2 && Number.isFinite(origSplit[0]) && Number.isFinite(origSplit[1]));
+  const hasDestCoord = Boolean(destSplit && destSplit.length === 2 && Number.isFinite(destSplit[0]) && Number.isFinite(destSplit[1]));
+
+  if (hasDestCoord) {
+    const sname = encodeURIComponent(rd.origin || '我的位置');
+    const dname = encodeURIComponent(rd.destination || '目的地');
+    if (isIos) {
+      return (
+        `iosamap://path?sourceApplication=weimian` +
+        `${hasOriginCoord ? `&slat=${origSplit![1]}&slon=${origSplit![0]}` : ''}&sname=${sname}` +
+        `&dlat=${destSplit![1]}&dlon=${destSplit![0]}&dname=${dname}&dev=0&t=${modeCode}`
+      );
+    }
+    return (
+      `androidamap://route/plan/?sourceApplication=weimian` +
+      `${hasOriginCoord ? `&slat=${origSplit![1]}&slon=${origSplit![0]}` : ''}&sname=${sname}` +
+      `&dlat=${destSplit![1]}&dlon=${destSplit![0]}&dname=${dname}&dev=0&t=${modeCode}`
+    );
+  }
+  const destKeyword = encodeURIComponent(rd.destination || rd.title || '目的地');
+  return isIos
+    ? `iosamap://poi?sourceApplication=weimian&name=${destKeyword}&dev=0`
+    : `androidamap://poi?sourceApplication=weimian&keywords=${destKeyword}&dev=0`;
+}
+
+export async function reverseGeocodeAmap(
+  amapKey: string,
+  lng: number,
+  lat: number
+): Promise<{ name: string; address: string; city?: string; lng: number; lat: number } | null> {
+  try {
+    const res = await fetch('/api/place/regeo', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ key: (amapKey || '').trim(), lng, lat }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) return null;
+    return {
+      name: String(data.name || '我的实时位置'),
+      address: String(data.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`),
+      city: typeof data.city === 'string' ? data.city : '',
+      lng: Number.isFinite(Number(data.lng)) ? Number(data.lng) : lng,
+      lat: Number.isFinite(Number(data.lat)) ? Number(data.lat) : lat,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export interface AmapPlaceResult {
@@ -3237,7 +3515,8 @@ export async function autoSummarizeConversationMemory(
         m.type === 'amap_route' ||
         m.type === 'sing' ||
         m.type === 'red_packet' ||
-        m.type === 'transfer')
+        m.type === 'transfer' ||
+        (m.type === 'call_log' && m.callTranscript && m.callTranscript.length > 0))
   );
   const windowSize = Math.max(8, state.apiConfig.contextWindowSize || 40);
   const keepRecentCount = Math.max(12, windowSize - 8);
@@ -3250,7 +3529,15 @@ export async function autoSummarizeConversationMemory(
 
   const userName = state.userProfile?.name || '玩家';
   const digestLines = unsummarized
-    .map(m => `${m.sender === 'user' ? userName : char.name}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 120)}`)
+    .map(m => {
+      if (m.type === 'call_log' && m.callTranscript?.length) {
+        const turnsSummary = m.callTranscript
+          .map(t => `${t.speaker === 'user' ? userName : char.name}:${t.text}`)
+          .join(' / ');
+        return `[通话内容(${m.content})] ${turnsSummary.slice(0, 180)}`;
+      }
+      return `${m.sender === 'user' ? userName : char.name}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 120)}`;
+    })
     .join('\n');
 
   const newLastMsgTs = unsummarized[unsummarized.length - 1].timestamp;
@@ -3926,23 +4213,28 @@ export function isTranslatableForeignText(
     .trim();
   if (!text) return false;
 
-  // 日语假名 / 韩文谚文 / 俄语西里尔字母
-  if (/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff]/.test(text)) {
+  // 若角色明确设为非简体中文语种（英语、粤语、繁体、德语、法语、日语、韩语、西语、俄语等），均开放翻译按钮
+  if (charLang && charLang !== 'auto' && charLang !== 'zh-CN') {
     return true;
   }
 
-  // 粤语高频方言字符
-  if (charLang === 'zh-HK' || /[嘅咗啲唔咩嘢喺冇係佢哋咁嗰睇傾搵啱俾]/.test(text)) {
+  // 日语假名 / 韩文谚文 / 俄语西里尔字母 / 阿拉伯语 / 泰语等非汉字文字
+  if (/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(text)) {
     return true;
   }
 
-  // 拉丁字母（英语、德语、法语、西班牙语等，含变音符号）
+  // 粤语高频方言字符 & 常见繁体字
+  if (/[嘅咗啲唔咩嘢喺冇係佢哋咁嗰睇傾搵啱俾邊個點解仲未邊度邊位靚仔靚女]/.test(text)) {
+    return true;
+  }
+
+  // 拉丁字母（英语、德语、法语、西班牙语等，含变音符号）——只要有完整外语单词即可翻译
   const latinMatches = text.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || [];
-  if (latinMatches.length === 0) return false;
-  const nonWsLen = text.replace(/\s+/g, '').length || 1;
-  const latinChars = latinMatches.join('').length;
-  const hasCjk = /[\u4e00-\u9fa5]/.test(text);
-  return !hasCjk || latinChars / nonWsLen >= 0.3;
+  if (latinMatches.length > 0) {
+    return true;
+  }
+
+  return false;
 }
 
 /**

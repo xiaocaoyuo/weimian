@@ -1,6 +1,6 @@
 import React from 'react';
 import { ApiConfig, AppState, UserProfile } from '../types';
-import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing } from 'lucide-react';
+import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing, Layers } from 'lucide-react';
 import { compressImageFile, dedupeWorldBookEntries } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
 import { resolveComponentStyle } from '../utils/themeStyle';
@@ -10,7 +10,7 @@ interface Props {
   state: AppState;
   onUpdateUserProfile: (profile: UserProfile) => void;
   onUpdateApiConfig: (partial: Partial<ApiConfig>) => void;
-  onOpenSettingsTab: (tab: 'character' | 'memory' | 'worldbook' | 'api' | 'sampling' | 'backup' | 'theme' | 'boot_splash' | 'wallet' | 'favorites' | 'workbench' | 'console') => void;
+  onOpenSettingsTab: (tab: 'character' | 'memory' | 'worldbook' | 'api' | 'sampling' | 'prompt_organizer' | 'backup' | 'theme' | 'boot_splash' | 'wallet' | 'favorites' | 'workbench' | 'console') => void;
 }
 
 export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdateApiConfig, onOpenSettingsTab }) => {
@@ -119,7 +119,7 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               <CreditCard className="w-4 h-4" />
             </div>
             <span className="text-[13px] font-medium" style={{ color: walletItemStyle.textColor }}>
-              服务与未眠钱包
+              服务与钱包
             </span>
           </div>
           <div className="flex items-center gap-1.5 text-xs font-mono" style={{ color: theme.subtitleColor }}>
@@ -322,7 +322,25 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
                 <Sliders className="w-4 h-4" />
               </div>
               <span className="text-[13px] font-medium" style={{ color: otherItemStyle.textColor }}>
-                对话预设（酒馆预设）
+                预设和破限
+              </span>
+            </div>
+            <ChevronRight className="w-4 h-4 opacity-50" style={{ color: theme.subtitleColor }} />
+          </button>
+
+          <button
+            type="button"
+            data-ui-component="meOtherItem"
+            onClick={() => onOpenSettingsTab('prompt_organizer')}
+            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
+            style={otherItemStyle.boxStyle}
+          >
+            <div className="flex items-center gap-3">
+              <div className="w-7 h-7 rounded-xl bg-indigo-500/12 text-indigo-600 flex items-center justify-center">
+                <Layers className="w-4 h-4" />
+              </div>
+              <span className="text-[13px] font-medium" style={{ color: otherItemStyle.textColor }}>
+                Prompt 编排器
               </span>
             </div>
             <ChevronRight className="w-4 h-4 opacity-50" style={{ color: theme.subtitleColor }} />
@@ -409,22 +427,22 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
             </div>
             {state.apiConfig.enableProactiveMessage && (
               <div className="flex items-center justify-between gap-2 pl-10 text-[11px]" style={{ color: theme.subtitleColor }}>
-                <span>平均间隔</span>
-                <div className="flex items-center gap-1">
-                  {[5, 15, 30, 60].map(mins => (
-                    <button
-                      key={mins}
-                      type="button"
-                      onClick={() => onUpdateApiConfig({ proactiveIntervalMinutes: mins })}
-                      className={`px-2 py-0.5 rounded-full border text-[10px] cursor-pointer transition-colors ${
-                        (state.apiConfig.proactiveIntervalMinutes || 15) === mins
-                          ? 'bg-emerald-500 text-white border-emerald-500'
-                          : 'border-white/60 bg-white/40 hover:bg-white/70'
-                      }`}
-                    >
-                      {mins}分钟
-                    </button>
-                  ))}
+                <span className="whitespace-nowrap shrink-0">时间间隔</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    step={1}
+                    value={state.apiConfig.proactiveIntervalMinutes || 15}
+                    onChange={e =>
+                      onUpdateApiConfig({
+                        proactiveIntervalMinutes: Math.max(1, Math.min(1440, Number(e.target.value) || 1)),
+                      })
+                    }
+                    className="w-18 px-2 py-1 rounded-xl border border-white/75 bg-white/75 text-xs font-mono text-center text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                  <span className="whitespace-nowrap">分钟</span>
                 </div>
               </div>
             )}
