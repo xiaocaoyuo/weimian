@@ -1,5 +1,4 @@
 import express from 'express';
-import { createServer as createViteServer } from 'vite';
 import { listVoices } from 'edge-tts-universal';
 import { createHash, randomBytes, randomInt } from 'crypto';
 import { createRequire } from 'module';
@@ -3808,6 +3807,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
   });
 
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -3817,13 +3817,21 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     const distDir = path.join(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(path.join(distDir, 'index.html'), err => {
+        if (err && !res.headersSent) {
+          console.error(`Failed to send ${path.join(distDir, 'index.html')}:`, err);
+          res.status(500).send('Frontend build missing. Ensure "npm run build" completed.');
+        }
+      });
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Server listening on http://0.0.0.0:${PORT} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);
   });
 }
 
-startServer();
+startServer().catch(err => {
+  console.error('Failed to start server:', err);
+  process.exit(1);
+});
