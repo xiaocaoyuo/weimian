@@ -112,6 +112,13 @@ export default function App() {
   const [lyricLines, setLyricLines] = React.useState<{ timeSec: number; text: string }[]>([]);
   const [currentLyricLine, setCurrentLyricLine] = React.useState('');
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
+  const hotChartTracksRef = React.useRef<MusicTrack[]>([]);
+  const hotChartPromiseRef = React.useRef<Promise<MusicTrack[]> | null>(null);
+  const handleHotTracksLoaded = React.useCallback((tracks: MusicTrack[]) => {
+    if (Array.isArray(tracks) && tracks.length > 0) {
+      hotChartTracksRef.current = tracks;
+    }
+  }, []);
 
   const activeCallRef = React.useRef(activeCall);
   activeCallRef.current = activeCall;
@@ -1562,12 +1569,52 @@ export default function App() {
     }
   };
 
+  const ensureHotChartTracks = async (): Promise<MusicTrack[]> => {
+    if (hotChartTracksRef.current.length > 0) {
+      return hotChartTracksRef.current;
+    }
+    if (!hotChartPromiseRef.current) {
+      hotChartPromiseRef.current = fetch('/api/music/hot?platform=netease')
+        .then(r => r.json())
+        .then(data => {
+          const tracks = Array.isArray(data?.tracks) ? (data.tracks as MusicTrack[]) : [];
+          if (tracks.length > 0) hotChartTracksRef.current = tracks;
+          return tracks;
+        })
+        .catch(() => [])
+        .finally(() => {
+          hotChartPromiseRef.current = null;
+        });
+    }
+    return hotChartPromiseRef.current;
+  };
+
   const handleStepMusic = (dir: -1 | 1) => {
-    const list = state.musicPlaylist || [];
-    if (list.length === 0) return;
-    const idx = currentTrack ? list.findIndex(t => t.id === currentTrack.id) : -1;
-    const nextIdx = idx === -1 ? 0 : (idx + dir + list.length) % list.length;
-    handlePlayTrack(list[nextIdx], false);
+    const playlist = stateRef.current.musicPlaylist || [];
+    const cur = currentTrack;
+    const inPlaylistIdx = cur ? playlist.findIndex(t => t.id === cur.id) : -1;
+
+    // 当前曲目在歌单中时，按歌单轮播
+    if (inPlaylistIdx !== -1 && playlist.length > 0) {
+      const nextIdx = (inPlaylistIdx + dir + playlist.length) % playlist.length;
+      handlePlayTrack(playlist[nextIdx], false);
+      return;
+    }
+
+    // 播放的不是歌单曲目时，自动轮播热歌榜的下一首/上一首
+    const stepFromHotList = (hotList: MusicTrack[]) => {
+      if (hotList.length === 0) return;
+      const hotIdx = cur ? hotList.findIndex(t => t.id === cur.id) : -1;
+      const nextIdx = hotIdx === -1 ? 0 : (hotIdx + dir + hotList.length) % hotList.length;
+      handlePlayTrack(hotList[nextIdx], false);
+    };
+
+    if (hotChartTracksRef.current.length > 0) {
+      stepFromHotList(hotChartTracksRef.current);
+      return;
+    }
+
+    void ensureHotChartTracks().then(stepFromHotList);
   };
 
   const handleCloseMusicPlayer = () => {
@@ -3206,6 +3253,7 @@ export default function App() {
               <CharacterListView
                 characters={visibleCharacters}
                 groups={state.groups || []}
+                messages={state.messages || []}
                 activeCharacterId={state.activeCharacterId}
                 activeGroupId={state.activeGroupId}
                 activeView={activeChatView}
@@ -3651,6 +3699,7 @@ export default function App() {
               musicPlaylist: (prev.musicPlaylist || []).filter(t => t.id !== trackId),
             }))
           }
+          onHotTracksLoaded={handleHotTracksLoaded}
           onClose={() => setMusicModalOpen(false)}
         />
       )}

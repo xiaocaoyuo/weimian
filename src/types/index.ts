@@ -807,6 +807,7 @@ export interface AppState {
   migratedCleanPresetsV1?: boolean;
   migratedContextDefaultV2?: boolean;
   migratedContextDefaultV3?: boolean;
+  migratedBuiltinGuQingzhouV1?: boolean;
 }
 
 export interface BackupExportSelection {

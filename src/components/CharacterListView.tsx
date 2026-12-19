@@ -1,5 +1,5 @@
 import React from 'react';
-import { CharacterCard, GroupChat, ThemeColors } from '../types';
+import { CharacterCard, GroupChat, Message, ThemeColors } from '../types';
 import {
   Plus, Search, Pin, Trash2, EyeOff,
   MessageSquareOff, UserPlus, X, AlertTriangle, Users
@@ -9,6 +9,7 @@ import { resolveComponentStyle } from '../utils/themeStyle';
 interface Props {
   characters: CharacterCard[];
   groups?: GroupChat[];
+  messages?: Message[];
   activeCharacterId: string;
   activeGroupId?: string;
   activeView?: 'list' | 'chat' | 'group';
@@ -39,9 +40,42 @@ interface PopoverAnchorPos {
   right: number;
 }
 
+function formatMessagePreview(msg: Message): string {
+  switch (msg.type) {
+    case 'image':
+      return '[图片]';
+    case 'voice':
+      return msg.content?.trim() ? `[语音] ${msg.content.trim()}` : '[语音]';
+    case 'red_packet':
+      return `[红包] ${msg.redPacketWish || msg.content || '恭喜发财，大吉大利'}`;
+    case 'transfer':
+      return `[转账] ¥${Number(msg.transferAmount || 0).toFixed(2)}`;
+    case 'location':
+      return `[位置] ${msg.locationData?.name || msg.content || '共享位置'}`;
+    case 'amap_route':
+      return `[路线] ${msg.routeData?.summary || msg.routeData?.destination || msg.content || '导航路线'}`;
+    case 'weather':
+      return `[天气] ${msg.weatherData?.city || msg.content || ''}`.trim();
+    case 'call_log':
+      return `[通话] ${msg.content || (msg.callType === 'video' ? '视频通话' : '语音通话')}`;
+    case 'sing':
+      return `[唱歌] ${msg.singTitle || msg.content || ''}`.trim();
+    case 'meme':
+      return msg.memeTag ? `[表情包] ${msg.memeTag}` : '[表情包]';
+    default: {
+      const cleaned = String(msg.content || '')
+        .replace(/<[^>]+>/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return cleaned || '';
+    }
+  }
+}
+
 export const CharacterListView: React.FC<Props> = ({
   characters,
   groups = [],
+  messages = [],
   activeCharacterId,
   activeGroupId,
   activeView,
@@ -79,6 +113,20 @@ export const CharacterListView: React.FC<Props> = ({
     [characters]
   );
 
+  const lastDialogByKey = React.useMemo(() => {
+    const map = new Map<string, { text: string; timestamp: number }>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m || m.sender === 'system') continue;
+      const key = m.groupId ? `group:${m.groupId}` : m.characterId ? `char:${m.characterId}` : '';
+      if (!key || map.has(key)) continue;
+      const text = formatMessagePreview(m);
+      if (!text) continue;
+      map.set(key, { text, timestamp: m.timestamp || 0 });
+    }
+    return map;
+  }, [messages]);
+
   const sortedItems = React.useMemo<UnifiedChatItem[]>(() => {
     const combined: UnifiedChatItem[] = [
       ...groups.map(g => ({ kind: 'group' as const, data: g })),
@@ -87,11 +135,19 @@ export const CharacterListView: React.FC<Props> = ({
     return combined.sort((a, b) => {
       if (a.data.isPinned && !b.data.isPinned) return -1;
       if (!a.data.isPinned && b.data.isPinned) return 1;
-      const timeA = a.data.lastMessageTime || (a.kind === 'group' ? a.data.createdAt : 0);
-      const timeB = b.data.lastMessageTime || (b.kind === 'group' ? b.data.createdAt : 0);
+      const keyA = a.kind === 'group' ? `group:${a.data.id}` : `char:${a.data.id}`;
+      const keyB = b.kind === 'group' ? `group:${b.data.id}` : `char:${b.data.id}`;
+      const timeA =
+        lastDialogByKey.get(keyA)?.timestamp ||
+        a.data.lastMessageTime ||
+        (a.kind === 'group' ? a.data.createdAt : 0);
+      const timeB =
+        lastDialogByKey.get(keyB)?.timestamp ||
+        b.data.lastMessageTime ||
+        (b.kind === 'group' ? b.data.createdAt : 0);
       return timeB - timeA;
     });
-  }, [homeVisibleCharacters, groups]);
+  }, [homeVisibleCharacters, groups, lastDialogByKey]);
 
   const filteredItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -99,13 +155,15 @@ export const CharacterListView: React.FC<Props> = ({
     return sortedItems.filter(item => {
       if (item.kind === 'char') {
         const c = item.data;
+        const preview = lastDialogByKey.get(`char:${c.id}`)?.text || c.lastMessage || '';
         return (
           (c.name || '').toLowerCase().includes(q) ||
           (c.personality || '').toLowerCase().includes(q) ||
-          (c.lastMessage || '').toLowerCase().includes(q)
+          preview.toLowerCase().includes(q)
         );
       }
       const g = item.data;
+      const preview = lastDialogByKey.get(`group:${g.id}`)?.text || g.lastMessage || '';
       const memberNames = g.memberIds
         .map(id => characters.find(c => c.id === id)?.name || '')
         .join(' ')
@@ -113,10 +171,10 @@ export const CharacterListView: React.FC<Props> = ({
       return (
         (g.name || '').toLowerCase().includes(q) ||
         memberNames.includes(q) ||
-        (g.lastMessage || '').toLowerCase().includes(q)
+        preview.toLowerCase().includes(q)
       );
     });
-  }, [sortedItems, searchQuery, characters]);
+  }, [sortedItems, searchQuery, characters, lastDialogByKey]);
 
   const formatTime = (ts?: number) => {
     if (!ts) return '';
@@ -381,12 +439,12 @@ export const CharacterListView: React.FC<Props> = ({
                         )}
                       </div>
                       <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: theme.subtitleColor }}>
-                        {formatTime(group.lastMessageTime || group.createdAt)}
+                        {formatTime(lastDialogByKey.get(`group:${group.id}`)?.timestamp || group.lastMessageTime || group.createdAt)}
                       </span>
                     </div>
 
                     <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
-                      {group.lastMessage || '点击进入群聊一起聊天...'}
+                      {lastDialogByKey.get(`group:${group.id}`)?.text || group.lastMessage || '点击进入群聊一起聊天...'}
                     </p>
                   </div>
                 </div>
@@ -452,7 +510,7 @@ export const CharacterListView: React.FC<Props> = ({
                       )}
                     </div>
                     <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: theme.subtitleColor }}>
-                      {formatTime(char.lastMessageTime)}
+                      {formatTime(lastDialogByKey.get(`char:${char.id}`)?.timestamp || char.lastMessageTime)}
                     </span>
                   </div>
 
@@ -465,7 +523,7 @@ export const CharacterListView: React.FC<Props> = ({
                     </p>
                   ) : (
                     <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
-                      {char.lastMessage || char.greeting || '点击进入聊天...'}
+                      {lastDialogByKey.get(`char:${char.id}`)?.text || char.lastMessage || char.greeting || '点击进入聊天...'}
                     </p>
                   )}
                 </div>

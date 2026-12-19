@@ -251,35 +251,40 @@ export function normalizeApiUrl(rawUrl: string, apiType: ApiProviderType = 'open
     url = 'https://' + url;
   }
   url = url.replace(/\/+$/, '');
+  // 去掉用户误粘贴的 /models 后缀或多余的 #
+  url = url.replace(/#.*$/, '').replace(/\/(v\d+(?:beta|alpha)?\/)?models$/i, (m, v) => (v ? `/${v.replace(/\/$/, '')}` : ''));
+
+  const hasVersionOrCompatSuffix = (u: string) =>
+    /\/(?:v\d+(?:beta|alpha)?(?:\/openai)?|openai|compatible-mode\/v\d+)$/i.test(u);
 
   if (apiType === 'claude') {
     if (url.endsWith('/messages')) return url;
-    if (url.endsWith('/v1')) return `${url}/messages`;
+    url = url.replace(/\/chat\/completions$/i, '');
+    if (hasVersionOrCompatSuffix(url)) return `${url}/messages`;
     return `${url}/v1/messages`;
   }
 
   if (apiType === 'gemini') {
     if (url.includes('/chat/completions') || url.includes(':generateContent')) return url;
-    if (url.includes('generativelanguage.googleapis.com')) {
+    if (url.includes('generativelanguage.googleapis.com') && !/\/openai$/i.test(url)) {
       return url;
     }
-    if (url.endsWith('/v1') || url.endsWith('/v1beta')) return `${url}/chat/completions`;
+    if (hasVersionOrCompatSuffix(url)) return `${url}/chat/completions`;
     return `${url}/v1/chat/completions`;
   }
 
   if (apiType === 'ollama') {
     if (url.endsWith('/api/chat') || url.endsWith('/chat/completions')) return url;
-    if (url.endsWith('/v1')) return `${url}/chat/completions`;
+    if (hasVersionOrCompatSuffix(url)) return `${url}/chat/completions`;
     return `${url}/v1/chat/completions`;
   }
 
-  if (!url.includes('/chat/completions')) {
-    if (url.endsWith('/v1')) {
-      return `${url}/chat/completions`;
-    }
-    return `${url}/v1/chat/completions`;
+  if (url.includes('/chat/completions')) return url;
+  url = url.replace(/\/messages$/i, '');
+  if (hasVersionOrCompatSuffix(url)) {
+    return `${url}/chat/completions`;
   }
-  return url;
+  return `${url}/v1/chat/completions`;
 }
 
 /**
@@ -291,16 +296,20 @@ export function deriveModelsUrl(rawUrl: string, apiType: ApiProviderType = 'open
   if (!url.startsWith('http://') && !url.startsWith('https://')) {
     url = 'https://' + url;
   }
-  url = url.replace(/\/+$/, '');
-  url = url.replace(/\/chat\/completions$/, '').replace(/\/messages$/, '');
+  url = url.replace(/#.*$/, '').replace(/\/+$/, '');
+  url = url
+    .replace(/\/chat\/completions$/i, '')
+    .replace(/\/messages$/i, '')
+    .replace(/\/api\/chat$/i, '')
+    .replace(/\/models$/i, '');
 
-  if (apiType === 'gemini' && url.includes('generativelanguage.googleapis.com')) {
+  if (apiType === 'gemini' && url.includes('generativelanguage.googleapis.com') && !/\/openai$/i.test(url)) {
     return 'https://generativelanguage.googleapis.com/v1beta/models';
   }
-  if (apiType === 'ollama' && !url.endsWith('/v1')) {
+  if (apiType === 'ollama' && !/\/v\d+$/i.test(url)) {
     return `${url}/api/tags`;
   }
-  if (url.endsWith('/v1') || url.endsWith('/v1beta')) {
+  if (/\/(?:v\d+(?:beta|alpha)?(?:\/openai)?|openai|compatible-mode\/v\d+)$/i.test(url)) {
     return `${url}/models`;
   }
   return `${url}/v1/models`;
@@ -335,7 +344,21 @@ export async function fetchAvailableModels(
       headers['Authorization'] = `Bearer ${apiKey.trim()}`;
     }
 
-    const res = await fetch(finalUrl, { method: 'GET', headers, signal: controller.signal });
+    let res = await fetch(finalUrl, { method: 'GET', headers, signal: controller.signal });
+
+    // 部分公益站/中转路径不带 /v1 或多带了一层 /v1，404 时自动尝试备选路径一次
+    if (res.status === 404 && !(apiType === 'gemini' && finalUrl.includes('generativelanguage.googleapis.com'))) {
+      const altUrl = finalUrl.includes('/v1/models')
+        ? finalUrl.replace(/\/v1\/models$/i, '/models')
+        : finalUrl.replace(/\/models$/i, '/v1/models');
+      if (altUrl !== finalUrl) {
+        const altRes = await fetch(altUrl, { method: 'GET', headers, signal: controller.signal }).catch(() => null);
+        if (altRes && altRes.ok) {
+          res = altRes;
+          finalUrl = altUrl;
+        }
+      }
+    }
     clearTimeout(timeoutId);
 
     if (!res.ok) {
@@ -2000,6 +2023,41 @@ function parseLlmRawPayload(
   return { replyText, collectedThoughts, truncated };
 }
 
+async function readResponseWithEarlySseDone(res: Response): Promise<string> {
+  const ct = (res.headers.get('content-type') || '').toLowerCase();
+  if (!ct.includes('text/event-stream') || !res.body || typeof res.body.getReader !== 'function') {
+    return await res.text();
+  }
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let full = '';
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        full += decoder.decode(value, { stream: true });
+        if (/(?:^|\n)\s*data:\s*\[DONE\]\s*(?:\r?\n|$)/.test(full)) {
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel error
+          }
+          break;
+        }
+      }
+    }
+    full += decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  return full;
+}
+
 async function performLlmRequestOnce(
   endpoint: string,
   apiType: ApiProviderType,
@@ -2017,20 +2075,29 @@ async function performLlmRequestOnce(
     stripThoughtTags?: boolean;
     allowThoughtOnly?: boolean;
   },
-  timeoutMs: number
+  timeoutMs: number,
+  overrideOpts?: { forceNonStream?: boolean; stripOptionalParams?: boolean }
 ): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
   const normalizedUrl = normalizeApiUrl(endpoint, apiType);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   const reqStart = Date.now();
+  const cleanKey = apiKey.trim();
+  const cleanModel = model.trim();
 
   try {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     let bodyObj: Record<string, unknown>;
     let fetchUrl = normalizedUrl;
+    const isNativeGemini =
+      apiType === 'gemini' &&
+      normalizedUrl.includes('generativelanguage.googleapis.com') &&
+      !normalizedUrl.includes('/chat/completions');
+    const useOpenAiCompatStream =
+      apiType !== 'claude' && !isNativeGemini && !overrideOpts?.forceNonStream;
 
     if (apiType === 'claude') {
-      if (apiKey) headers['x-api-key'] = apiKey.trim();
+      if (cleanKey) headers['x-api-key'] = cleanKey;
       headers['anthropic-version'] = '2023-06-01';
       const systemContent = messages
         .filter(m => m.role === 'system')
@@ -2055,27 +2122,23 @@ async function performLlmRequestOnce(
           return { role, content: parts };
         });
       bodyObj = {
-        model: model || 'claude-3-5-sonnet-20241022',
+        model: cleanModel || 'claude-3-5-sonnet-20241022',
         max_tokens: params.maxTokens || 2048,
         temperature: params.temperature ?? 0.75,
-        top_p: params.topP ?? 0.9,
         system: systemContent || undefined,
         messages: convMessages.length > 0 ? convMessages : [{ role: 'user', content: '你好' }],
       };
-      if (typeof params.topK === 'number' && params.topK > 0) {
-        bodyObj.top_k = params.topK;
+      if (!overrideOpts?.stripOptionalParams) {
+        if (typeof params.topP === 'number') bodyObj.top_p = params.topP;
+        if (typeof params.topK === 'number' && params.topK > 0) bodyObj.top_k = params.topK;
       }
-    } else if (
-      apiType === 'gemini' &&
-      normalizedUrl.includes('generativelanguage.googleapis.com') &&
-      !normalizedUrl.includes('/chat/completions')
-    ) {
-      const targetModel = model || 'gemini-2.0-flash';
+    } else if (isNativeGemini) {
+      const targetModel = (cleanModel || 'gemini-2.0-flash').replace(/^models\//i, '');
       if (!normalizedUrl.includes(':generateContent')) {
         fetchUrl = `https://generativelanguage.googleapis.com/v1beta/models/${targetModel}:generateContent`;
       }
-      if (apiKey) {
-        fetchUrl += `?key=${encodeURIComponent(apiKey.trim())}`;
+      if (cleanKey) {
+        fetchUrl += `?key=${encodeURIComponent(cleanKey)}`;
       }
       const systemText = messages
         .filter(m => m.role === 'system')
@@ -2107,28 +2170,36 @@ async function performLlmRequestOnce(
         },
       };
     } else {
-      if (apiKey) {
-        headers['Authorization'] = `Bearer ${apiKey.trim()}`;
+      if (cleanKey) {
+        headers['Authorization'] = `Bearer ${cleanKey}`;
       }
+      if (useOpenAiCompatStream) {
+        headers['Accept'] = 'text/event-stream, application/json';
+      }
+      const safeModel = cleanModel.replace(/^models\//i, '') || 'deepseek-chat';
       bodyObj = {
-        model: model || 'deepseek-chat',
+        model: safeModel,
         messages,
-        stream: false,
+        stream: useOpenAiCompatStream,
         temperature: params.temperature ?? 0.75,
-        top_p: params.topP ?? 0.9,
         max_tokens: params.maxTokens || 2048,
       };
-      if (typeof params.frequencyPenalty === 'number' && params.frequencyPenalty !== 0) {
-        bodyObj.frequency_penalty = params.frequencyPenalty;
-      }
-      if (typeof params.presencePenalty === 'number' && params.presencePenalty !== 0) {
-        bodyObj.presence_penalty = params.presencePenalty;
-      }
-      if (typeof params.repetitionPenalty === 'number' && params.repetitionPenalty !== 1) {
-        bodyObj.repetition_penalty = params.repetitionPenalty;
-      }
-      if (typeof params.topK === 'number' && params.topK > 0) {
-        bodyObj.top_k = params.topK;
+      if (!overrideOpts?.stripOptionalParams) {
+        if (typeof params.topP === 'number') {
+          bodyObj.top_p = params.topP;
+        }
+        if (typeof params.frequencyPenalty === 'number' && params.frequencyPenalty !== 0) {
+          bodyObj.frequency_penalty = params.frequencyPenalty;
+        }
+        if (typeof params.presencePenalty === 'number' && params.presencePenalty !== 0) {
+          bodyObj.presence_penalty = params.presencePenalty;
+        }
+        if (typeof params.repetitionPenalty === 'number' && params.repetitionPenalty !== 1) {
+          bodyObj.repetition_penalty = params.repetitionPenalty;
+        }
+        if (typeof params.topK === 'number' && params.topK > 0) {
+          bodyObj.top_k = params.topK;
+        }
       }
     }
 
@@ -2139,9 +2210,8 @@ async function performLlmRequestOnce(
       signal: controller.signal,
     });
 
-    clearTimeout(timeoutId);
-
     if (!res.ok) {
+      clearTimeout(timeoutId);
       const errText = await res.text();
       let parsedErr = errText;
       try {
@@ -2151,11 +2221,24 @@ async function performLlmRequestOnce(
         // keep raw
       }
       const errMsg = `[HTTP ${res.status}] ${parsedErr.slice(0, 240)}`;
-      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, errMsg);
+      // 若公益站/中转不支持 stream 或扩展采样参数（如 top_k/repetition_penalty/top_p），自动降级重发一次
+      if (
+        (res.status === 400 || res.status === 422) &&
+        !overrideOpts?.stripOptionalParams &&
+        /stream|top_k|repetition_penalty|frequency_penalty|presence_penalty|top_p|unsupported|unknown parameter|extra_forbidden|not supported/i.test(parsedErr)
+      ) {
+        addLog('warn', 'LLM', `接口不支持部分可选参数，自动精简参数重试 (${cleanModel || apiType})`, parsedErr.slice(0, 140));
+        return performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs, {
+          forceNonStream: /stream/i.test(parsedErr) || Boolean(overrideOpts?.forceNonStream),
+          stripOptionalParams: true,
+        });
+      }
+      recordModelCallStat(endpoint, cleanModel || apiType, false, Date.now() - reqStart, errMsg);
       throw new Error(errMsg);
     }
 
-    const rawText = await res.text();
+    const rawText = await readResponseWithEarlySseDone(res);
+    clearTimeout(timeoutId);
     const parsed = parseLlmRawPayload(rawText, apiType);
     let replyText = parsed.replyText;
     const collectedThoughts = [...parsed.collectedThoughts];
@@ -2178,19 +2261,19 @@ async function performLlmRequestOnce(
       if (params.allowThoughtOnly && thoughtContent) {
         return { text: '', thoughtContent, truncated, hadOnlyThought: true };
       }
-      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, '模型返回内容为空或格式不匹配');
+      recordModelCallStat(endpoint, cleanModel || apiType, false, Date.now() - reqStart, '模型返回内容为空或格式不匹配');
       throw new Error('模型返回内容为空或格式不匹配');
     }
 
-    recordModelCallStat(endpoint, model || apiType, true, Date.now() - reqStart);
-    addLog('info', 'LLM', `模型返回 (${model || apiType})${truncated ? ' [检测到截断]' : ''}`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
+    recordModelCallStat(endpoint, cleanModel || apiType, true, Date.now() - reqStart);
+    addLog('info', 'LLM', `模型返回 (${cleanModel || apiType})${truncated ? ' [检测到截断]' : ''}`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
     return { text: replyText, thoughtContent, truncated };
   } catch (err) {
     clearTimeout(timeoutId);
     const errMsg = err instanceof Error ? err.message : String(err);
     const isAbort = err instanceof Error && err.name === 'AbortError';
     if (!errMsg.includes('HTTP ') && !errMsg.includes('模型返回内容为空')) {
-      recordModelCallStat(endpoint, model || apiType, false, Date.now() - reqStart, isAbort ? '请求超时' : errMsg);
+      recordModelCallStat(endpoint, cleanModel || apiType, false, Date.now() - reqStart, isAbort ? '请求超时' : errMsg);
     }
     throw err;
   }
@@ -2214,20 +2297,22 @@ async function performLlmRequestDetailed(
     allowThoughtOnly?: boolean;
   },
   timeoutMs: number,
-  options?: { allowRetry?: boolean }
+  options?: { allowRetry?: boolean; retryOnTransient5xx?: boolean }
 ): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
   try {
     return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
   } catch (firstErr) {
     const firstMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    const isTransient5xx = /HTTP (502|503|504|429)/i.test(firstMsg);
     const shouldRetry =
-      Boolean(options?.allowRetry) &&
-      (firstMsg.includes('模型返回内容为空') ||
-        /HTTP (502|503|504|429)/i.test(firstMsg) ||
-        /Failed to fetch|NetworkError|Load failed|AbortError|timed out/i.test(firstMsg));
+      (Boolean(options?.retryOnTransient5xx) && isTransient5xx) ||
+      (Boolean(options?.allowRetry) &&
+        (firstMsg.includes('模型返回内容为空') ||
+          isTransient5xx ||
+          /Failed to fetch|NetworkError|Load failed|AbortError|timed out/i.test(firstMsg)));
     if (shouldRetry) {
       addLog('warn', 'LLM', `公益站/中转波动，正在自动重试 (${model || apiType})`, firstMsg);
-      await new Promise(r => setTimeout(r, 650));
+      await new Promise(r => setTimeout(r, isTransient5xx ? 900 : 650));
       try {
         return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
       } catch (retryErr) {
@@ -2369,8 +2454,8 @@ export async function sendChatMessage(
       : withoutAccidentalCode;
   };
 
-  // 和角色聊天时严格只调用一次 API 拿到整段回复（不自动续写/重试重复请求接口），前端按句号和换行符自动拆为 1~4 条气泡
-  const singleShotOptions = { allowRetry: false };
+  // 和角色聊天时成功即只调用一次 API（不因空回/超时重复请求），仅在 502/503/504/429 上游尚未生成内容时自动短重试 1 次
+  const singleShotOptions = { allowRetry: false, retryOnTransient5xx: true };
 
   // 若携带图片，自动标准化为高兼容 JPEG Data URL 后仅调用一次多模态接口；仅在该请求抛错时才回退纯文本
   if (options?.imageUrl) {
@@ -2396,7 +2481,7 @@ export async function sendChatMessage(
         apiConfig.apiKey,
         multimodalMessages,
         baseParams,
-        65000,
+        95000,
         singleShotOptions
       );
       return {
@@ -2418,7 +2503,7 @@ export async function sendChatMessage(
       apiConfig.apiKey,
       messagesToSend,
       baseParams,
-      65000,
+      95000,
       singleShotOptions
     );
     return {
@@ -2817,7 +2902,7 @@ export async function testApiConnection(
         { role: 'user', content: '你好，请用简短一句话打个招呼。' },
       ],
       { temperature, maxTokens: 80 },
-      14000
+      30000
     );
     return {
       success: true,

@@ -17,6 +17,7 @@ interface Props {
   onPlayTrack: (track: MusicTrack, announceInChat?: boolean) => void;
   onAddToPlaylist: (track: MusicTrack) => void;
   onRemoveFromPlaylist: (trackId: string) => void;
+  onHotTracksLoaded?: (tracks: MusicTrack[]) => void;
   onClose: () => void;
 }
 
@@ -31,6 +32,7 @@ export const MusicModal: React.FC<Props> = ({
   onPlayTrack,
   onAddToPlaylist,
   onRemoveFromPlaylist,
+  onHotTracksLoaded,
   onClose,
 }) => {
   const modalTheme = resolveComponentStyle(theme, 'chatMusicModal');
@@ -73,7 +75,11 @@ export const MusicModal: React.FC<Props> = ({
         const res = await fetch(`/api/music/hot?platform=${hotPlatform}`);
         const data = await res.json();
         if (!cancelled) {
-          setHotTracks(Array.isArray(data.tracks) ? data.tracks : []);
+          const tracks = Array.isArray(data.tracks) ? data.tracks : [];
+          setHotTracks(tracks);
+          if (hotPlatform === 'netease' && tracks.length > 0) {
+            onHotTracksLoaded?.(tracks);
+          }
         }
       } catch {
         if (!cancelled) {
@@ -87,7 +93,7 @@ export const MusicModal: React.FC<Props> = ({
     return () => {
       cancelled = true;
     };
-  }, [platform]);
+  }, [platform, onHotTracksLoaded]);
 
   // 酷狗扫码轮询
   React.useEffect(() => {
