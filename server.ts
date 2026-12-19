@@ -711,6 +711,16 @@ function extractMinimaxBaseHost(endpoint?: string): string {
 async function startServer() {
   const app = express();
 
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') return next();
+    const startMs = Date.now();
+    res.on('finish', () => {
+      const elapsed = Date.now() - startMs;
+      console.log(`[API] ${req.method} /api${req.path} -> ${res.statusCode} (${elapsed}ms)`);
+    });
+    next();
+  });
+
   const BACKUP_RELAY_TTL_MS = 15 * 60 * 1000;
   const BACKUP_RELAY_MAX_ITEMS = 12;
   const BACKUP_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -1536,13 +1546,20 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
   // 6. 语音识别 STT 代理 (OpenAI Whisper / Groq Whisper / SiliconFlow SenseVoice / 自定义兼容接口)
   app.post('/api/stt/transcribe', async (req, res) => {
     try {
-      const { audioBase64, mimeType, endpoint, apiKey, model } = req.body || {};
+      const { audioBase64, mimeType, endpoint, apiKey, model, language } = req.body || {};
       if (!audioBase64 || typeof audioBase64 !== 'string') {
         return res.status(400).json({ error: '缺少音频数据' });
       }
-      const targetEndpoint = String(endpoint || '').trim();
-      if (!targetEndpoint) {
+      const rawEndpoint = String(endpoint || '').trim();
+      if (!rawEndpoint) {
         return res.status(400).json({ error: '请先填写语音识别 API 地址' });
+      }
+      let targetEndpoint: string;
+      try {
+        targetEndpoint = await validateExternalImageEndpoint(rawEndpoint);
+      } catch (valErr: unknown) {
+        const msg = valErr instanceof Error ? valErr.message : String(valErr);
+        return res.status(400).json({ error: msg.replace(/画图接口/g, '语音识别接口') });
       }
 
       const rawBase64 = audioBase64.includes(',') ? audioBase64.split(',')[1] : audioBase64;
@@ -1561,8 +1578,14 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       const form = new FormData();
       const blob = new Blob([buf], { type: cleanMime });
       form.append('file', blob, `voice.${ext}`);
-      form.append('model', String(model || 'whisper-1').trim());
-      form.append('language', 'zh');
+      const cleanModel = String(model || '').trim();
+      if (cleanModel) {
+        form.append('model', cleanModel);
+      }
+      const cleanLang = String(language ?? '').trim();
+      if (cleanLang && cleanLang.toLowerCase() !== 'auto') {
+        form.append('language', cleanLang);
+      }
 
       const headers: Record<string, string> = {};
       if (apiKey && String(apiKey).trim()) {
@@ -1587,17 +1610,116 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         const errMsg =
           (data.error as { message?: string } | undefined)?.message ||
           String(data.message || rawText.slice(0, 180) || `HTTP ${apiRes.status}`);
+        console.warn(`[STT] transcribe failed (${apiRes.status}): ${errMsg}`);
         return res.status(apiRes.status).json({ error: `语音识别失败: ${errMsg}` });
       }
 
-      const transcript = String(data.text || rawText || '').trim();
+      const transcript = String(
+        data.text ||
+          data.transcript ||
+          (typeof data.result === 'string' ? data.result : '') ||
+          (rawText && !rawText.trim().startsWith('{') ? rawText : '')
+      ).trim();
       if (!transcript) {
         return res.status(500).json({ error: '语音识别返回为空' });
       }
+      console.log(`[STT] transcribed (${cleanModel || 'default'}, ${buf.length} bytes): ${transcript.slice(0, 80)}`);
       return res.json({ text: transcript });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
+      console.error(`[STT] transcribe error: ${msg}`);
       return res.status(500).json({ error: `语音识别请求异常: ${msg}` });
+    }
+  });
+
+  // 6.5 拉取语音识别 API 可用模型列表 (OpenAI-compatible /v1/models)
+  app.post('/api/stt/models', async (req, res) => {
+    try {
+      const { endpoint, apiKey } = req.body || {};
+      const rawEndpoint = String(endpoint || '').trim();
+      if (!rawEndpoint) {
+        return res.status(400).json({ error: '请先填写语音识别 API 地址' });
+      }
+      const cleanBase = rawEndpoint.replace(/\/+$/, '');
+      let modelsUrl: string;
+      if (/\/models$/i.test(cleanBase)) {
+        modelsUrl = cleanBase;
+      } else if (/\/audio\/transcriptions$/i.test(cleanBase)) {
+        modelsUrl = cleanBase.replace(/\/audio\/transcriptions$/i, '/models');
+      } else if (/\/audio\/translations$/i.test(cleanBase)) {
+        modelsUrl = cleanBase.replace(/\/audio\/translations$/i, '/models');
+      } else if (/\/v\d+$/i.test(cleanBase)) {
+        modelsUrl = `${cleanBase}/models`;
+      } else {
+        try {
+          const parsed = new URL(cleanBase);
+          modelsUrl = `${parsed.origin}/v1/models`;
+        } catch {
+          modelsUrl = `${cleanBase}/models`;
+        }
+      }
+
+      let safeModelsUrl: string;
+      try {
+        safeModelsUrl = await validateExternalImageEndpoint(modelsUrl);
+      } catch (valErr: unknown) {
+        const msg = valErr instanceof Error ? valErr.message : String(valErr);
+        return res.status(400).json({ error: msg.replace(/画图接口/g, '语音识别接口') });
+      }
+
+      const headers: Record<string, string> = {};
+      if (apiKey && String(apiKey).trim()) {
+        headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+      }
+
+      const apiRes = await fetch(safeModelsUrl, { method: 'GET', headers });
+      const text = await apiRes.text();
+      if (!apiRes.ok) {
+        return res.status(apiRes.status).json({
+          success: false,
+          error: `拉取 STT 模型失败 (${apiRes.status}): ${text.slice(0, 180)}`,
+          endpointUsed: safeModelsUrl,
+        });
+      }
+      let json: unknown = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        return res.status(502).json({ success: false, error: '模型列表接口返回非 JSON 数据' });
+      }
+
+      const rawArr = Array.isArray(json)
+        ? json
+        : Array.isArray((json as { data?: unknown }).data)
+          ? ((json as { data: unknown[] }).data)
+          : Array.isArray((json as { models?: unknown }).models)
+            ? ((json as { models: unknown[] }).models)
+            : [];
+
+      const asrRegex = /(whisper|sensevoice|paraformer|funasr|asr|stt|speech|transcrib|audio|vox|tele-?speech|qwen.*audio)/i;
+      const seen = new Set<string>();
+      const models: Array<{ id: string; isAsrLikely: boolean }> = [];
+      for (const item of rawArr) {
+        const id =
+          typeof item === 'string'
+            ? item.trim()
+            : item && typeof item === 'object'
+              ? String((item as Record<string, unknown>).id || (item as Record<string, unknown>).name || '').trim()
+              : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        models.push({ id, isAsrLikely: asrRegex.test(id) });
+      }
+      models.sort((a, b) => {
+        if (a.isAsrLikely !== b.isAsrLikely) return a.isAsrLikely ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+
+      console.log(`[STT] models fetched from ${safeModelsUrl}: ${models.length} total`);
+      return res.json({ success: true, models, endpointUsed: safeModelsUrl });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ success: false, error: `拉取 STT 模型异常: ${msg}` });
     }
   });
 
@@ -3365,17 +3487,242 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     }
   });
 
+  const haversineMeters = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+    const toRad = (deg: number) => (deg * Math.PI) / 180;
+    const R = 6371000;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  };
+
+  type NormalizedPoi = {
+    id: string;
+    name: string;
+    address: string;
+    pname?: string;
+    cityname?: string;
+    adname?: string;
+    lng?: number;
+    lat?: number;
+    distanceMeters?: number;
+    type?: string;
+  };
+
+  const queryAmapNearbyAndText = async (
+    amapKey: string,
+    kw: string,
+    opts: { city?: string; userCity?: string; originLng?: number; originLat?: number }
+  ): Promise<{ ok: boolean; pois: NormalizedPoi[]; error?: string }> => {
+    const hasOrigin =
+      typeof opts.originLng === 'number' &&
+      Number.isFinite(opts.originLng) &&
+      typeof opts.originLat === 'number' &&
+      Number.isFinite(opts.originLat);
+    const targetCity = (opts.city || opts.userCity || '').trim();
+    const collected = new Map<string, NormalizedPoi>();
+
+    const ingestPois = (
+      rawPois: Array<{
+        id?: string;
+        name?: string;
+        address?: string | string[];
+        location?: string;
+        pname?: string;
+        cityname?: string;
+        adname?: string;
+        distance?: string | number;
+        type?: string;
+      }>
+    ) => {
+      for (const p of rawPois) {
+        const [lngStr, latStr] = String(p.location || '').split(',');
+        const lng = Number(lngStr);
+        const lat = Number(latStr);
+        const hasCoord = Number.isFinite(lng) && Number.isFinite(lat);
+        const rawAddr = Array.isArray(p.address) ? p.address.join('') : String(p.address || '');
+        const fullAddr = [p.pname, p.cityname !== p.pname ? p.cityname : '', p.adname, rawAddr]
+          .filter(Boolean)
+          .join('');
+        const distFromApi = Number(p.distance);
+        const distanceMeters = hasOrigin && hasCoord
+          ? haversineMeters(opts.originLat!, opts.originLng!, lat, lng)
+          : Number.isFinite(distFromApi) && distFromApi > 0
+            ? Math.round(distFromApi)
+            : undefined;
+        const itemId = p.id || `${p.name}_${p.location}`;
+        const existing = collected.get(itemId);
+        if (!existing || (distanceMeters !== undefined && (existing.distanceMeters === undefined || distanceMeters < existing.distanceMeters))) {
+          collected.set(itemId, {
+            id: itemId,
+            name: String(p.name || kw),
+            address: fullAddr || rawAddr || '中国',
+            pname: p.pname || '',
+            cityname: p.cityname || p.pname || '',
+            adname: p.adname || '',
+            lng: hasCoord ? lng : undefined,
+            lat: hasCoord ? lat : undefined,
+            distanceMeters,
+            type: p.type || '',
+          });
+        }
+      }
+    };
+
+    // 1. 有用户坐标时优先用周边搜索（按距离从近到远，radius 50km）
+    if (hasOrigin) {
+      try {
+        const aroundQs = new URLSearchParams({
+          key: amapKey,
+          location: `${opts.originLng!.toFixed(6)},${opts.originLat!.toFixed(6)}`,
+          keywords: kw,
+          radius: '50000',
+          sortrule: 'distance',
+          offset: '12',
+          page: '1',
+          extensions: 'base',
+        });
+        const aRes = await fetch(`https://restapi.amap.com/v3/place/around?${aroundQs.toString()}`);
+        const aJson = (await aRes.json().catch(() => ({}))) as {
+          status?: string;
+          info?: string;
+          infocode?: string;
+          pois?: Array<{
+            id?: string;
+            name?: string;
+            address?: string | string[];
+            location?: string;
+            pname?: string;
+            cityname?: string;
+            adname?: string;
+            distance?: string | number;
+            type?: string;
+          }>;
+        };
+        if (aJson.status === '1' && Array.isArray(aJson.pois)) {
+          ingestPois(aJson.pois);
+        }
+      } catch {
+        // continue with text search fallback
+      }
+    }
+
+    // 2. 补充文本搜索（优先限定用户所在城市）
+    const textQs = new URLSearchParams({
+      key: amapKey,
+      keywords: kw,
+      offset: '15',
+      page: '1',
+      extensions: 'base',
+    });
+    if (targetCity) {
+      textQs.set('city', targetCity);
+      textQs.set('citylimit', hasOrigin ? 'true' : 'false');
+    }
+    const tRes = await fetch(`https://restapi.amap.com/v3/place/text?${textQs.toString()}`);
+    const tJson = (await tRes.json().catch(() => ({}))) as {
+      status?: string;
+      info?: string;
+      infocode?: string;
+      pois?: Array<{
+        id?: string;
+        name?: string;
+        address?: string | string[];
+        location?: string;
+        pname?: string;
+        cityname?: string;
+        adname?: string;
+        type?: string;
+      }>;
+    };
+    if (tJson.status === '1' && Array.isArray(tJson.pois)) {
+      ingestPois(tJson.pois);
+    }
+
+    // 仅在附近/同城完全没搜到时，才放宽做全国文本搜索（并严格按距离排序，供用户确认）
+    if (collected.size === 0 && targetCity) {
+      const wideQs = new URLSearchParams({
+        key: amapKey,
+        keywords: kw,
+        offset: '12',
+        page: '1',
+        extensions: 'base',
+      });
+      const wRes = await fetch(`https://restapi.amap.com/v3/place/text?${wideQs.toString()}`);
+      const wJson = (await wRes.json().catch(() => ({}))) as {
+        status?: string;
+        info?: string;
+        infocode?: string;
+        pois?: Array<{
+          id?: string;
+          name?: string;
+          address?: string | string[];
+          location?: string;
+          pname?: string;
+          cityname?: string;
+          adname?: string;
+          type?: string;
+        }>;
+      };
+      if (wJson.status === '1' && Array.isArray(wJson.pois)) {
+        ingestPois(wJson.pois);
+      } else if (tJson.status !== '1') {
+        return {
+          ok: false,
+          pois: [],
+          error: `高德搜索失败 (${wJson.infocode || tJson.infocode || ''}): ${wJson.info || tJson.info || 'Key 无效或请求受限'}`,
+        };
+      }
+    } else if (collected.size === 0 && tJson.status !== '1') {
+      return {
+        ok: false,
+        pois: [],
+        error: `高德搜索失败 (${tJson.infocode || ''}): ${tJson.info || 'Key 无效或请求受限'}`,
+      };
+    }
+
+    const sorted = Array.from(collected.values()).sort((a, b) => {
+      if (a.distanceMeters !== undefined && b.distanceMeters !== undefined) {
+        return a.distanceMeters - b.distanceMeters;
+      }
+      if (a.distanceMeters !== undefined) return -1;
+      if (b.distanceMeters !== undefined) return 1;
+      return 0;
+    });
+
+    // 若存在同城/80km 内就近结果，严格剔除远距离外省结果
+    const nearby = hasOrigin ? sorted.filter(p => p.distanceMeters !== undefined && p.distanceMeters <= 80000) : [];
+    const finalPois = nearby.length > 0 ? nearby : sorted;
+    return { ok: true, pois: finalPois };
+  };
+
   // 免费免 Key 地点搜索（OpenStreetMap Nominatim 兜底，配合高德地图使用）
-  const searchPlacesFree = async (keywords: string, city?: string) => {
+  const searchPlacesFree = async (
+    keywords: string,
+    city?: string,
+    originLng?: number,
+    originLat?: number
+  ) => {
     const queryStr = [city?.trim(), keywords.trim()].filter(Boolean).join(' ');
+    const hasOrigin =
+      typeof originLng === 'number' &&
+      Number.isFinite(originLng) &&
+      typeof originLat === 'number' &&
+      Number.isFinite(originLat);
     try {
       const nomQs = new URLSearchParams({
         q: queryStr,
         format: 'json',
-        limit: '10',
+        limit: '12',
         'accept-language': 'zh-CN,zh',
         addressdetails: '1',
       });
+      if (hasOrigin) {
+        const d = 0.6;
+        nomQs.set('viewbox', `${originLng - d},${originLat + d},${originLng + d},${originLat - d}`);
+      }
       const nomRes = await fetch(`https://nominatim.openstreetmap.org/search?${nomQs.toString()}`, {
         headers: { 'User-Agent': 'WeimianCompanion/1.0' },
       });
@@ -3387,12 +3734,13 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
           lat?: string;
           lon?: string;
           type?: string;
-          address?: { city?: string; town?: string; state?: string; district?: string; road?: string };
+          address?: { state?: string; city?: string; town?: string; district?: string; road?: string };
         }>;
         if (Array.isArray(list) && list.length > 0) {
-          return list.map((item, idx) => {
+          const mapped: NormalizedPoi[] = list.map((item, idx) => {
             const lng = Number(item.lon);
             const lat = Number(item.lat);
+            const hasCoord = Number.isFinite(lng) && Number.isFinite(lat);
             const addrParts = item.display_name ? item.display_name.split(',').map(s => s.trim()) : [];
             const shortName = item.name || addrParts[0] || keywords;
             const cityLabel = item.address?.city || item.address?.town || item.address?.state || city?.trim() || '';
@@ -3400,12 +3748,24 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
               id: `osm_${item.place_id || idx}`,
               name: shortName,
               address: addrParts.slice(0, 4).join(' · ') || cityLabel || '中国',
+              pname: item.address?.state || '',
               cityname: cityLabel,
-              lng: Number.isFinite(lng) ? lng : undefined,
-              lat: Number.isFinite(lat) ? lat : undefined,
+              adname: item.address?.district || '',
+              lng: hasCoord ? lng : undefined,
+              lat: hasCoord ? lat : undefined,
+              distanceMeters: hasOrigin && hasCoord ? haversineMeters(originLat!, originLng!, lat, lng) : undefined,
               type: item.type || '',
             };
           });
+          mapped.sort((a, b) => {
+            if (a.distanceMeters !== undefined && b.distanceMeters !== undefined) {
+              return a.distanceMeters - b.distanceMeters;
+            }
+            if (a.distanceMeters !== undefined) return -1;
+            if (b.distanceMeters !== undefined) return 1;
+            return 0;
+          });
+          return mapped;
         }
       }
     } catch {
@@ -3416,50 +3776,35 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
 
   app.post('/api/place/search', async (req, res) => {
     try {
-      const { key, keywords, city } = req.body || {};
+      const { key, keywords, city, userCity, originLng, originLat } = req.body || {};
       const amapKey = String(key || '').trim();
       const kw = String(keywords || '').trim();
+      const numLng = Number(originLng);
+      const numLat = Number(originLat);
+      const hasOrigin = Number.isFinite(numLng) && Number.isFinite(numLat);
       if (!kw) {
         return res.status(400).json({ error: '请输入要搜索的地点或关键词' });
       }
       if (amapKey) {
-        const qs = new URLSearchParams({ key: amapKey, keywords: kw, offset: '10', page: '1', extensions: 'base' });
-        if (city && String(city).trim()) qs.set('city', String(city).trim());
-        const apiRes = await fetch(`https://restapi.amap.com/v3/place/text?${qs.toString()}`);
-        const json = (await apiRes.json().catch(() => ({}))) as {
-          status?: string;
-          pois?: Array<{
-            id?: string;
-            name?: string;
-            address?: string | string[];
-            location?: string;
-            pname?: string;
-            cityname?: string;
-            adname?: string;
-            type?: string;
-          }>;
-        };
-        if (json.status === '1' && Array.isArray(json.pois)) {
-          const pois = json.pois.map(p => {
-            const [lngStr, latStr] = String(p.location || '').split(',');
-            const lng = Number(lngStr);
-            const lat = Number(latStr);
-            const rawAddr = Array.isArray(p.address) ? p.address.join('') : String(p.address || '');
-            const fullAddr = [p.cityname || p.pname, p.adname, rawAddr].filter(Boolean).join('');
-            return {
-              id: p.id || `${p.name}_${p.location}`,
-              name: String(p.name || kw),
-              address: fullAddr || rawAddr || '中国',
-              cityname: p.cityname || p.pname || '',
-              lng: Number.isFinite(lng) ? lng : undefined,
-              lat: Number.isFinite(lat) ? lat : undefined,
-              type: p.type || '',
-            };
-          });
-          return res.json({ ok: true, pois, provider: 'amap' });
+        const result = await queryAmapNearbyAndText(amapKey, kw, {
+          city: city ? String(city) : undefined,
+          userCity: userCity ? String(userCity) : undefined,
+          originLng: hasOrigin ? numLng : undefined,
+          originLat: hasOrigin ? numLat : undefined,
+        });
+        if (result.ok) {
+          console.log(`[Amap] place/search "${kw}" -> ${result.pois.length} pois (origin=${hasOrigin ? `${numLng},${numLat}` : 'none'})`);
+          return res.json({ ok: true, pois: result.pois, provider: 'amap' });
         }
+        console.warn(`[Amap] place/search fallback to free: ${result.error}`);
       }
-      const freePois = await searchPlacesFree(kw, city ? String(city) : undefined);
+      const freePois = await searchPlacesFree(
+        kw,
+        (city || userCity) ? String(city || userCity) : undefined,
+        hasOrigin ? numLng : undefined,
+        hasOrigin ? numLat : undefined
+      );
+      console.log(`[Amap] place/search(free) "${kw}" -> ${freePois.length} pois`);
       return res.json({ ok: true, pois: freePois, provider: 'free' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -3601,64 +3946,35 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
   // 9. 高德地图 Web 服务代理 (POI 搜索 / 地理编码 / 路线规划)
   app.post('/api/amap/search', async (req, res) => {
     try {
-      const { key, keywords, city } = req.body || {};
+      const { key, keywords, city, userCity, originLng, originLat } = req.body || {};
       const amapKey = String(key || '').trim();
       const kw = String(keywords || '').trim();
+      const numLng = Number(originLng);
+      const numLat = Number(originLat);
+      const hasOrigin = Number.isFinite(numLng) && Number.isFinite(numLat);
       if (!kw) {
         return res.status(400).json({ error: '请输入要搜索的地点或关键词' });
       }
       if (!amapKey) {
-        const freePois = await searchPlacesFree(kw, city ? String(city) : undefined);
+        const freePois = await searchPlacesFree(
+          kw,
+          (city || userCity) ? String(city || userCity) : undefined,
+          hasOrigin ? numLng : undefined,
+          hasOrigin ? numLat : undefined
+        );
         return res.json({ ok: true, pois: freePois, provider: 'free' });
       }
-      const qs = new URLSearchParams({
-        key: amapKey,
-        keywords: kw,
-        offset: '10',
-        page: '1',
-        extensions: 'base',
+      const result = await queryAmapNearbyAndText(amapKey, kw, {
+        city: city ? String(city) : undefined,
+        userCity: userCity ? String(userCity) : undefined,
+        originLng: hasOrigin ? numLng : undefined,
+        originLat: hasOrigin ? numLat : undefined,
       });
-      if (city && String(city).trim()) {
-        qs.set('city', String(city).trim());
+      if (!result.ok) {
+        return res.status(400).json({ error: result.error || '高德搜索失败' });
       }
-      const apiRes = await fetch(`https://restapi.amap.com/v3/place/text?${qs.toString()}`);
-      const json = (await apiRes.json().catch(() => ({}))) as {
-        status?: string;
-        info?: string;
-        infocode?: string;
-        pois?: Array<{
-          id?: string;
-          name?: string;
-          address?: string | string[];
-          location?: string;
-          pname?: string;
-          cityname?: string;
-          adname?: string;
-          type?: string;
-        }>;
-      };
-      if (json.status !== '1') {
-        return res.status(400).json({ error: `高德搜索失败 (${json.infocode || ''}): ${json.info || 'Key 无效或请求受限'}` });
-      }
-      const pois = (json.pois || [])
-        .map(p => {
-          const [lngStr, latStr] = String(p.location || '').split(',');
-          const lng = Number(lngStr);
-          const lat = Number(latStr);
-          const rawAddr = Array.isArray(p.address) ? p.address.join('') : String(p.address || '');
-          const fullAddr = [p.cityname || p.pname, p.adname, rawAddr].filter(Boolean).join('');
-          return {
-            id: p.id || `${p.name}_${p.location}`,
-            name: String(p.name || kw),
-            address: fullAddr || rawAddr || '中国',
-            cityname: p.cityname || p.pname || '',
-            lng: Number.isFinite(lng) ? lng : undefined,
-            lat: Number.isFinite(lat) ? lat : undefined,
-            type: p.type || '',
-          };
-        })
-        .filter(p => p.name);
-      return res.json({ ok: true, pois });
+      console.log(`[Amap] /api/amap/search "${kw}" -> ${result.pois.length} pois`);
+      return res.json({ ok: true, pois: result.pois, provider: 'amap' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       return res.status(502).json({ error: `高德搜索异常: ${msg}` });
@@ -3667,39 +3983,75 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
 
   app.post('/api/amap/geocode', async (req, res) => {
     try {
-      const { key, address, city } = req.body || {};
+      const { key, address, city, userCity, originLng, originLat } = req.body || {};
       const amapKey = String(key || '').trim();
       const addr = String(address || '').trim();
+      const numLng = Number(originLng);
+      const numLat = Number(originLat);
+      const hasOrigin = Number.isFinite(numLng) && Number.isFinite(numLat);
       if (!amapKey) {
         return res.status(400).json({ error: '请先填写高德地图 Web 服务 Key' });
       }
       if (!addr) {
         return res.status(400).json({ error: '地址不能为空' });
       }
+      const targetCity = String(city || userCity || '').trim();
       const qs = new URLSearchParams({ key: amapKey, address: addr });
-      if (city && String(city).trim()) qs.set('city', String(city).trim());
+      if (targetCity) qs.set('city', targetCity);
       const apiRes = await fetch(`https://restapi.amap.com/v3/geocode/geo?${qs.toString()}`);
       const json = (await apiRes.json().catch(() => ({}))) as {
         status?: string;
         info?: string;
         infocode?: string;
-        geocodes?: Array<{ formatted_address?: string; location?: string; city?: string }>;
+        geocodes?: Array<{ formatted_address?: string; location?: string; province?: string; city?: string; district?: string }>;
       };
       if (json.status !== '1') {
         return res.status(400).json({ error: `高德地理编码失败 (${json.infocode || ''}): ${json.info || '未知错误'}` });
       }
-      const first = json.geocodes?.[0];
-      if (!first?.location) {
-        return res.json({ ok: true, found: false });
+      const candidates = (json.geocodes || [])
+        .filter(g => Boolean(g.location))
+        .map((g, idx) => {
+          const [lngStr, latStr] = String(g.location).split(',');
+          const lng = Number(lngStr);
+          const lat = Number(latStr);
+          const distanceMeters = hasOrigin && Number.isFinite(lng) && Number.isFinite(lat)
+            ? haversineMeters(numLat, numLng, lat, lng)
+            : undefined;
+          return {
+            id: `geo_${idx}_${g.location}`,
+            name: addr,
+            address: g.formatted_address || addr,
+            pname: g.province || '',
+            cityname: typeof g.city === 'string' ? g.city : '',
+            adname: g.district || '',
+            lng,
+            lat,
+            distanceMeters,
+          };
+        })
+        .sort((a, b) => {
+          if (a.distanceMeters !== undefined && b.distanceMeters !== undefined) {
+            return a.distanceMeters - b.distanceMeters;
+          }
+          if (a.distanceMeters !== undefined) return -1;
+          if (b.distanceMeters !== undefined) return 1;
+          return 0;
+        });
+
+      const first = candidates[0];
+      if (!first) {
+        return res.json({ ok: true, found: false, candidates: [] });
       }
-      const [lngStr, latStr] = first.location.split(',');
+      console.log(`[Amap] geocode "${addr}" -> ${candidates.length} candidates, nearest=${first.cityname} ${first.distanceMeters ?? '?'}m`);
       return res.json({
         ok: true,
         found: true,
-        address: first.formatted_address || addr,
-        city: first.city || '',
-        lng: Number(lngStr),
-        lat: Number(latStr),
+        address: first.address,
+        city: first.cityname || '',
+        lng: first.lng,
+        lat: first.lat,
+        distanceMeters: first.distanceMeters,
+        candidates,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -3709,36 +4061,39 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
 
   app.post('/api/amap/direction', async (req, res) => {
     try {
-      const { key, origin, destination, mode } = req.body || {};
+      const { key, origin, destination, mode, userCity, originLng, originLat } = req.body || {};
       const amapKey = String(key || '').trim();
+      const numLng = Number(originLng);
+      const numLat = Number(originLat);
+      const hasOrigin = Number.isFinite(numLng) && Number.isFinite(numLat);
       if (!amapKey) {
         return res.status(400).json({ error: '请先填写高德地图 Web 服务 Key' });
       }
-      const resolveLoc = async (input: string): Promise<{ coord: string; name: string } | null> => {
+      const resolveLoc = async (input: string): Promise<{ coord: string; name: string; city?: string } | null> => {
         const clean = String(input || '').trim();
         if (!clean) return null;
         if (/^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/.test(clean)) {
           return { coord: clean, name: clean };
         }
+        const poiRes = await queryAmapNearbyAndText(amapKey, clean, {
+          userCity: userCity ? String(userCity) : undefined,
+          originLng: hasOrigin ? numLng : undefined,
+          originLat: hasOrigin ? numLat : undefined,
+        });
+        if (poiRes.ok && poiRes.pois[0]?.lng !== undefined && poiRes.pois[0]?.lat !== undefined) {
+          const p = poiRes.pois[0];
+          return { coord: `${p.lng},${p.lat}`, name: p.name, city: p.cityname };
+        }
         const geoQs = new URLSearchParams({ key: amapKey, address: clean });
+        if (userCity && String(userCity).trim()) geoQs.set('city', String(userCity).trim());
         const gRes = await fetch(`https://restapi.amap.com/v3/geocode/geo?${geoQs.toString()}`);
         const gJson = (await gRes.json().catch(() => ({}))) as {
           status?: string;
-          geocodes?: Array<{ formatted_address?: string; location?: string }>;
+          geocodes?: Array<{ formatted_address?: string; location?: string; city?: string }>;
         };
         const firstGeo = gJson.geocodes?.[0];
         if (gJson.status === '1' && firstGeo?.location) {
-          return { coord: firstGeo.location, name: firstGeo.formatted_address || clean };
-        }
-        const poiQs = new URLSearchParams({ key: amapKey, keywords: clean, offset: '1' });
-        const pRes = await fetch(`https://restapi.amap.com/v3/place/text?${poiQs.toString()}`);
-        const pJson = (await pRes.json().catch(() => ({}))) as {
-          status?: string;
-          pois?: Array<{ name?: string; location?: string }>;
-        };
-        const firstPoi = pJson.pois?.[0];
-        if (pJson.status === '1' && firstPoi?.location) {
-          return { coord: firstPoi.location, name: firstPoi.name || clean };
+          return { coord: firstGeo.location, name: firstGeo.formatted_address || clean, city: firstGeo.city };
         }
         return null;
       };
@@ -3762,7 +4117,8 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
         destination: dLoc.coord,
       });
       if (travelMode === 'transit') {
-        qs.set('city', '北京');
+        const transitCity = String(userCity || oLoc.city || dLoc.city || '北京').trim();
+        qs.set('city', transitCity);
       }
       const dirRes = await fetch(`${endpointPath}?${qs.toString()}`);
       const dirJson = (await dirRes.json().catch(() => ({}))) as {
@@ -3790,6 +4146,7 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
       const steps = Array.isArray(path0?.steps)
         ? path0.steps.map(s => String(s.instruction || '').trim()).filter(Boolean).slice(0, 8)
         : undefined;
+      console.log(`[Amap] direction (${travelMode}) ${oLoc.coord} -> ${dLoc.coord}: ${distanceText} ${durationText}`);
       return res.json({
         ok: true,
         originCoord: oLoc.coord,

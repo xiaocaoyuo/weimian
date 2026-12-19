@@ -167,9 +167,12 @@ export const WalletView: React.FC<Props> = ({
           </div>
 
           <div className="relative z-10">
-            <div className="text-[11px] text-slate-500">当前可用余额</div>
+            <div className="text-[11px] text-slate-500">当前可用零钱（无收益）</div>
             <div className="text-3xl font-extrabold tracking-tight font-mono tabular-nums mt-1 text-slate-900">
               ¥ {balance.toFixed(2)}
+            </div>
+            <div className="text-[10.5px] text-slate-500 mt-1 font-mono">
+              总可消费（零钱 + 零钱通）：¥{(balance + lqtState.balance).toFixed(2)}
             </div>
           </div>
 
@@ -259,7 +262,7 @@ export const WalletView: React.FC<Props> = ({
                   </span>
                 </div>
                 <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
-                  {selectedProduct.name} · 每日自动结算，次日收益入账
+                  活期存款 · 有收益 · 可直接发红包/转账消费
                 </div>
               </div>
             </div>

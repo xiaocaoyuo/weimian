@@ -42,7 +42,11 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   } | null>(null);
   const [selection, setSelection] = React.useState<BackupExportSelection>({ ...DEFAULT_BACKUP_SELECTION });
   const [clearConfirmOpen, setClearConfirmOpen] = React.useState<'none' | 'chats' | 'all'>('none');
-  useBackHandler(clearConfirmOpen !== 'none', () => setClearConfirmOpen('none'), 100);
+  const [clearAllChecked, setClearAllChecked] = React.useState(false);
+  useBackHandler(clearConfirmOpen !== 'none', () => {
+    setClearConfirmOpen('none');
+    setClearAllChecked(false);
+  }, 100);
   const [feedbackMsg, setFeedbackMsg] = React.useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [exporting, setExporting] = React.useState(false);
   const [lastExportResult, setLastExportResult] = React.useState<string>('');
@@ -458,7 +462,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => setClearConfirmOpen('chats')}
+              onClick={() => {
+                setClearAllChecked(false);
+                setClearConfirmOpen('chats');
+              }}
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200/80 text-xs font-medium transition-colors cursor-pointer"
             >
               <MessageSquareOff className="w-3.5 h-3.5" />
@@ -467,7 +474,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
 
             <button
               type="button"
-              onClick={() => setClearConfirmOpen('all')}
+              onClick={() => {
+                setClearAllChecked(false);
+                setClearConfirmOpen('all');
+              }}
               className="flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200/80 text-xs font-medium transition-colors cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
@@ -490,20 +500,35 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
             <p className="text-xs text-slate-600 leading-relaxed">
               {clearConfirmOpen === 'chats'
                 ? '此操作将只清除所有角色私聊和群聊的对话记录，你的人设卡、长期记忆、世界书、主题和 API 设置都将保留。'
-                : '此操作将清除当前浏览器内的所有聊天记录、长期记忆、自定义人设卡、相册、API 设置与世界书。'}
+                : '此操作将清除当前浏览器内的所有聊天记录、长期记忆、自定义人设卡、相册、API 设置与世界书，且无法撤销。'}
             </p>
+            {clearConfirmOpen === 'all' && (
+              <label className="flex items-center gap-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={clearAllChecked}
+                  onChange={e => setClearAllChecked(e.target.checked)}
+                  className="w-4 h-4 accent-rose-600 shrink-0 cursor-pointer"
+                />
+                <span>我已知晓此操作无法恢复，仍要清空全部数据</span>
+              </label>
+            )}
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setClearConfirmOpen('none')}
+                onClick={() => {
+                  setClearConfirmOpen('none');
+                  setClearAllChecked(false);
+                }}
                 className="px-4 py-2 rounded-xl border border-slate-200 text-xs text-slate-600 hover:bg-slate-50 cursor-pointer"
               >
                 取消
               </button>
               <button
                 type="button"
+                disabled={clearConfirmOpen === 'all' && !clearAllChecked}
                 onClick={clearConfirmOpen === 'chats' ? handleClearChatsOnly : handleClearAll}
-                className={`px-4 py-2 rounded-xl text-white font-medium text-xs shadow-md cursor-pointer ${
+                className={`px-4 py-2 rounded-xl text-white font-medium text-xs shadow-md cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                   clearConfirmOpen === 'chats' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-rose-600 hover:bg-rose-700'
                 }`}
               >

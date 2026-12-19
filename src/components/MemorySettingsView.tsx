@@ -362,9 +362,9 @@ export const MemorySettingsView: React.FC<Props> = ({
 
           {(() => {
             const wechatLimit =
-              state.apiConfig.wechatPreset?.maxContextTokens ?? state.apiConfig.maxContextTokens ?? 32768;
+              state.apiConfig.wechatPreset?.maxContextTokens ?? state.apiConfig.maxContextTokens ?? 65536;
             const novelLimit =
-              state.apiConfig.novelPreset?.maxContextTokens ?? 65536;
+              state.apiConfig.novelPreset?.maxContextTokens ?? 131072;
             return (
               <div className="p-3 rounded-2xl bg-indigo-50/70 border border-indigo-100 space-y-2">
                 <div className="flex items-center justify-between gap-2 text-xs">
@@ -375,10 +375,10 @@ export const MemorySettingsView: React.FC<Props> = ({
                 </div>
                 <div className="grid grid-cols-4 gap-1.5">
                   {[
-                    { label: '16K', val: 16384 },
-                    { label: '32K 默认', val: 32768 },
-                    { label: '64K 长聊', val: 65536 },
-                    { label: '128K 超长', val: 131072 },
+                    { label: '32K', val: 32768 },
+                    { label: '64K 默认', val: 65536 },
+                    { label: '128K 长聊', val: 131072 },
+                    { label: '200K 超长', val: 204800 },
                   ].map(opt => {
                     const active = wechatLimit === opt.val;
                     return (
@@ -400,7 +400,7 @@ export const MemorySettingsView: React.FC<Props> = ({
                               ? {
                                   novelPreset: {
                                     ...state.apiConfig.novelPreset,
-                                    maxContextTokens: Math.max(opt.val, 65536),
+                                    maxContextTokens: Math.max(opt.val, 131072),
                                   },
                                 }
                               : {}),
@@ -428,17 +428,17 @@ export const MemorySettingsView: React.FC<Props> = ({
             </div>
             <input
               type="range"
-              min={4}
-              max={120}
-              step={2}
+              min={8}
+              max={300}
+              step={4}
               value={state.apiConfig.contextWindowSize}
               onChange={e => onUpdateConfig({ contextWindowSize: Number(e.target.value) })}
               className="w-full accent-indigo-600 cursor-pointer"
             />
             <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
-              <span>极简 (4条)</span>
-              <span>默认推荐 (40条)</span>
-              <span>超长上下文 (120条)</span>
+              <span>精简 (8条)</span>
+              <span>默认推荐 (80条)</span>
+              <span>超长上下文 (300条)</span>
             </div>
           </div>
 
@@ -449,13 +449,18 @@ export const MemorySettingsView: React.FC<Props> = ({
             </div>
             <input
               type="range"
-              min={5}
-              max={60}
+              min={10}
+              max={200}
               step={5}
               value={state.apiConfig.maxMemoryCount}
               onChange={e => onUpdateConfig({ maxMemoryCount: Number(e.target.value) })}
               className="w-full accent-indigo-600 cursor-pointer"
             />
+            <div className="flex justify-between text-[10px] text-slate-400 mt-0.5">
+              <span>10条</span>
+              <span>默认推荐 (60条)</span>
+              <span>200条</span>
+            </div>
           </div>
 
           <div className="pt-2 border-t border-white/60 flex items-center justify-between">

@@ -204,11 +204,26 @@ export interface Message {
     note?: string;
     originCoord?: string;
     destCoord?: string;
+    userOriginCoord?: string;
     distanceText?: string;
     durationText?: string;
     distanceMeters?: number;
     durationSeconds?: number;
     steps?: string[];
+    pendingConfirmation?: boolean;
+    confirmationNote?: string;
+    candidates?: {
+      id: string;
+      name: string;
+      address: string;
+      pname?: string;
+      cityname?: string;
+      adname?: string;
+      lng?: number;
+      lat?: number;
+      distanceMeters?: number;
+      type?: string;
+    }[];
     stops?: {
       name: string;
       address?: string;
@@ -217,6 +232,9 @@ export interface Message {
       note?: string;
     }[];
   };
+  paymentSource?: 'wallet' | 'lingqiantong' | 'mixed';
+  paymentFromWallet?: number;
+  paymentFromLqt?: number;
   weatherData?: {
     city: string;
     condition: string;
@@ -436,6 +454,7 @@ export interface ApiConfig {
   sttEndpoint?: string;
   sttModel?: string;
   sttApiKey?: string;
+  sttLanguage?: string;
   // 画图生图 API 配置 (Pollinations 免费 / NovelAI 公益站 / OpenAI DALL-E / 硅基流动 Flux / 自定义)
   imageProvider?: ImageGenProviderType;
   imageEndpoint?: string;
@@ -777,8 +796,17 @@ export interface AppState {
   callRecords: CallRecord[];
   favorites: Message[];
   chatBackground?: string;
+  lastUserLocation?: {
+    name: string;
+    address?: string;
+    city?: string;
+    lng: number;
+    lat: number;
+    updatedAt: number;
+  };
   migratedCleanPresetsV1?: boolean;
   migratedContextDefaultV2?: boolean;
+  migratedContextDefaultV3?: boolean;
 }
 
 export interface BackupExportSelection {

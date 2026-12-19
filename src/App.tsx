@@ -32,6 +32,7 @@ import {
   pickGroupResponders,
   queryWeather,
   resolveAmapRoute,
+  resolveDestinationCandidates,
   sendChatMessage,
   splitReplyIntoBubbles,
   stripBracketedDescriptions,
@@ -969,10 +970,19 @@ export default function App() {
       });
 
       const amapKey = stateRef.current.apiConfig.amapKey?.trim() || '';
+      const lastLoc = stateRef.current.lastUserLocation;
+      const refOrigin = lastLoc
+        ? { lng: lastLoc.lng, lat: lastLoc.lat, city: lastLoc.city }
+        : undefined;
       if (location) {
         const locMsgId = msgs.find(m => m.type === 'location')?.id;
         if (locMsgId) {
-          void geocodeAmapPlace(amapKey, location.address ? `${location.address} ${location.name}` : location.name).then(geo => {
+          void geocodeAmapPlace(
+            amapKey,
+            location.address ? `${location.address} ${location.name}` : location.name,
+            location.city || refOrigin?.city,
+            refOrigin
+          ).then(geo => {
             if (!geo) return;
             setState(prev => ({
               ...prev,
@@ -985,6 +995,7 @@ export default function App() {
                         lng: geo.lng ?? m.locationData.lng,
                         lat: geo.lat ?? m.locationData.lat,
                         address: m.locationData.address || geo.formattedAddress,
+                        city: m.locationData.city || geo.city,
                       },
                     }
                   : m
@@ -993,28 +1004,86 @@ export default function App() {
           });
         }
       }
-      if (amapKey && route) {
+      if (route) {
         const rtMsgId = msgs.find(m => m.type === 'amap_route')?.id;
         if (rtMsgId) {
-          void resolveAmapRoute(amapKey, route.origin, route.destination, route.mode || 'driving').then(rtInfo => {
-            if (!rtInfo) return;
-            setState(prev => ({
-              ...prev,
-              messages: prev.messages.map(m =>
-                m.id === rtMsgId && m.routeData
-                  ? {
-                      ...m,
-                      routeData: {
-                        ...m.routeData,
-                        originCoord: rtInfo.originCoord ?? m.routeData.originCoord,
-                        destCoord: rtInfo.destCoord ?? m.routeData.destCoord,
-                        distanceText: rtInfo.distanceText ?? m.routeData.distanceText,
-                        durationText: rtInfo.durationText ?? m.routeData.durationText,
-                      },
-                    }
-                  : m
-              ),
-            }));
+          void resolveDestinationCandidates(amapKey, route.destination, refOrigin).then(candRes => {
+            if (candRes.needsConfirmation && candRes.candidates.length > 0) {
+              setState(prev => ({
+                ...prev,
+                messages: prev.messages.map(m =>
+                  m.id === rtMsgId && m.routeData
+                    ? {
+                        ...m,
+                        routeData: {
+                          ...m.routeData,
+                          userOriginCoord:
+                            refOrigin?.lng !== undefined && refOrigin?.lat !== undefined
+                              ? `${refOrigin.lng},${refOrigin.lat}`
+                              : m.routeData.userOriginCoord,
+                          pendingConfirmation: true,
+                          confirmationNote: candRes.confirmationNote,
+                          candidates: candRes.candidates.map(p => ({
+                            id: p.id,
+                            name: p.name,
+                            address: p.address,
+                            pname: p.pname,
+                            cityname: p.cityname,
+                            adname: p.adname,
+                            lng: p.lng,
+                            lat: p.lat,
+                            distanceMeters: p.distanceMeters,
+                            type: p.type,
+                          })),
+                        },
+                      }
+                    : m
+                ),
+              }));
+              return;
+            }
+            if (!amapKey) return;
+            const single = candRes.candidates[0];
+            const confirmedCoord =
+              single && single.lng !== undefined && single.lat !== undefined
+                ? `${single.lng},${single.lat}`
+                : undefined;
+            void resolveAmapRoute(
+              amapKey,
+              route.origin,
+              single?.name || route.destination,
+              route.mode || 'driving',
+              refOrigin,
+              confirmedCoord
+            ).then(rtInfo => {
+              if (!rtInfo) return;
+              setState(prev => ({
+                ...prev,
+                messages: prev.messages.map(m =>
+                  m.id === rtMsgId && m.routeData
+                    ? {
+                        ...m,
+                        routeData: {
+                          ...m.routeData,
+                          destination: single?.name || m.routeData.destination,
+                          userOriginCoord:
+                            refOrigin?.lng !== undefined && refOrigin?.lat !== undefined
+                              ? `${refOrigin.lng},${refOrigin.lat}`
+                              : m.routeData.userOriginCoord,
+                          originCoord: rtInfo.originCoord ?? m.routeData.originCoord,
+                          destCoord: rtInfo.destCoord ?? m.routeData.destCoord,
+                          distanceMeters: rtInfo.distanceMeters ?? m.routeData.distanceMeters,
+                          durationSeconds: rtInfo.durationSeconds ?? m.routeData.durationSeconds,
+                          distanceText: rtInfo.distanceText ?? m.routeData.distanceText,
+                          durationText: rtInfo.durationText ?? m.routeData.durationText,
+                          steps: rtInfo.steps ?? m.routeData.steps,
+                          pendingConfirmation: false,
+                        },
+                      }
+                    : m
+                ),
+              }));
+            });
           });
         }
       }
@@ -1864,17 +1933,154 @@ export default function App() {
     setWechatTab(tab);
   };
 
-  // 发红包（对方可选择收下或拒收，并在对话流显示微信样式领取/拒收结果 + 拒收退款）
-  const handleSendRedPacket = async (amount: number, wish: string) => {
-    const targetChar = activeChar;
-    if (stateRef.current.walletBalance < amount) return;
-    const tx: WalletTransaction = {
-      id: 'tx_' + Date.now(),
-      title: `发红包给 ${targetChar.name}`,
-      amount: -amount,
-      timestamp: Date.now(),
-      type: 'red_packet_out',
+  const roundCurrency = (n: number) => Math.round(n * 100) / 100;
+
+  // 零钱通属于活期存款，可与零钱一样直接用于发红包、发群红包、转账
+  const deductSpendableFunds = (
+    prev: AppState,
+    amount: number,
+    source: 'auto' | 'wallet' | 'lingqiantong',
+    title: string,
+    txType: WalletTransaction['type']
+  ): {
+    walletBalance: number;
+    lingqiantong: LingqiantongState;
+    walletTransactions: WalletTransaction[];
+    paidFromWallet: number;
+    paidFromLqt: number;
+    paymentSource: 'wallet' | 'lingqiantong' | 'mixed';
+  } | null => {
+    const settledLqt = settleLingqiantongYield(
+      prev.lingqiantong || createDefaultLingqiantongState()
+    ).next;
+    const availWallet = Math.max(0, roundCurrency(prev.walletBalance || 0));
+    const availLqt = Math.max(0, roundCurrency(settledLqt.balance || 0));
+    const need = roundCurrency(amount);
+    if (need <= 0) return null;
+
+    let paidFromWallet = 0;
+    let paidFromLqt = 0;
+
+    if (source === 'wallet') {
+      if (availWallet < need) return null;
+      paidFromWallet = need;
+    } else if (source === 'lingqiantong') {
+      if (availLqt < need) return null;
+      paidFromLqt = need;
+    } else {
+      if (roundCurrency(availWallet + availLqt) < need) return null;
+      paidFromWallet = roundCurrency(Math.min(availWallet, need));
+      paidFromLqt = roundCurrency(need - paidFromWallet);
+    }
+
+    const now = Date.now();
+    const paymentSource: 'wallet' | 'lingqiantong' | 'mixed' =
+      paidFromWallet > 0 && paidFromLqt > 0
+        ? 'mixed'
+        : paidFromLqt > 0
+          ? 'lingqiantong'
+          : 'wallet';
+    const sourceSuffix =
+      paymentSource === 'mixed'
+        ? `（零钱¥${paidFromWallet.toFixed(2)} + 零钱通¥${paidFromLqt.toFixed(2)}）`
+        : paymentSource === 'lingqiantong'
+          ? '（零钱通）'
+          : '';
+
+    const walletTx: WalletTransaction = {
+      id: 'tx_' + now,
+      title: `${title}${sourceSuffix}`,
+      amount: -need,
+      timestamp: now,
+      type: txType,
     };
+
+    const nextLqtTxs: LingqiantongTransaction[] =
+      paidFromLqt > 0
+        ? [
+            {
+              id: 'lqt_spend_' + now,
+              title: `${title}（零钱通直付）`,
+              amount: -paidFromLqt,
+              timestamp: now,
+              type: 'withdraw' as const,
+            },
+            ...settledLqt.transactions,
+          ].slice(0, 120)
+        : settledLqt.transactions;
+
+    return {
+      walletBalance: roundCurrency(availWallet - paidFromWallet),
+      lingqiantong: {
+        ...settledLqt,
+        balance: roundCurrency(availLqt - paidFromLqt),
+        transactions: nextLqtTxs,
+      },
+      walletTransactions: [walletTx, ...prev.walletTransactions],
+      paidFromWallet,
+      paidFromLqt,
+      paymentSource,
+    };
+  };
+
+  const refundSpendableFunds = (
+    prev: AppState,
+    paidFromWallet: number,
+    paidFromLqt: number,
+    title: string,
+    txType: WalletTransaction['type']
+  ): Pick<AppState, 'walletBalance' | 'lingqiantong' | 'walletTransactions'> => {
+    const now = Date.now();
+    const total = roundCurrency(paidFromWallet + paidFromLqt);
+    const lqtCur = prev.lingqiantong || createDefaultLingqiantongState();
+    const refundWalletTx: WalletTransaction = {
+      id: 'tx_ref_' + now,
+      title,
+      amount: total,
+      timestamp: now,
+      type: txType,
+    };
+    const nextLqtTxs: LingqiantongTransaction[] =
+      paidFromLqt > 0
+        ? [
+            {
+              id: 'lqt_ref_' + now,
+              title: `${title}（退回零钱通）`,
+              amount: paidFromLqt,
+              timestamp: now,
+              type: 'deposit' as const,
+            },
+            ...lqtCur.transactions,
+          ].slice(0, 120)
+        : lqtCur.transactions;
+
+    return {
+      walletBalance: roundCurrency((prev.walletBalance || 0) + paidFromWallet),
+      lingqiantong: {
+        ...lqtCur,
+        balance: roundCurrency((lqtCur.balance || 0) + paidFromLqt),
+        transactions: nextLqtTxs,
+      },
+      walletTransactions: [refundWalletTx, ...prev.walletTransactions],
+    };
+  };
+
+  // 发红包（支持零钱 / 零钱通直付，拒收时按原支付比例退回）
+  const handleSendRedPacket = async (
+    amount: number,
+    wish: string,
+    paymentSource: 'auto' | 'wallet' | 'lingqiantong' = 'auto'
+  ) => {
+    const targetChar = activeChar;
+    const probe = deductSpendableFunds(
+      stateRef.current,
+      amount,
+      paymentSource,
+      `发红包给 ${targetChar.name}`,
+      'red_packet_out'
+    );
+    if (!probe) return;
+    const { paidFromWallet, paidFromLqt, paymentSource: actualSource } = probe;
     const redMsgId = 'msg_red_' + Date.now();
     const redMsg: Message = {
       id: redMsgId,
@@ -1885,14 +2091,28 @@ export default function App() {
       redPacketAmount: amount,
       redPacketWish: wish,
       redPacketStatus: 'unread',
+      paymentSource: actualSource,
+      paymentFromWallet: paidFromWallet,
+      paymentFromLqt: paidFromLqt,
       timestamp: Date.now(),
     };
-    setState(prev => ({
-      ...prev,
-      walletBalance: prev.walletBalance - amount,
-      walletTransactions: [tx, ...prev.walletTransactions],
-      messages: [...prev.messages, redMsg],
-    }));
+    setState(prev => {
+      const deducted = deductSpendableFunds(
+        prev,
+        amount,
+        paymentSource,
+        `发红包给 ${targetChar.name}`,
+        'red_packet_out'
+      );
+      if (!deducted) return prev;
+      return {
+        ...prev,
+        walletBalance: deducted.walletBalance,
+        lingqiantong: deducted.lingqiantong,
+        walletTransactions: deducted.walletTransactions,
+        messages: [...prev.messages, redMsg],
+      };
+    });
     handleUpdateCharacterSnippet('[微信红包]', targetChar.id);
 
     const decisionDelay = stateRef.current.apiConfig.mode === 'api' ? 0 : 1400;
@@ -1904,6 +2124,13 @@ export default function App() {
       targetChar
     );
 
+    const refundLabel =
+      actualSource === 'mixed'
+        ? `已退回零钱¥${paidFromWallet.toFixed(2)}与零钱通¥${paidFromLqt.toFixed(2)}`
+        : actualSource === 'lingqiantong'
+          ? '已退回零钱通'
+          : '已退回零钱';
+
     setTimeout(() => {
       sounds.playReceive();
       const now = Date.now();
@@ -1914,7 +2141,7 @@ export default function App() {
         type: 'text',
         content: decision.accepted
           ? `🧧 ${targetChar.name || 'TA'} 领取了你的红包`
-          : `🧧 ${targetChar.name || 'TA'} 拒收了你的红包，¥${amount.toFixed(2)} 已退回零钱`,
+          : `🧧 ${targetChar.name || 'TA'} 拒收了你的红包，¥${amount.toFixed(2)} ${refundLabel}`,
         timestamp: now,
       };
       const parsedReply = parseCharacterRichActions(decision.replyText);
@@ -1934,21 +2161,18 @@ export default function App() {
       }));
 
       setState(prev => {
-        const refundTx: WalletTransaction[] = decision.accepted
-          ? []
-          : [
-              {
-                id: 'tx_ref_' + now,
-                title: `${targetChar.name || 'TA'} 拒收退回红包`,
-                amount: amount,
-                timestamp: now,
-                type: 'red_packet_in',
-              },
-            ];
+        const walletPatch = decision.accepted
+          ? {}
+          : refundSpendableFunds(
+              prev,
+              paidFromWallet,
+              paidFromLqt,
+              `${targetChar.name || 'TA'} 拒收退回红包`,
+              'red_packet_in'
+            );
         return {
           ...prev,
-          walletBalance: decision.accepted ? prev.walletBalance : prev.walletBalance + amount,
-          walletTransactions: [...refundTx, ...prev.walletTransactions],
+          ...walletPatch,
           messages: prev.messages
             .map(m =>
               m.id === redMsgId
@@ -1962,17 +2186,22 @@ export default function App() {
     }, decisionDelay);
   };
 
-  // 发转账（对方可选择收款或拒收退回，并在对话流显示微信样式收款/拒收结果 + 拒收退款）
-  const handleSendTransfer = async (amount: number, remark: string) => {
+  // 发转账（支持零钱 / 零钱通直付，拒收时按原支付比例退回）
+  const handleSendTransfer = async (
+    amount: number,
+    remark: string,
+    paymentSource: 'auto' | 'wallet' | 'lingqiantong' = 'auto'
+  ) => {
     const targetChar = activeChar;
-    if (stateRef.current.walletBalance < amount) return;
-    const tx: WalletTransaction = {
-      id: 'tx_' + Date.now(),
-      title: `转账给 ${targetChar.name}`,
-      amount: -amount,
-      timestamp: Date.now(),
-      type: 'transfer_out',
-    };
+    const probe = deductSpendableFunds(
+      stateRef.current,
+      amount,
+      paymentSource,
+      `转账给 ${targetChar.name}`,
+      'transfer_out'
+    );
+    if (!probe) return;
+    const { paidFromWallet, paidFromLqt, paymentSource: actualSource } = probe;
     const transferMsgId = 'msg_tr_' + Date.now();
     const transferMsg: Message = {
       id: transferMsgId,
@@ -1983,14 +2212,28 @@ export default function App() {
       transferAmount: amount,
       transferRemark: remark,
       transferStatus: 'pending',
+      paymentSource: actualSource,
+      paymentFromWallet: paidFromWallet,
+      paymentFromLqt: paidFromLqt,
       timestamp: Date.now(),
     };
-    setState(prev => ({
-      ...prev,
-      walletBalance: prev.walletBalance - amount,
-      walletTransactions: [tx, ...prev.walletTransactions],
-      messages: [...prev.messages, transferMsg],
-    }));
+    setState(prev => {
+      const deducted = deductSpendableFunds(
+        prev,
+        amount,
+        paymentSource,
+        `转账给 ${targetChar.name}`,
+        'transfer_out'
+      );
+      if (!deducted) return prev;
+      return {
+        ...prev,
+        walletBalance: deducted.walletBalance,
+        lingqiantong: deducted.lingqiantong,
+        walletTransactions: deducted.walletTransactions,
+        messages: [...prev.messages, transferMsg],
+      };
+    });
     handleUpdateCharacterSnippet(`[微信转账] ¥${amount.toFixed(2)}`, targetChar.id);
 
     const decisionDelay = stateRef.current.apiConfig.mode === 'api' ? 0 : 1500;
@@ -2002,6 +2245,13 @@ export default function App() {
       targetChar
     );
 
+    const refundLabel =
+      actualSource === 'mixed'
+        ? `已退回零钱¥${paidFromWallet.toFixed(2)}与零钱通¥${paidFromLqt.toFixed(2)}`
+        : actualSource === 'lingqiantong'
+          ? '已退回零钱通'
+          : '已退回零钱';
+
     setTimeout(() => {
       sounds.playReceive();
       const now = Date.now();
@@ -2012,7 +2262,7 @@ export default function App() {
         type: 'text',
         content: decision.accepted
           ? `💸 ${targetChar.name || 'TA'} 已确认收款 ¥${amount.toFixed(2)}`
-          : `💸 ${targetChar.name || 'TA'} 拒收了你的转账，¥${amount.toFixed(2)} 已退回零钱`,
+          : `💸 ${targetChar.name || 'TA'} 拒收了你的转账，¥${amount.toFixed(2)} ${refundLabel}`,
         timestamp: now,
       };
       const parsedReply = parseCharacterRichActions(decision.replyText);
@@ -2032,21 +2282,18 @@ export default function App() {
       }));
 
       setState(prev => {
-        const refundTx: WalletTransaction[] = decision.accepted
-          ? []
-          : [
-              {
-                id: 'tx_ref_' + now,
-                title: `${targetChar.name || 'TA'} 拒收退回转账`,
-                amount: amount,
-                timestamp: now,
-                type: 'transfer_in',
-              },
-            ];
+        const walletPatch = decision.accepted
+          ? {}
+          : refundSpendableFunds(
+              prev,
+              paidFromWallet,
+              paidFromLqt,
+              `${targetChar.name || 'TA'} 拒收退回转账`,
+              'transfer_in'
+            );
         return {
           ...prev,
-          walletBalance: decision.accepted ? prev.walletBalance : prev.walletBalance + amount,
-          walletTransactions: [...refundTx, ...prev.walletTransactions],
+          ...walletPatch,
           messages: prev.messages
             .map(m =>
               m.id === transferMsgId
@@ -2060,19 +2307,24 @@ export default function App() {
     }, decisionDelay);
   };
 
-  // 发群拼手气红包（多名群友依次拆抢并互动感谢）
-  const handleSendGroupRedPacket = async (amount: number, wish: string) => {
+  // 发群拼手气红包（支持零钱 / 零钱通直付）
+  const handleSendGroupRedPacket = async (
+    amount: number,
+    wish: string,
+    paymentSource: 'auto' | 'wallet' | 'lingqiantong' = 'auto'
+  ) => {
     if (!activeGroup) return;
-    if (stateRef.current.walletBalance < amount) return;
+    const probe = deductSpendableFunds(
+      stateRef.current,
+      amount,
+      paymentSource,
+      `发群红包 · ${activeGroup.name}`,
+      'red_packet_out'
+    );
+    if (!probe) return;
+    const { paidFromWallet, paidFromLqt, paymentSource: actualSource } = probe;
 
     const now = Date.now();
-    const tx: WalletTransaction = {
-      id: 'tx_grp_' + now,
-      title: `发群红包 · ${activeGroup.name}`,
-      amount: -amount,
-      timestamp: now,
-      type: 'red_packet_out',
-    };
     const redMsgId = 'msg_grp_red_' + now;
     const redMsg: Message = {
       id: redMsgId,
@@ -2084,15 +2336,29 @@ export default function App() {
       redPacketAmount: amount,
       redPacketWish: wish,
       redPacketStatus: 'unread',
+      paymentSource: actualSource,
+      paymentFromWallet: paidFromWallet,
+      paymentFromLqt: paidFromLqt,
       timestamp: now,
     };
 
-    setState(prev => ({
-      ...prev,
-      walletBalance: prev.walletBalance - amount,
-      walletTransactions: [tx, ...prev.walletTransactions],
-      messages: [...prev.messages, redMsg],
-    }));
+    setState(prev => {
+      const deducted = deductSpendableFunds(
+        prev,
+        amount,
+        paymentSource,
+        `发群红包 · ${activeGroup.name}`,
+        'red_packet_out'
+      );
+      if (!deducted) return prev;
+      return {
+        ...prev,
+        walletBalance: deducted.walletBalance,
+        lingqiantong: deducted.lingqiantong,
+        walletTransactions: deducted.walletTransactions,
+        messages: [...prev.messages, redMsg],
+      };
+    });
     handleUpdateGroupSnippet(activeGroup.id, `${stateRef.current.userProfile?.name || '我'}: [群红包] ${wish}`);
 
     const groupMsgsSnapshot = [
@@ -2567,17 +2833,148 @@ export default function App() {
     return true;
   };
 
-  // 结束通话记录（保存通话时长气泡与完整语音/视频通话文字记录，使通话记忆与文字聊天共通）
+  const handleUpdateLastUserLocation = React.useCallback(
+    (loc: NonNullable<AppState['lastUserLocation']>) => {
+      setState(prev => ({
+        ...prev,
+        lastUserLocation: loc,
+      }));
+    },
+    []
+  );
+
+  // 通话接通时立即写入记录，防止异常闪退或切后台被杀导致通话记录/语音条丢失
+  const handleCallConnected = React.useCallback(
+    (
+      callId: string,
+      initialMeta: { type: 'voice' | 'video'; direction: 'incoming' | 'outgoing'; startedAt: number }
+    ) => {
+      const targetChar = activeCall?.targetChar || activeChar;
+      const logMsgId = `call_log_${callId}`;
+      const label = initialMeta.type === 'video' ? '视频通话进行中' : '语音通话进行中';
+      setState(prev => {
+        const existsRecord = prev.callRecords.some(r => r.id === callId);
+        const nextRecords: CallRecord[] = existsRecord
+          ? prev.callRecords
+          : [
+              {
+                id: callId,
+                characterId: targetChar.id,
+                type: initialMeta.type,
+                direction: initialMeta.direction,
+                durationSeconds: 0,
+                status: 'completed',
+                timestamp: initialMeta.startedAt,
+                transcript: [],
+              },
+              ...prev.callRecords,
+            ];
+        const existsMsg = prev.messages.some(m => m.id === logMsgId);
+        const nextMessages: Message[] = existsMsg
+          ? prev.messages
+          : [
+              ...prev.messages,
+              {
+                id: logMsgId,
+                characterId: targetChar.id,
+                sender: initialMeta.direction === 'outgoing' ? 'user' : 'character',
+                type: 'call_log',
+                callType: initialMeta.type,
+                callDurationSeconds: 0,
+                callStatus: 'completed',
+                callTranscript: [],
+                content: label,
+                timestamp: initialMeta.startedAt,
+              },
+            ];
+        return {
+          ...prev,
+          callRecords: nextRecords,
+          messages: nextMessages,
+        };
+      });
+    },
+    [activeCall?.targetChar, activeChar]
+  );
+
+  // 每一轮语音对话产生后立即增量落盘，确保闪退重启后依然保留语音条
+  const handleCallTurnsUpdate = React.useCallback(
+    (callId: string, turns: CallDialogueTurn[], durationSeconds: number) => {
+      const targetChar = activeCall?.targetChar || activeChar;
+      const logMsgId = `call_log_${callId}`;
+      const dur = Math.max(0, durationSeconds);
+      const m = String(Math.floor(dur / 60)).padStart(2, '0');
+      const s = String(dur % 60).padStart(2, '0');
+      const callType = activeCall?.type || 'voice';
+      const direction = activeCall?.direction || 'outgoing';
+      const content = `${callType === 'video' ? '视频通话时长' : '通话时长'} ${m}:${s}`;
+      setState(prev => {
+        const hasRec = prev.callRecords.some(r => r.id === callId);
+        const nextRecords: CallRecord[] = hasRec
+          ? prev.callRecords.map(r =>
+              r.id === callId ? { ...r, durationSeconds: dur, transcript: turns, status: 'completed' } : r
+            )
+          : [
+              {
+                id: callId,
+                characterId: targetChar.id,
+                type: callType,
+                direction,
+                durationSeconds: dur,
+                status: 'completed',
+                timestamp: Date.now(),
+                transcript: turns,
+              },
+              ...prev.callRecords,
+            ];
+        const hasMsg = prev.messages.some(msg => msg.id === logMsgId);
+        const nextMessages: Message[] = hasMsg
+          ? prev.messages.map(msg =>
+              msg.id === logMsgId
+                ? {
+                    ...msg,
+                    callDurationSeconds: dur,
+                    callTranscript: turns,
+                    content,
+                  }
+                : msg
+            )
+          : [
+              ...prev.messages,
+              {
+                id: logMsgId,
+                characterId: targetChar.id,
+                sender: direction === 'outgoing' ? 'user' : 'character',
+                type: 'call_log',
+                callType,
+                callDurationSeconds: dur,
+                callStatus: 'completed',
+                callTranscript: turns,
+                content,
+                timestamp: Date.now(),
+              },
+            ];
+        return {
+          ...prev,
+          callRecords: nextRecords,
+          messages: nextMessages,
+        };
+      });
+    },
+    [activeCall, activeChar]
+  );
+
+  // 结束通话记录（复用同一 callId，更新已有通话气泡与记录而不是重复插入）
   const handleEndCall = (record: CallRecord, spokenTurns?: CallDialogueTurn[]) => {
     const targetChar = activeCall?.targetChar || activeChar;
     setActiveCall(null);
     const m = String(Math.floor(record.durationSeconds / 60)).padStart(2, '0');
     const s = String(record.durationSeconds % 60).padStart(2, '0');
-    const now = Date.now();
     const transcript = spokenTurns && spokenTurns.length > 0 ? spokenTurns : undefined;
+    const logMsgId = `call_log_${record.id}`;
 
     const logMsg: Message = {
-      id: 'call_log_' + now,
+      id: logMsgId,
       characterId: targetChar.id,
       sender: record.direction === 'outgoing' ? 'user' : 'character',
       type: 'call_log',
@@ -2595,14 +2992,45 @@ export default function App() {
                 ? '对方未接听'
                 : '已取消'
             : '未接听',
-      timestamp: now,
+      timestamp: record.timestamp || Date.now(),
     };
 
-    setState(prev => ({
-      ...prev,
-      callRecords: [{ ...record, characterId: targetChar.id, transcript }, ...prev.callRecords],
-      messages: [...prev.messages, logMsg],
-    }));
+    setState(prev => {
+      const hasRec = prev.callRecords.some(r => r.id === record.id);
+      const nextRecords = hasRec
+        ? prev.callRecords.map(r =>
+            r.id === record.id
+              ? {
+                  ...record,
+                  characterId: targetChar.id,
+                  transcript: transcript ?? r.transcript,
+                }
+              : r
+          )
+        : [{ ...record, characterId: targetChar.id, transcript }, ...prev.callRecords];
+
+      const hasMsg = prev.messages.some(msg => msg.id === logMsgId);
+      const nextMessages = hasMsg
+        ? prev.messages.map(msg =>
+            msg.id === logMsgId
+              ? {
+                  ...msg,
+                  callType: logMsg.callType,
+                  callDurationSeconds: logMsg.callDurationSeconds,
+                  callStatus: logMsg.callStatus,
+                  callTranscript: transcript ?? msg.callTranscript,
+                  content: logMsg.content,
+                }
+              : msg
+          )
+        : [...prev.messages, logMsg];
+
+      return {
+        ...prev,
+        callRecords: nextRecords,
+        messages: nextMessages,
+      };
+    });
     handleUpdateCharacterSnippet(logMsg.content, targetChar.id);
   };
 
@@ -2732,6 +3160,8 @@ export default function App() {
                 apiConfig: { ...prev.apiConfig, ...partial },
               }))
             }
+            onCallConnected={handleCallConnected}
+            onCallTurnsUpdate={handleCallTurnsUpdate}
             onEndCall={handleEndCall}
           />
         ) : undefined
@@ -2862,6 +3292,7 @@ export default function App() {
                 onTruncateAfterMessage={handleTruncateMessagesAfter}
                 onAddCustomMeme={handleAddCustomMeme}
                 onDeleteCustomMeme={handleDeleteCustomMeme}
+                onUpdateLastUserLocation={handleUpdateLastUserLocation}
               />
             ) : (
               <ChatScreen
@@ -2924,6 +3355,7 @@ export default function App() {
                 onTruncateAfterMessage={handleTruncateMessagesAfter}
                 onAddCustomMeme={handleAddCustomMeme}
                 onDeleteCustomMeme={handleDeleteCustomMeme}
+                onUpdateLastUserLocation={handleUpdateLastUserLocation}
               />
             )
           )}
@@ -3152,6 +3584,7 @@ export default function App() {
         <SendRedPacketModal
           character={activeChar}
           currentBalance={state.walletBalance}
+          lingqiantongBalance={state.lingqiantong?.balance || 0}
           onSendRedPacket={handleSendRedPacket}
           onClose={() => setSendRedPacketModalOpen(false)}
         />
@@ -3161,6 +3594,7 @@ export default function App() {
         <SendRedPacketModal
           character={{ ...activeChar, name: activeGroup.name }}
           currentBalance={state.walletBalance}
+          lingqiantongBalance={state.lingqiantong?.balance || 0}
           onSendRedPacket={handleSendGroupRedPacket}
           onClose={() => setGroupSendRedPacketOpen(false)}
         />
@@ -3170,6 +3604,7 @@ export default function App() {
         <TransferModal
           character={activeChar}
           currentBalance={state.walletBalance}
+          lingqiantongBalance={state.lingqiantong?.balance || 0}
           onSendTransfer={handleSendTransfer}
           onClose={() => setTransferModalOpen(false)}
         />

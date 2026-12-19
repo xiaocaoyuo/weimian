@@ -898,9 +898,9 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
               <input
                 type="number"
                 min={1024}
-                max={131072}
+                max={262144}
                 step={1024}
-                value={activeModePreset.maxContextTokens ?? (editingMode === 'novel' ? 65536 : 32768)}
+                value={activeModePreset.maxContextTokens ?? (editingMode === 'novel' ? 131072 : 65536)}
                 onChange={e => updateModePreset({ maxContextTokens: Number(e.target.value) })}
                 className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-mono text-slate-800 outline-none focus:border-blue-500"
               />

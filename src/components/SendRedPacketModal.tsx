@@ -6,21 +6,31 @@ import { sounds } from '../utils/audio';
 interface Props {
   character: CharacterCard;
   currentBalance: number;
-  onSendRedPacket: (amount: number, wish: string) => void;
+  lingqiantongBalance?: number;
+  onSendRedPacket: (amount: number, wish: string, paymentSource?: 'auto' | 'wallet' | 'lingqiantong') => void;
   onClose: () => void;
 }
 
 export const SendRedPacketModal: React.FC<Props> = ({
   character,
   currentBalance,
+  lingqiantongBalance = 0,
   onSendRedPacket,
   onClose,
 }) => {
   const [amount, setAmount] = React.useState('52.00');
   const [wish, setWish] = React.useState('恭喜发财，大吉大利');
+  const [paymentSource, setPaymentSource] = React.useState<'auto' | 'wallet' | 'lingqiantong'>('auto');
   const [error, setError] = React.useState('');
 
   const quickWishes = ['恭喜发财，大吉大利', '大吉大利，今晚开心', '想你了，给你买糖吃', '愿所得皆所期', '一生平安喜乐'];
+  const totalSpendable = Math.round((currentBalance + lingqiantongBalance) * 100) / 100;
+  const maxAvailable =
+    paymentSource === 'wallet'
+      ? currentBalance
+      : paymentSource === 'lingqiantong'
+        ? lingqiantongBalance
+        : totalSpendable;
 
   const handleSend = () => {
     const val = parseFloat(amount);
@@ -28,12 +38,18 @@ export const SendRedPacketModal: React.FC<Props> = ({
       setError('请输入有效的红包金额');
       return;
     }
-    if (val > currentBalance) {
-      setError(`零钱余额不足 (当前可用: ¥${currentBalance.toFixed(2)})`);
+    if (val > maxAvailable) {
+      const label =
+        paymentSource === 'wallet'
+          ? '零钱'
+          : paymentSource === 'lingqiantong'
+            ? '零钱通'
+            : '零钱+零钱通';
+      setError(`${label}余额不足 (当前可用: ¥${maxAvailable.toFixed(2)})`);
       return;
     }
     sounds.playCoin();
-    onSendRedPacket(val, wish.trim() || '恭喜发财，大吉大利');
+    onSendRedPacket(val, wish.trim() || '恭喜发财，大吉大利', paymentSource);
     onClose();
   };
 
@@ -51,7 +67,9 @@ export const SendRedPacketModal: React.FC<Props> = ({
         <div className="p-4 rounded-2xl bg-amber-50/50 border border-amber-100 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-600">
             <span>红包金额</span>
-            <span className="text-slate-400">零钱可用: ¥{currentBalance.toFixed(2)}</span>
+            <span className="text-slate-400 font-mono">
+              总可用: ¥{totalSpendable.toFixed(2)}
+            </span>
           </div>
 
           <div className="flex items-baseline gap-2">
@@ -79,6 +97,38 @@ export const SendRedPacketModal: React.FC<Props> = ({
                 ¥{amt}
               </button>
             ))}
+          </div>
+        </div>
+
+        {/* 付款方式（支持零钱通直付） */}
+        <div className="space-y-1.5">
+          <label className="text-[11px] font-medium text-slate-600 block">付款方式</label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { id: 'auto' as const, label: '智能付款', sub: `共¥${totalSpendable.toFixed(2)}` },
+              { id: 'wallet' as const, label: '零钱', sub: `¥${currentBalance.toFixed(2)}` },
+              { id: 'lingqiantong' as const, label: '零钱通', sub: `¥${lingqiantongBalance.toFixed(2)}` },
+            ].map(opt => {
+              const active = paymentSource === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPaymentSource(opt.id);
+                    setError('');
+                  }}
+                  className={`px-2 py-1.5 rounded-xl border text-center transition-all cursor-pointer ${
+                    active
+                      ? 'bg-amber-50 border-amber-400 text-amber-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">{opt.label}</div>
+                  <div className="text-[9.5px] font-mono opacity-75 truncate">{opt.sub}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -113,7 +163,7 @@ export const SendRedPacketModal: React.FC<Props> = ({
           <button
             onClick={handleSend}
             disabled={!amount || parseFloat(amount) <= 0}
-            className="w-full py-3 rounded-2xl bg-[#ea5d43] hover:bg-[#d84a30] text-white font-bold text-sm shadow-md active:scale-98 transition-all flex items-center justify-center gap-1.5"
+            className="w-full py-3 rounded-2xl bg-[#ea5d43] hover:bg-[#d84a30] text-white font-bold text-sm shadow-md active:scale-98 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <span>塞钱进红包 (¥{parseFloat(amount || '0').toFixed(2)})</span>
           </button>

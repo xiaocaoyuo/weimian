@@ -16,7 +16,7 @@ import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese,
   detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig,
-  sanitizeLeakedPromptTags, searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, AmapPlaceResult,
+  sanitizeLeakedPromptTags, searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, resolveDestinationCandidates, formatAmapDistance, AmapPlaceResult,
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
   splitReplyIntoBubbles, openAmapApp, reverseGeocodeAmap, generateMomentPostContent
 } from '../utils/ai';
@@ -125,6 +125,7 @@ interface Props {
   onDeleteCustomMeme?: (id: string) => void;
   quotedWorkbenchItem?: WorkbenchItem | null;
   onClearQuotedWorkbenchItem?: () => void;
+  onUpdateLastUserLocation?: (loc: NonNullable<AppState['lastUserLocation']>) => void;
 }
 
 function formatChatDividerTime(ts: number): string {
@@ -180,6 +181,7 @@ export const ChatScreen: React.FC<Props> = ({
   onDeleteCustomMeme,
   quotedWorkbenchItem,
   onClearQuotedWorkbenchItem,
+  onUpdateLastUserLocation,
 }) => {
   const { characters, activeCharacterId, messages, theme, userProfile } = state;
   const userName = userProfile?.name || '我';
@@ -701,7 +703,14 @@ export const ChatScreen: React.FC<Props> = ({
             );
           });
         } else if (m.type === 'location' && m.locationData && !m.locationData.lng) {
-          void geocodeAmapPlace(amapKey, m.locationData.name, m.locationData.city).then(geo => {
+          const refOrigin = state.lastUserLocation
+            ? {
+                lng: state.lastUserLocation.lng,
+                lat: state.lastUserLocation.lat,
+                city: state.lastUserLocation.city,
+              }
+            : undefined;
+          void geocodeAmapPlace(amapKey, m.locationData.name, m.locationData.city || refOrigin?.city, refOrigin).then(geo => {
             if (!geo) return;
             onUpdateMessages(prev =>
               prev.map(item =>
@@ -720,26 +729,83 @@ export const ChatScreen: React.FC<Props> = ({
               )
             );
           });
-        } else if (amapKey && m.type === 'amap_route' && m.routeData && !m.routeData.distanceMeters) {
-          void resolveAmapRoute(amapKey, m.routeData.origin, m.routeData.destination, m.routeData.mode).then(r => {
-            if (!r) return;
-            onUpdateMessages(prev =>
-              prev.map(item =>
-                item.id === m.id && item.routeData
-                  ? {
-                      ...item,
-                      routeData: {
-                        ...item.routeData,
-                        distanceMeters: r.distanceMeters,
-                        durationSeconds: r.durationSeconds,
-                        originCoord: r.originCoord,
-                        destCoord: r.destCoord,
-                        steps: r.steps,
-                      },
-                    }
-                  : item
-              )
-            );
+        } else if (m.type === 'amap_route' && m.routeData && !m.routeData.distanceMeters && !m.routeData.pendingConfirmation) {
+          const refOrigin = state.lastUserLocation
+            ? {
+                lng: state.lastUserLocation.lng,
+                lat: state.lastUserLocation.lat,
+                city: state.lastUserLocation.city,
+              }
+            : undefined;
+          void resolveDestinationCandidates(amapKey, m.routeData.destination, refOrigin).then(candRes => {
+            if (candRes.needsConfirmation && candRes.candidates.length > 0) {
+              onUpdateMessages(prev =>
+                prev.map(item =>
+                  item.id === m.id && item.routeData
+                    ? {
+                        ...item,
+                        routeData: {
+                          ...item.routeData,
+                          userOriginCoord:
+                            refOrigin?.lng !== undefined && refOrigin?.lat !== undefined
+                              ? `${refOrigin.lng},${refOrigin.lat}`
+                              : item.routeData.userOriginCoord,
+                          pendingConfirmation: true,
+                          confirmationNote: candRes.confirmationNote,
+                          candidates: candRes.candidates.map(p => ({
+                            id: p.id,
+                            name: p.name,
+                            address: p.address,
+                            pname: p.pname,
+                            cityname: p.cityname,
+                            adname: p.adname,
+                            lng: p.lng,
+                            lat: p.lat,
+                            distanceMeters: p.distanceMeters,
+                            type: p.type,
+                          })),
+                        },
+                      }
+                    : item
+                )
+              );
+              return;
+            }
+            if (!amapKey) return;
+            const single = candRes.candidates[0];
+            const confirmedCoord =
+              single && single.lng !== undefined && single.lat !== undefined
+                ? `${single.lng},${single.lat}`
+                : undefined;
+            void resolveAmapRoute(
+              amapKey,
+              m.routeData!.origin,
+              single?.name || m.routeData!.destination,
+              m.routeData!.mode,
+              refOrigin,
+              confirmedCoord
+            ).then(r => {
+              if (!r) return;
+              onUpdateMessages(prev =>
+                prev.map(item =>
+                  item.id === m.id && item.routeData
+                    ? {
+                        ...item,
+                        routeData: {
+                          ...item.routeData,
+                          destination: single?.name || item.routeData.destination,
+                          distanceMeters: r.distanceMeters,
+                          durationSeconds: r.durationSeconds,
+                          originCoord: r.originCoord,
+                          destCoord: r.destCoord,
+                          steps: r.steps,
+                          pendingConfirmation: false,
+                        },
+                      }
+                    : item
+                )
+              );
+            });
           });
         }
       });
@@ -1581,9 +1647,17 @@ export const ChatScreen: React.FC<Props> = ({
     setRecordSeconds(0);
     recordStartTimeRef.current = Date.now();
 
+    const isAndroidWv =
+      typeof navigator !== 'undefined' &&
+      (/; wv\)/i.test(navigator.userAgent || '') ||
+        (/Android/i.test(navigator.userAgent || '') && /Version\/\d+\.\d+/i.test(navigator.userAgent || '')));
+    const hasCustomStt = Boolean(state.apiConfig.sttEndpoint?.trim() && state.apiConfig.sttProvider !== 'browser');
+
     const SpeechRecCtor =
-      (window as unknown as { SpeechRecognition?: SpeechRecognitionConstructorLike; webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).SpeechRecognition ||
-      (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).webkitSpeechRecognition;
+      !isAndroidWv && !hasCustomStt
+        ? (window as unknown as { SpeechRecognition?: SpeechRecognitionConstructorLike; webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).SpeechRecognition ||
+          (window as unknown as { webkitSpeechRecognition?: SpeechRecognitionConstructorLike }).webkitSpeechRecognition
+        : undefined;
 
     if (SpeechRecCtor) {
       try {
@@ -2156,6 +2230,14 @@ export const ChatScreen: React.FC<Props> = ({
             lng: geo.lng,
             lat: geo.lat,
           });
+          onUpdateLastUserLocation?.({
+            name: geo.name || '我的实时位置',
+            address: geo.address || `经度 ${lng}, 纬度 ${lat}`,
+            city: geo.city || amapCity || '',
+            lng: geo.lng,
+            lat: geo.lat,
+            updatedAt: Date.now(),
+          });
         } else {
           setAmapLivePreview({
             name: '我的当前定位',
@@ -2163,6 +2245,14 @@ export const ChatScreen: React.FC<Props> = ({
             city: amapCity || '',
             lng,
             lat,
+          });
+          onUpdateLastUserLocation?.({
+            name: '我的当前定位',
+            address: `经度 ${lng}, 纬度 ${lat}`,
+            city: amapCity || '',
+            lng,
+            lat,
+            updatedAt: Date.now(),
           });
           setAmapLiveError('已读取 GPS 坐标，若地址描述不够详细可直接手动调整后发送');
         }
@@ -2206,10 +2296,17 @@ export const ChatScreen: React.FC<Props> = ({
     const q = amapQuery.trim();
     if (!q) return;
     const key = state.apiConfig.amapKey?.trim() || '';
+    const refOrigin = state.lastUserLocation
+      ? {
+          lng: state.lastUserLocation.lng,
+          lat: state.lastUserLocation.lat,
+          city: state.lastUserLocation.city,
+        }
+      : undefined;
     setAmapSearching(true);
     setAmapSearchError(null);
     try {
-      const res = await searchAmapPlaces(key, q, amapCity.trim() || undefined);
+      const res = await searchAmapPlaces(key, q, amapCity.trim() || refOrigin?.city || undefined, refOrigin);
       if (!res.success) {
         setAmapResults([]);
         setAmapSearchError(res.error || '地点检索失败');
@@ -2332,6 +2429,24 @@ export const ChatScreen: React.FC<Props> = ({
       timestamp: Date.now(),
     };
 
+    const locSnapshot =
+      typeof place.lng === 'number' &&
+      Number.isFinite(place.lng) &&
+      typeof place.lat === 'number' &&
+      Number.isFinite(place.lat)
+        ? {
+            name: place.name,
+            address: place.address,
+            city: place.city,
+            lng: place.lng,
+            lat: place.lat,
+            updatedAt: Date.now(),
+          }
+        : undefined;
+    if (locSnapshot) {
+      onUpdateLastUserLocation?.(locSnapshot);
+    }
+
     const nextSnapshot = [...messages, locMsg];
     onUpdateMessages(prev => [...prev, locMsg]);
     onUpdateCharacterSnippet?.(`[定位] ${place.name}`, targetChar.id);
@@ -2342,7 +2457,11 @@ export const ChatScreen: React.FC<Props> = ({
 
     if (onRequestCharacterReply) {
       await onRequestCharacterReply(targetChar, prompt, {
-        stateSnapshot: { ...state, messages: nextSnapshot },
+        stateSnapshot: {
+          ...state,
+          messages: nextSnapshot,
+          ...(locSnapshot ? { lastUserLocation: locSnapshot } : {}),
+        },
         appendExtraUserPrompt: true,
         localFallbackText: `收到你的定位啦，「${place.name}」看起来很不错呢，要我一起过去找你吗？`,
         chatMode: isNovelMode ? 'novel' : 'wechat',
@@ -3584,6 +3703,75 @@ export const ChatScreen: React.FC<Props> = ({
                           <div className="flex items-center gap-2 text-[10.5px] font-mono opacity-80">
                             {distText && <span>全程 {distText}</span>}
                             {durText && <span>约 {durText}</span>}
+                          </div>
+                        )}
+                        {rd.pendingConfirmation && rd.candidates && rd.candidates.length > 0 && (
+                          <div className="space-y-1.5 pt-1">
+                            <div className="text-[10.5px] font-medium text-amber-700 bg-amber-50/90 border border-amber-200/80 rounded-lg px-2 py-1 leading-snug">
+                              {rd.confirmationNote || '检测到多个同名地点，请确认就近终点后再生成路线：'}
+                            </div>
+                            <div className="space-y-1 max-h-40 overflow-y-auto">
+                              {rd.candidates.map(cand => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  onClick={async e => {
+                                    e.stopPropagation();
+                                    const key = state.apiConfig.amapKey?.trim() || '';
+                                    const refOrigin = state.lastUserLocation
+                                      ? {
+                                          lng: state.lastUserLocation.lng,
+                                          lat: state.lastUserLocation.lat,
+                                          city: state.lastUserLocation.city,
+                                        }
+                                      : undefined;
+                                    const confirmedCoord =
+                                      cand.lng !== undefined && cand.lat !== undefined
+                                        ? `${cand.lng},${cand.lat}`
+                                        : undefined;
+                                    const r = key
+                                      ? await resolveAmapRoute(key, rd.origin, cand.name, rd.mode, refOrigin, confirmedCoord)
+                                      : null;
+                                    onUpdateMessages(prev =>
+                                      prev.map(item =>
+                                        item.id === msg.id && item.routeData
+                                          ? {
+                                              ...item,
+                                              routeData: {
+                                                ...item.routeData,
+                                                destination: cand.name,
+                                                destCoord: r?.destCoord || confirmedCoord,
+                                                originCoord: r?.originCoord || item.routeData.originCoord,
+                                                distanceMeters: r?.distanceMeters ?? cand.distanceMeters,
+                                                durationSeconds: r?.durationSeconds,
+                                                distanceText: r?.distanceText,
+                                                durationText: r?.durationText,
+                                                steps: r?.steps,
+                                                pendingConfirmation: false,
+                                                confirmationNote: undefined,
+                                              },
+                                            }
+                                          : item
+                                      )
+                                    );
+                                    showAppToast(`已确认终点：${cand.name}`);
+                                  }}
+                                  className="w-full text-left px-2.5 py-1.5 rounded-xl bg-white/90 hover:bg-sky-50 border border-sky-200/80 transition-colors cursor-pointer"
+                                >
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[11px] font-semibold text-slate-800 truncate">{cand.name}</span>
+                                    {cand.distanceMeters !== undefined && (
+                                      <span className="text-[9.5px] font-mono text-sky-700 shrink-0">
+                                        {formatAmapDistance(cand.distanceMeters)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[9.5px] text-slate-500 truncate mt-0.5">
+                                    {cand.cityname ? `${cand.cityname} · ` : ''}{cand.address}
+                                  </div>
+                                </button>
+                              ))}
+                            </div>
                           </div>
                         )}
                         {noteText && (
@@ -5200,7 +5388,14 @@ export const ChatScreen: React.FC<Props> = ({
                       }
                       className="w-full text-left px-3 py-2 rounded-2xl border border-slate-200/60 bg-white/70 hover:border-emerald-300 hover:bg-emerald-50/70 transition-colors cursor-pointer"
                     >
-                      <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="text-xs font-semibold text-slate-800 truncate">{item.name}</div>
+                        {item.distanceMeters !== undefined && (
+                          <span className="text-[10px] font-mono text-emerald-700 shrink-0">
+                            {formatAmapDistance(item.distanceMeters)}
+                          </span>
+                        )}
+                      </div>
                       <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
                         {item.cityname ? `${item.cityname} · ` : ''}{item.address || item.type || '点击发送该定位'}
                       </div>

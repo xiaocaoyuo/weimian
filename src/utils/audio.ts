@@ -1321,6 +1321,39 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export async function fetchSttModels(apiConfig: Partial<ApiConfig>): Promise<{
+  success: boolean;
+  models: Array<{ id: string; isAsrLikely: boolean }>;
+  endpointUsed?: string;
+  error?: string;
+}> {
+  const endpoint = apiConfig.sttEndpoint?.trim();
+  const apiKey = (apiConfig.sttApiKey || apiConfig.apiKey || '').trim();
+  if (!endpoint) {
+    return { success: false, models: [], error: '请先填写语音识别 API 地址' };
+  }
+  try {
+    const res = await fetch('/api/stt/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint, apiKey }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      const errMsg = data.error || `HTTP ${res.status}`;
+      addLog('error', 'STT', '拉取语音识别模型列表失败', errMsg);
+      return { success: false, models: [], endpointUsed: data.endpointUsed, error: errMsg };
+    }
+    const models = Array.isArray(data.models) ? data.models : [];
+    addLog('info', 'STT', `成功拉取 ${models.length} 个 STT 候选模型`, models.slice(0, 12).map((m: { id: string }) => m.id).join(', '));
+    return { success: true, models, endpointUsed: data.endpointUsed };
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'STT', '拉取语音识别模型异常', errMsg);
+    return { success: false, models: [], error: errMsg };
+  }
+}
+
 export async function transcribeAudioWithApi(
   audioBlob: Blob,
   apiConfig: Partial<ApiConfig>
@@ -1340,7 +1373,8 @@ export async function transcribeAudioWithApi(
         mimeType: audioBlob.type || 'audio/webm',
         endpoint,
         apiKey,
-        model: apiConfig.sttModel || 'whisper-1',
+        model: (apiConfig.sttModel || '').trim(),
+        language: (apiConfig.sttLanguage || '').trim(),
       }),
     });
     const data = await res.json().catch(() => ({}));

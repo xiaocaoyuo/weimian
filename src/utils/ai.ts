@@ -1299,12 +1299,17 @@ export function buildPromptContext(
     });
   }
   if (purpose === 'chat' && activeChar.enableAmap) {
+    const userLoc = state.lastUserLocation;
+    const locHint = userLoc
+      ? `\n（{{user}}当前所在位置：${userLoc.city ? `${userLoc.city} · ` : ''}${userLoc.name}${userLoc.address ? `，${userLoc.address}` : ''}，坐标 ${userLoc.lng},${userLoc.lat}。规划路线与推荐地点时请优先以此附近为准，严禁擅自选定远距离外省同名地点。）`
+      : '\n（规划路线与推荐地点时优先以{{user}}当前所在位置附近为准；如遇重名地点不确定具体位置，先列出选项请{{user}}确认。）';
     postHistoryMsgs.push({
       role: 'system',
       content:
         '【高德地图行程与导航权限已开启】当玩家请你规划行程、推荐约会/吃饭地点、或询问路线导航时，你可以在自然回复结尾附带以下结构化标签（系统会生成可调起高德地图的导航卡片）：\n' +
         '- 推荐具体地点/发位置：[AMAP_POI:地点名称|城市或区县名|推荐理由或小贴士]\n' +
-        '- 发送路线/安排行程导航：[AMAP_ROUTE:行程标题|出发地(如当前所在城市具体点位)|目的地名称|driving或walking或transit|沿途安排与贴士]',
+        '- 发送路线/安排行程导航：[AMAP_ROUTE:行程标题|出发地(如当前所在城市具体点位)|目的地名称|driving或walking或transit|沿途安排与贴士]' +
+        locHint,
     });
   }
   if (
@@ -3153,11 +3158,17 @@ export async function queryWeather(city: string, amapKey?: string): Promise<{
     const res = await fetch(`/api/weather?${qs.toString()}`);
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.weather) {
-      return { ok: false, error: data.error || `未能查询到「${cleanCity}」的天气` };
+      const errMsg = data.error || `未能查询到「${cleanCity}」的天气`;
+      addLog('warn', 'Weather', `天气查询失败: ${cleanCity}`, errMsg);
+      return { ok: false, error: errMsg };
     }
-    return { ok: true, weather: data.weather as NonNullable<Message['weatherData']> };
+    const w = data.weather as NonNullable<Message['weatherData']>;
+    addLog('info', 'Weather', `天气查询成功: ${w.city}`, `${w.condition} ${w.tempC}°C`);
+    return { ok: true, weather: w };
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'Weather', `天气查询异常: ${cleanCity}`, errMsg);
+    return { ok: false, error: errMsg };
   }
 }
 
@@ -3478,6 +3489,28 @@ export function buildAmapDirectionUrl(rd: NonNullable<Message['routeData']>): st
     : `androidamap://poi?sourceApplication=weimian&keywords=${destKeyword}&dev=0`;
 }
 
+export interface AmapRefOrigin {
+  lng?: number;
+  lat?: number;
+  city?: string;
+}
+
+function calcDistanceMetersClient(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+}
+
+export function formatAmapDistance(meters?: number): string {
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '';
+  return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
+}
+
 export async function reverseGeocodeAmap(
   amapKey: string,
   lng: number,
@@ -3490,7 +3523,11 @@ export async function reverseGeocodeAmap(
       body: JSON.stringify({ key: (amapKey || '').trim(), lng, lat }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok || !data.ok) return null;
+    if (!res.ok || !data.ok) {
+      addLog('warn', 'Amap', '逆地理编码未成功', data.error || `HTTP ${res.status}`);
+      return null;
+    }
+    addLog('info', 'Amap', `逆地理编码成功: ${data.name || '当前位置'}`, `${data.city || ''} ${data.address || ''}`.trim());
     return {
       name: String(data.name || '我的实时位置'),
       address: String(data.address || `${lat.toFixed(5)}, ${lng.toFixed(5)}`),
@@ -3498,7 +3535,8 @@ export async function reverseGeocodeAmap(
       lng: Number.isFinite(Number(data.lng)) ? Number(data.lng) : lng,
       lat: Number.isFinite(Number(data.lat)) ? Number(data.lat) : lat,
     };
-  } catch {
+  } catch (err) {
+    addLog('error', 'Amap', '逆地理编码异常', err instanceof Error ? err.message : String(err));
     return null;
   }
 }
@@ -3507,31 +3545,48 @@ export interface AmapPlaceResult {
   id: string;
   name: string;
   address: string;
+  pname?: string;
   cityname?: string;
   adname?: string;
   location?: string;
   lng?: number;
   lat?: number;
+  distanceMeters?: number;
   type?: string;
 }
 
 export async function searchAmapPlaces(
   amapKey: string,
   keywords: string,
-  city?: string
+  city?: string,
+  refOrigin?: AmapRefOrigin
 ): Promise<{ success: boolean; pois: AmapPlaceResult[]; error?: string }> {
   const key = (amapKey || '').trim();
   const kw = (keywords || '').trim();
   if (!kw) return { success: false, pois: [], error: '请输入搜索关键词' };
+  const hasOrigin =
+    typeof refOrigin?.lng === 'number' &&
+    Number.isFinite(refOrigin.lng) &&
+    typeof refOrigin?.lat === 'number' &&
+    Number.isFinite(refOrigin.lat);
   try {
     const res = await fetch('/api/place/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, keywords: kw, city: city?.trim() || '' }),
+      body: JSON.stringify({
+        key,
+        keywords: kw,
+        city: city?.trim() || '',
+        userCity: refOrigin?.city?.trim() || '',
+        originLng: hasOrigin ? refOrigin!.lng : undefined,
+        originLat: hasOrigin ? refOrigin!.lat : undefined,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { success: false, pois: [], error: data.error || `HTTP ${res.status}` };
+      const errMsg = data.error || `HTTP ${res.status}`;
+      addLog('error', 'Amap', `地点检索失败: ${kw}`, errMsg);
+      return { success: false, pois: [], error: errMsg };
     }
     const pois: AmapPlaceResult[] = (Array.isArray(data.pois) ? data.pois : []).map(
       (p: Record<string, unknown>, idx: number) => {
@@ -3539,37 +3594,182 @@ export async function searchAmapPlaces(
         const [lngStr, latStr] = locStr.split(',');
         const parsedLng = typeof p.lng === 'number' ? p.lng : Number(lngStr);
         const parsedLat = typeof p.lat === 'number' ? p.lat : Number(latStr);
+        const hasCoord = Number.isFinite(parsedLng) && Number.isFinite(parsedLat);
+        const pname = typeof p.pname === 'string' ? p.pname : undefined;
         const cityname = typeof p.cityname === 'string' ? p.cityname : undefined;
         const adname = typeof p.adname === 'string' ? p.adname : undefined;
         const rawAddr = typeof p.address === 'string' ? p.address : '';
+        const distVal =
+          typeof p.distanceMeters === 'number' && Number.isFinite(p.distanceMeters)
+            ? p.distanceMeters
+            : hasOrigin && hasCoord
+              ? calcDistanceMetersClient(refOrigin!.lat!, refOrigin!.lng!, parsedLat, parsedLng)
+              : undefined;
         return {
           id: typeof p.id === 'string' && p.id ? p.id : `poi_${idx}`,
           name: typeof p.name === 'string' && p.name ? p.name : kw,
-          address: rawAddr || [cityname, adname].filter(Boolean).join('') || kw,
+          address: rawAddr || [pname, cityname, adname].filter(Boolean).join('') || kw,
+          pname,
           cityname,
           adname,
-          location: locStr || (Number.isFinite(parsedLng) && Number.isFinite(parsedLat) ? `${parsedLng},${parsedLat}` : undefined),
-          lng: Number.isFinite(parsedLng) ? parsedLng : undefined,
-          lat: Number.isFinite(parsedLat) ? parsedLat : undefined,
+          location: locStr || (hasCoord ? `${parsedLng},${parsedLat}` : undefined),
+          lng: hasCoord ? parsedLng : undefined,
+          lat: hasCoord ? parsedLat : undefined,
+          distanceMeters: distVal,
           type: typeof p.type === 'string' ? p.type : undefined,
         };
       }
     );
+    if (hasOrigin) {
+      pois.sort((a, b) => {
+        if (a.distanceMeters !== undefined && b.distanceMeters !== undefined) {
+          return a.distanceMeters - b.distanceMeters;
+        }
+        if (a.distanceMeters !== undefined) return -1;
+        if (b.distanceMeters !== undefined) return 1;
+        return 0;
+      });
+    }
+    addLog(
+      'info',
+      'Amap',
+      `地点检索「${kw}」返回 ${pois.length} 个结果`,
+      pois.slice(0, 5).map(p => `${p.name} (${p.cityname || p.address}${p.distanceMeters ? `, ${formatAmapDistance(p.distanceMeters)}` : ''})`).join('\n')
+    );
     return { success: true, pois };
   } catch (err) {
-    return { success: false, pois: [], error: err instanceof Error ? err.message : String(err) };
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'Amap', `地点检索异常: ${kw}`, errMsg);
+    return { success: false, pois: [], error: errMsg };
   }
+}
+
+/**
+ * 以 {{user}} 当前所在位置为基准检索候选终点：
+ * - 若存在多个重名/相近结果，标记 needsConfirmation=true，列出就近候选等待确认
+ * - 严禁直接选取远距离外省点位
+ */
+export async function resolveDestinationCandidates(
+  amapKey: string,
+  destinationName: string,
+  refOrigin?: AmapRefOrigin
+): Promise<{
+  candidates: AmapPlaceResult[];
+  needsConfirmation: boolean;
+  confirmationNote?: string;
+}> {
+  const kw = destinationName.trim();
+  if (!kw) return { candidates: [], needsConfirmation: false };
+  const hasOrigin =
+    typeof refOrigin?.lng === 'number' &&
+    Number.isFinite(refOrigin.lng) &&
+    typeof refOrigin?.lat === 'number' &&
+    Number.isFinite(refOrigin.lat);
+
+  const searchRes = await searchAmapPlaces(amapKey, kw, refOrigin?.city, refOrigin);
+  const allPois = searchRes.pois.filter(p => p.lng !== undefined && p.lat !== undefined);
+  if (allPois.length === 0) {
+    return { candidates: [], needsConfirmation: false };
+  }
+
+  // 有用户坐标时：优先保留 80km 内就近结果，严格避免外省点位混入
+  const localPois = hasOrigin
+    ? allPois.filter(p => typeof p.distanceMeters === 'number' && p.distanceMeters <= 80000)
+    : [];
+  const workingList = localPois.length > 0 ? localPois : allPois;
+
+  // 若仅有远距离/跨城结果，必须让用户二次确认
+  if (
+    hasOrigin &&
+    localPois.length === 0 &&
+    typeof workingList[0]?.distanceMeters === 'number' &&
+    workingList[0].distanceMeters > 100000
+  ) {
+    addLog(
+      'warn',
+      'Amap',
+      `「${kw}」未在附近 80km 内找到，拦截远距离自动导航`,
+      `最近结果距您 ${formatAmapDistance(workingList[0].distanceMeters)}: ${workingList[0].address}`
+    );
+    return {
+      candidates: workingList.slice(0, 6),
+      needsConfirmation: true,
+      confirmationNote: `未在您附近找到「${kw}」，以下候选距离较远，请确认后再生成路线：`,
+    };
+  }
+
+  // 检查是否出现多个重名或同词地点（如多个“万达广场”、“星巴克”等）
+  const normalizedKw = kw.replace(/\s+/g, '').toLowerCase();
+  const exactOrClose = workingList.filter(p => {
+    const n = p.name.replace(/\s+/g, '').toLowerCase();
+    return n === normalizedKw || n.includes(normalizedKw) || normalizedKw.includes(n);
+  });
+  const candidatePool = (exactOrClose.length >= 2 ? exactOrClose : workingList).slice(0, 6);
+
+  if (candidatePool.length >= 2) {
+    // 若第一条与第二条名称高度相似或不在同一具体点（相距 > 150m），交由用户确认
+    const p0 = candidatePool[0];
+    const p1 = candidatePool[1];
+    const gap =
+      p0.lng !== undefined && p0.lat !== undefined && p1.lng !== undefined && p1.lat !== undefined
+        ? calcDistanceMetersClient(p0.lat, p0.lng, p1.lat, p1.lng)
+        : 9999;
+    if (gap > 150) {
+      addLog(
+        'info',
+        'Amap',
+        `检索到多个「${kw}」候选点位，等待用户确认`,
+        candidatePool.map(p => `${p.name} - ${p.address}${p.distanceMeters ? ` (${formatAmapDistance(p.distanceMeters)})` : ''}`).join('\n')
+      );
+      return {
+        candidates: candidatePool,
+        needsConfirmation: true,
+        confirmationNote: hasOrigin
+          ? `检测到多个匹配「${kw}」的就近地点（已按距离从近到远排序），请点击确认终点：`
+          : `检测到多个匹配「${kw}」的地点，请确认具体目的地后再生成路线：`,
+      };
+    }
+  }
+
+  return { candidates: [candidatePool[0]], needsConfirmation: false };
 }
 
 export async function geocodeAmapPlace(
   amapKey: string,
   address: string,
-  city?: string
+  city?: string,
+  refOrigin?: AmapRefOrigin
 ): Promise<{ lng?: number; lat?: number; formattedAddress?: string; locationStr?: string; city?: string } | null> {
   const key = (amapKey || '').trim();
   if (!address.trim()) return null;
+  const hasOrigin =
+    typeof refOrigin?.lng === 'number' &&
+    Number.isFinite(refOrigin.lng) &&
+    typeof refOrigin?.lat === 'number' &&
+    Number.isFinite(refOrigin.lat);
+  const effectiveCity = city?.trim() || refOrigin?.city?.trim() || '';
+
+  // 有用户坐标时优先走就近 POI 搜索，防止地理编码直接返回外省同名点
+  if (hasOrigin) {
+    const poiRes = await searchAmapPlaces(key, address, effectiveCity || undefined, refOrigin);
+    const p = poiRes.pois[0];
+    if (p?.lng && p?.lat) {
+      if (typeof p.distanceMeters === 'number' && p.distanceMeters > 150000 && !city?.trim()) {
+        addLog('warn', 'Amap', `地理编码「${address}」最近匹配仍过远 (${formatAmapDistance(p.distanceMeters)})，已跳过自动采用`);
+        return null;
+      }
+      return {
+        lng: p.lng,
+        lat: p.lat,
+        formattedAddress: p.address,
+        locationStr: `${p.lng},${p.lat}`,
+        city: p.cityname || effectiveCity || undefined,
+      };
+    }
+  }
+
   if (!key) {
-    const freeRes = await searchAmapPlaces('', address, city);
+    const freeRes = await searchAmapPlaces('', address, effectiveCity || undefined, refOrigin);
     const p = freeRes.pois[0];
     if (p?.lng && p?.lat) {
       return {
@@ -3577,7 +3777,7 @@ export async function geocodeAmapPlace(
         lat: p.lat,
         formattedAddress: p.address,
         locationStr: `${p.lng},${p.lat}`,
-        city: p.cityname || city?.trim() || undefined,
+        city: p.cityname || effectiveCity || undefined,
       };
     }
     return null;
@@ -3586,7 +3786,14 @@ export async function geocodeAmapPlace(
     const res = await fetch('/api/amap/geocode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, address: address.trim(), city: city?.trim() || '' }),
+      body: JSON.stringify({
+        key,
+        address: address.trim(),
+        city: effectiveCity,
+        userCity: refOrigin?.city?.trim() || '',
+        originLng: hasOrigin ? refOrigin!.lng : undefined,
+        originLat: hasOrigin ? refOrigin!.lat : undefined,
+      }),
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.found && data.lng !== undefined && data.lat !== undefined) {
@@ -3597,23 +3804,10 @@ export async function geocodeAmapPlace(
         lat: Number.isFinite(lat) ? lat : undefined,
         formattedAddress: typeof data.address === 'string' ? data.address : undefined,
         locationStr: Number.isFinite(lng) && Number.isFinite(lat) ? `${lng},${lat}` : undefined,
-        city: typeof data.city === 'string' && data.city ? data.city : city?.trim() || undefined,
+        city: typeof data.city === 'string' && data.city ? data.city : effectiveCity || undefined,
       };
     }
-    const first = Array.isArray(data.geocodes) ? data.geocodes[0] : null;
-    if (first?.location) {
-      const [lngStr, latStr] = String(first.location).split(',');
-      const lng = Number(lngStr);
-      const lat = Number(latStr);
-      return {
-        lng: Number.isFinite(lng) ? lng : undefined,
-        lat: Number.isFinite(lat) ? lat : undefined,
-        formattedAddress: first.formatted_address,
-        locationStr: String(first.location),
-        city: typeof first.city === 'string' && first.city ? first.city : city?.trim() || undefined,
-      };
-    }
-    const poiRes = await searchAmapPlaces(key, address, city);
+    const poiRes = await searchAmapPlaces(key, address, effectiveCity || undefined, refOrigin);
     const p = poiRes.pois[0];
     if (p?.lng && p?.lat) {
       return {
@@ -3621,11 +3815,12 @@ export async function geocodeAmapPlace(
         lat: p.lat,
         formattedAddress: p.address,
         locationStr: `${p.lng},${p.lat}`,
-        city: p.cityname || city?.trim() || undefined,
+        city: p.cityname || effectiveCity || undefined,
       };
     }
     return null;
-  } catch {
+  } catch (err) {
+    addLog('error', 'Amap', `地理编码异常: ${address}`, err instanceof Error ? err.message : String(err));
     return null;
   }
 }
@@ -3634,7 +3829,9 @@ export async function resolveAmapRoute(
   amapKey: string,
   origin: string,
   destination: string,
-  mode: 'driving' | 'walking' | 'transit' = 'driving'
+  mode: 'driving' | 'walking' | 'transit' = 'driving',
+  refOrigin?: AmapRefOrigin,
+  confirmedDestCoord?: string
 ): Promise<{
   originCoord?: string;
   destCoord?: string;
@@ -3645,28 +3842,64 @@ export async function resolveAmapRoute(
   steps?: string[];
 } | null> {
   const key = (amapKey || '').trim();
-  if (!key || !destination.trim()) return null;
+  if (!key || (!destination.trim() && !confirmedDestCoord)) return null;
+  const hasOrigin =
+    typeof refOrigin?.lng === 'number' &&
+    Number.isFinite(refOrigin.lng) &&
+    typeof refOrigin?.lat === 'number' &&
+    Number.isFinite(refOrigin.lat);
+  const coordRegex = /^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/;
   try {
-    const [origGeo, destGeo] = await Promise.all([
-      origin.trim() ? geocodeAmapPlace(key, origin.trim()) : Promise.resolve(null),
-      geocodeAmapPlace(key, destination.trim()),
-    ]);
-    const originParam = origGeo?.locationStr || origin.trim();
-    const destParam = destGeo?.locationStr || destination.trim();
-    if (!originParam || !destParam) {
-      return destGeo?.locationStr ? { destCoord: destGeo.locationStr } : null;
+    let originParam = '';
+    if (hasOrigin && (!origin.trim() || /(当前位置|我的位置|这里|这儿|现在位置)/.test(origin))) {
+      originParam = `${refOrigin!.lng},${refOrigin!.lat}`;
+    } else if (coordRegex.test(origin.trim())) {
+      originParam = origin.trim();
+    } else if (origin.trim()) {
+      const origGeo = await geocodeAmapPlace(key, origin.trim(), refOrigin?.city, refOrigin);
+      originParam = origGeo?.locationStr || (hasOrigin ? `${refOrigin!.lng},${refOrigin!.lat}` : origin.trim());
+    } else if (hasOrigin) {
+      originParam = `${refOrigin!.lng},${refOrigin!.lat}`;
     }
+
+    let destParam = confirmedDestCoord && coordRegex.test(confirmedDestCoord) ? confirmedDestCoord : '';
+    if (!destParam) {
+      if (coordRegex.test(destination.trim())) {
+        destParam = destination.trim();
+      } else {
+        const destGeo = await geocodeAmapPlace(key, destination.trim(), refOrigin?.city, refOrigin);
+        destParam = destGeo?.locationStr || '';
+      }
+    }
+
+    if (!originParam || !destParam) {
+      addLog('warn', 'Amap', '路线规划中止：缺少起点或已确认终点坐标', `origin=${origin} | dest=${destination}`);
+      return destParam ? { destCoord: destParam } : null;
+    }
+
     const res = await fetch('/api/amap/direction', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ key, origin: originParam, destination: destParam, mode }),
+      body: JSON.stringify({
+        key,
+        origin: originParam,
+        destination: destParam,
+        mode,
+        userCity: refOrigin?.city?.trim() || '',
+        originLng: hasOrigin ? refOrigin!.lng : undefined,
+        originLat: hasOrigin ? refOrigin!.lat : undefined,
+      }),
     });
     const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      addLog('error', 'Amap', `路线规划失败: ${destination}`, data.error || `HTTP ${res.status}`);
+      return null;
+    }
     const distMeters = typeof data.distanceMeters === 'number' ? data.distanceMeters : undefined;
     const durSeconds = typeof data.durationSeconds === 'number' ? data.durationSeconds : undefined;
-    return {
-      originCoord: typeof data.originCoord === 'string' ? data.originCoord : origGeo?.locationStr,
-      destCoord: typeof data.destCoord === 'string' ? data.destCoord : destGeo?.locationStr,
+    const out = {
+      originCoord: typeof data.originCoord === 'string' ? data.originCoord : originParam,
+      destCoord: typeof data.destCoord === 'string' ? data.destCoord : destParam,
       distanceText:
         (typeof data.distanceText === 'string' && data.distanceText) ||
         (distMeters
@@ -3681,7 +3914,10 @@ export async function resolveAmapRoute(
       durationSeconds: durSeconds,
       steps: Array.isArray(data.steps) ? data.steps.filter((s: unknown) => typeof s === 'string') : undefined,
     };
-  } catch {
+    addLog('info', 'Amap', `路线规划成功 (${mode}): ${origin} → ${destination}`, `${out.distanceText || ''} ${out.durationText || ''}`.trim());
+    return out;
+  } catch (err) {
+    addLog('error', 'Amap', `路线规划异常: ${destination}`, err instanceof Error ? err.message : String(err));
     return null;
   }
 }

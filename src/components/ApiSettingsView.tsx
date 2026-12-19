@@ -14,6 +14,7 @@ import {
   fetchEdgeVoices,
   fetchMinimaxModels,
   fetchMinimaxVoices,
+  fetchSttModels,
   EdgeVoiceItem,
   MinimaxVoiceItem,
   MinimaxModelItem,
@@ -72,6 +73,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     sttEndpoint: config.sttEndpoint || '',
     sttModel: config.sttModel || 'whisper-1',
     sttApiKey: config.sttApiKey || '',
+    sttLanguage: config.sttLanguage || 'zh',
     imageProvider: config.imageProvider || 'pollinations',
     imageEndpoint: config.imageEndpoint || '',
     imageApiKey: config.imageApiKey || '',
@@ -143,6 +145,11 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
   const [newCustomParamKey, setNewCustomParamKey] = React.useState('');
   const [newCustomParamType, setNewCustomParamType] = React.useState<'string' | 'number' | 'boolean'>('string');
   const [newCustomParamValue, setNewCustomParamValue] = React.useState('');
+
+  // 语音识别（STT）模型拉取状态
+  const [fetchingSttModels, setFetchingSttModels] = React.useState(false);
+  const [fetchedSttModels, setFetchedSttModels] = React.useState<{ id: string; isAsrLikely?: boolean }[]>([]);
+  const [sttModelsError, setSttModelsError] = React.useState<string | null>(null);
 
   const handleChange = (field: keyof ApiConfig, value: unknown) => {
     setFormData(prev => ({ ...prev, [field]: value }));
@@ -1811,9 +1818,12 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               </div>
 
               <div className="space-y-2.5 pt-1">
+                <div className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-200/70 text-[10.5px] text-emerald-900 leading-relaxed">
+                  桌面及普通手机浏览器支持免费原生语音识别；Android 内嵌 WebView 中原生识别易崩溃，已自动停用并改走此处配置的 STT 接口（推荐 Groq Whisper 或硅基流动 SenseVoiceSmall，均提供免费额度，也可填写任意兼容 OpenAI Audio Transcriptions 的自定义接口）。
+                </div>
                 <div>
                   <label className="text-[11px] font-semibold text-slate-700 block mb-1">
-                    语音识别 API 地址 (Transcriptions Endpoint，选填备用)
+                    语音识别 API 地址 (Transcriptions Endpoint)
                   </label>
                   <input
                     type="text"
@@ -1823,16 +1833,92 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                     className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">识别模型 (Model)</label>
-                    <input
-                      type="text"
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-slate-700">
+                      识别模型 (Model，可留空或从接口拉取)
+                    </label>
+                    <button
+                      type="button"
+                      disabled={fetchingSttModels || !(formData.sttEndpoint || '').trim()}
+                      onClick={async () => {
+                        setFetchingSttModels(true);
+                        setSttModelsError(null);
+                        try {
+                          const res = await fetchSttModels(formData);
+                          if (res.success && res.models.length > 0) {
+                            setFetchedSttModels(res.models);
+                            if (!(formData.sttModel || '').trim()) {
+                              const firstPreferred = res.models.find(m => m.isAsrLikely) || res.models[0];
+                              if (firstPreferred) handleChange('sttModel', firstPreferred.id);
+                            }
+                          } else {
+                            setFetchedSttModels([]);
+                            setSttModelsError(res.error || '未拉取到可用模型，请手动填写或留空');
+                          }
+                        } catch (err) {
+                          setSttModelsError(err instanceof Error ? err.message : '拉取 STT 模型失败');
+                        } finally {
+                          setFetchingSttModels(false);
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white text-[10.5px] font-semibold inline-flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      {fetchingSttModels ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : (
+                        <RefreshCw className="w-3 h-3" />
+                      )}
+                      <span>拉取模型列表</span>
+                    </button>
+                  </div>
+                  {fetchedSttModels.length > 0 && (
+                    <select
                       value={formData.sttModel || ''}
                       onChange={e => handleChange('sttModel', e.target.value)}
-                      placeholder="whisper-1 / FunAudioLLM/SenseVoiceSmall"
-                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
-                    />
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50/50 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                    >
+                      <option value="">-- 留空（由接口默认处理） --</option>
+                      {fetchedSttModels.map(m => (
+                        <option key={m.id} value={m.id}>
+                          {m.isAsrLikely ? `[推荐识别] ${m.id}` : m.id}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <input
+                    type="text"
+                    value={formData.sttModel || ''}
+                    onChange={e => handleChange('sttModel', e.target.value)}
+                    placeholder="可留空，或填 whisper-1 / FunAudioLLM/SenseVoiceSmall"
+                    className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs font-mono text-slate-800 outline-none focus:border-emerald-500"
+                  />
+                  {sttModelsError && (
+                    <div className="text-[10.5px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                      {sttModelsError}
+                    </div>
+                  )}
+                  {fetchedSttModels.length > 0 && !sttModelsError && (
+                    <div className="text-[10px] text-emerald-700">
+                      已拉取 {fetchedSttModels.length} 个模型，语音识别模型已优先排在前面。
+                    </div>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] font-semibold text-slate-700 block mb-1">识别语言 (Language)</label>
+                    <select
+                      value={formData.sttLanguage || 'zh'}
+                      onChange={e => handleChange('sttLanguage', e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-white/80 bg-white/85 text-xs text-slate-800 outline-none focus:border-emerald-500"
+                    >
+                      <option value="zh">中文 (zh)</option>
+                      <option value="auto">自动检测 (留空)</option>
+                      <option value="en">英语 (en)</option>
+                      <option value="ja">日语 (ja)</option>
+                      <option value="ko">韩语 (ko)</option>
+                      <option value="yue">粤语 (yue)</option>
+                    </select>
                   </div>
                   <div>
                     <label className="text-[11px] font-semibold text-slate-700 block mb-1">STT API Key (选填)</label>

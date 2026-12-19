@@ -92,7 +92,7 @@ export const defaultWechatPreset: ModeSamplingPreset = {
   frequencyPenalty: 0,
   presencePenalty: 0,
   maxTokens: 2048,
-  maxContextTokens: 32768,
+  maxContextTokens: 65536,
   worldBookScanDepth: 6,
   systemPromptOverride: DEFAULT_WECHAT_CORE_RULES,
   enableAuthorNote: true,
@@ -113,7 +113,7 @@ export const defaultNovelPreset: ModeSamplingPreset = {
   frequencyPenalty: 0.05,
   presencePenalty: 0.05,
   maxTokens: 2600,
-  maxContextTokens: 65536,
+  maxContextTokens: 131072,
   worldBookScanDepth: 8,
   systemPromptOverride: DEFAULT_NOVEL_CORE_RULES,
   enableAuthorNote: true,
@@ -134,7 +134,7 @@ export const defaultGlobalPreset: ModeSamplingPreset = {
   frequencyPenalty: 0.05,
   presencePenalty: 0.05,
   maxTokens: 2048,
-  maxContextTokens: 32768,
+  maxContextTokens: 65536,
   worldBookScanDepth: 6,
   systemPromptOverride: '',
   enableAuthorNote: false,
@@ -160,7 +160,7 @@ export const defaultApiConfig: ApiConfig = {
   frequencyPenalty: 0,
   presencePenalty: 0,
   maxTokens: 2048,
-  maxContextTokens: 32768,
+  maxContextTokens: 65536,
   worldBookScanDepth: 6,
   systemPromptOverride: DEFAULT_WECHAT_CORE_RULES,
   enableAuthorNote: true,
@@ -223,6 +223,7 @@ export const defaultApiConfig: ApiConfig = {
   sttEndpoint: 'https://api.openai.com/v1/audio/transcriptions',
   sttModel: 'whisper-1',
   sttApiKey: '',
+  sttLanguage: 'zh',
   imageProvider: 'pollinations',
   imageEndpoint: '',
   imageApiKey: '',
@@ -244,8 +245,8 @@ export const defaultApiConfig: ApiConfig = {
   combineCharacterAndGlobalJailbreak: true,
   mapProvider: 'amap',
   amapKey: '',
-  contextWindowSize: 40,
-  maxMemoryCount: 30,
+  contextWindowSize: 80,
+  maxMemoryCount: 60,
   enableAutoSummarize: true,
   enableEbbinghausMemory: true,
   enableProactiveMessage: false,
@@ -931,6 +932,14 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
     callFloatingPos: rawCallPos && typeof rawCallPos.x === 'number' && typeof rawCallPos.y === 'number' ? { x: rawCallPos.x, y: rawCallPos.y } : undefined,
     momentsCoverImage: typeof parsed.momentsCoverImage === 'string' ? parsed.momentsCoverImage : '',
     appliedWorkbenchCss: typeof parsed.appliedWorkbenchCss === 'string' ? parsed.appliedWorkbenchCss : '',
+    lastUserLocation:
+      parsed.lastUserLocation &&
+      typeof parsed.lastUserLocation === 'object' &&
+      Number.isFinite(Number((parsed.lastUserLocation as { lng?: unknown }).lng)) &&
+      Number.isFinite(Number((parsed.lastUserLocation as { lat?: unknown }).lat))
+        ? (parsed.lastUserLocation as AppState['lastUserLocation'])
+        : undefined,
+    migratedContextDefaultV3: true,
     apiConfig: (() => {
       const merged: ApiConfig = { ...defaultApiConfig, ...rawApiConfig };
       if (!Array.isArray(merged.jailbreakPresets) || merged.jailbreakPresets.length === 0) {
@@ -1027,19 +1036,36 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       if (merged.combineCharacterAndGlobalJailbreak === undefined) {
         merged.combineCharacterAndGlobalJailbreak = true;
       }
-      // 将旧版未扩容的 10 条 / 8192 token 默认上下文平滑升级到更长上限（仅迁移一次）
+      // 将旧版未扩容的 10/40 条 / 8192/32768 token 默认上下文平滑升级到更长上限（仅迁移一次）
       if (parsed.migratedContextDefaultV2 !== true) {
         if (!merged.contextWindowSize || merged.contextWindowSize === 10) {
-          merged.contextWindowSize = 40;
+          merged.contextWindowSize = 80;
         }
         if (merged.wechatPreset && (!merged.wechatPreset.maxContextTokens || merged.wechatPreset.maxContextTokens === 8192)) {
-          merged.wechatPreset.maxContextTokens = 32768;
+          merged.wechatPreset.maxContextTokens = 65536;
         }
         if (merged.novelPreset && (!merged.novelPreset.maxContextTokens || merged.novelPreset.maxContextTokens === 12000)) {
-          merged.novelPreset.maxContextTokens = 65536;
+          merged.novelPreset.maxContextTokens = 131072;
         }
         if (!merged.maxContextTokens || merged.maxContextTokens === 8192) {
-          merged.maxContextTokens = 32768;
+          merged.maxContextTokens = 65536;
+        }
+      }
+      if (parsed.migratedContextDefaultV3 !== true) {
+        if (!merged.contextWindowSize || merged.contextWindowSize <= 40) {
+          merged.contextWindowSize = 80;
+        }
+        if (!merged.maxMemoryCount || merged.maxMemoryCount <= 30) {
+          merged.maxMemoryCount = 60;
+        }
+        if (merged.wechatPreset && (!merged.wechatPreset.maxContextTokens || merged.wechatPreset.maxContextTokens === 32768)) {
+          merged.wechatPreset.maxContextTokens = 65536;
+        }
+        if (merged.novelPreset && (!merged.novelPreset.maxContextTokens || merged.novelPreset.maxContextTokens === 65536)) {
+          merged.novelPreset.maxContextTokens = 131072;
+        }
+        if (!merged.maxContextTokens || merged.maxContextTokens === 32768) {
+          merged.maxContextTokens = 65536;
         }
       }
       return merged;
@@ -1619,6 +1645,7 @@ export function buildSelectiveBackupPayload(
       partialApi.sttEndpoint = state.apiConfig.sttEndpoint;
       partialApi.sttModel = state.apiConfig.sttModel;
       partialApi.sttApiKey = state.apiConfig.sttApiKey;
+      partialApi.sttLanguage = state.apiConfig.sttLanguage;
       partialApi.imageProvider = state.apiConfig.imageProvider;
       partialApi.imageEndpoint = state.apiConfig.imageEndpoint;
       partialApi.imageApiKey = state.apiConfig.imageApiKey;

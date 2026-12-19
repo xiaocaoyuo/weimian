@@ -11,6 +11,7 @@ import {
   Eye,
   CheckCircle2,
   Coins,
+  GripVertical,
 } from 'lucide-react';
 import { buildPromptContext, resolveModePreset } from '../utils/ai';
 import { DEFAULT_WECHAT_PROMPT_BLOCKS, DEFAULT_NOVEL_PROMPT_BLOCKS } from '../utils/stDefaults';
@@ -33,6 +34,18 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
   }));
   const [savedTip, setSavedTip] = React.useState(false);
   const [activeMode, setActiveMode] = React.useState<PromptMode>('wechat');
+  const [draggingId, setDraggingId] = React.useState<string | null>(null);
+  const [dragOrder, setDragOrder] = React.useState<PromptBlockItem[] | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const itemRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const longPressTimerRef = React.useRef<number | null>(null);
+  const pressStartRef = React.useRef<{ x: number; y: number; blockId: string; mode: PromptMode } | null>(null);
+  const dragOrderRef = React.useRef<PromptBlockItem[] | null>(null);
+  const draggingIdRef = React.useRef<string | null>(null);
+  const activeModeRef = React.useRef<PromptMode>(activeMode);
+  activeModeRef.current = activeMode;
+  dragOrderRef.current = dragOrder;
+  draggingIdRef.current = draggingId;
 
   const commitConfig = (next: ApiConfig) => {
     setFormData(next);
@@ -107,9 +120,145 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
     [state, formData, activeMode, activeChar?.showThoughtChain]
   );
 
-  const blocks = getBlocks(activeMode);
+  const blocks = dragOrder && draggingId ? dragOrder : getBlocks(activeMode);
   const enabledCount = blocks.filter(b => b.enabled).length;
   const isNovel = activeMode === 'novel';
+
+  const clearLongPressTimer = React.useCallback(() => {
+    if (longPressTimerRef.current !== null) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
+  }, []);
+
+  const finishDrag = React.useCallback(() => {
+    clearLongPressTimer();
+    const finalOrder = dragOrderRef.current;
+    const wasDragging = Boolean(draggingIdRef.current);
+    const mode = pressStartRef.current?.mode || activeModeRef.current;
+    pressStartRef.current = null;
+    setDraggingId(null);
+    setDragOrder(null);
+    if (wasDragging && finalOrder && finalOrder.length > 0) {
+      updateModeBlocks(mode, finalOrder, true);
+    }
+  }, [clearLongPressTimer, updateModeBlocks]);
+
+  const handleDragMoveClientY = React.useCallback((clientY: number) => {
+    const activeId = draggingIdRef.current;
+    const currentOrder = dragOrderRef.current;
+    if (!activeId || !currentOrder) return;
+
+    // 靠近列表上下边缘时自动滚动
+    const scroller = scrollContainerRef.current;
+    if (scroller) {
+      const sRect = scroller.getBoundingClientRect();
+      if (clientY < sRect.top + 56) {
+        scroller.scrollTop -= 12;
+      } else if (clientY > sRect.bottom - 56) {
+        scroller.scrollTop += 12;
+      }
+    }
+
+    const curIdx = currentOrder.findIndex(b => b.id === activeId);
+    if (curIdx < 0) return;
+
+    let targetIdx = curIdx;
+    for (let i = 0; i < currentOrder.length; i++) {
+      const el = itemRefs.current[currentOrder[i].id];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (i < curIdx && clientY < midY) {
+        targetIdx = i;
+        break;
+      }
+      if (i > curIdx && clientY > midY) {
+        targetIdx = i;
+      }
+    }
+
+    if (targetIdx !== curIdx) {
+      const next = [...currentOrder];
+      const [moved] = next.splice(curIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      dragOrderRef.current = next;
+      setDragOrder(next);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    const onWindowPointerMove = (e: PointerEvent) => {
+      if (draggingIdRef.current) {
+        e.preventDefault();
+        handleDragMoveClientY(e.clientY);
+        return;
+      }
+      const start = pressStartRef.current;
+      if (start) {
+        const dx = Math.abs(e.clientX - start.x);
+        const dy = Math.abs(e.clientY - start.y);
+        if (dx > 8 || dy > 8) {
+          clearLongPressTimer();
+          pressStartRef.current = null;
+        }
+      }
+    };
+    const onWindowTouchMove = (e: TouchEvent) => {
+      if (draggingIdRef.current && e.touches[0]) {
+        e.preventDefault();
+        handleDragMoveClientY(e.touches[0].clientY);
+        return;
+      }
+      const start = pressStartRef.current;
+      if (start && e.touches[0]) {
+        const dx = Math.abs(e.touches[0].clientX - start.x);
+        const dy = Math.abs(e.touches[0].clientY - start.y);
+        if (dx > 8 || dy > 8) {
+          clearLongPressTimer();
+          pressStartRef.current = null;
+        }
+      }
+    };
+    const onEnd = () => {
+      if (pressStartRef.current || draggingIdRef.current) {
+        finishDrag();
+      }
+    };
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+    window.addEventListener('touchend', onEnd);
+    window.addEventListener('touchcancel', onEnd);
+    return () => {
+      clearLongPressTimer();
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('touchmove', onWindowTouchMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      window.removeEventListener('touchend', onEnd);
+      window.removeEventListener('touchcancel', onEnd);
+    };
+  }, [clearLongPressTimer, finishDrag, handleDragMoveClientY]);
+
+  const startLongPress = (blockId: string, clientX: number, clientY: number) => {
+    clearLongPressTimer();
+    const mode = activeMode;
+    pressStartRef.current = { x: clientX, y: clientY, blockId, mode };
+    longPressTimerRef.current = window.setTimeout(() => {
+      const snapshot = [...getBlocks(mode)];
+      dragOrderRef.current = snapshot;
+      draggingIdRef.current = blockId;
+      setDragOrder(snapshot);
+      setDraggingId(blockId);
+      try {
+        navigator.vibrate?.(18);
+      } catch {
+        // ignore
+      }
+    }, 260);
+  };
 
   return (
     <div className="flex flex-col h-full bg-transparent text-slate-800">
@@ -180,7 +329,7 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
       </div>
 
       {/* 全宽单模式编排区 */}
-      <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3.5">
+      <div ref={scrollContainerRef} className="flex-1 overflow-y-auto px-4 py-3 space-y-3.5">
         <div className="p-4 rounded-3xl bg-white/78 backdrop-blur-xl border border-white/85 shadow-sm space-y-3">
           {/* 头部操作 */}
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -217,17 +366,47 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
             </div>
           </div>
 
+          <div className="text-[11px] text-slate-500">
+            长按左侧拖动手柄或条目约 0.3 秒即可拖动排序，也可继续使用右侧上下箭头微调。
+          </div>
+
           {/* 提示词块列表 */}
           <div className="space-y-2">
-            {blocks.map((block, idx) => (
+            {blocks.map((block, idx) => {
+              const isBeingDragged = draggingId === block.id;
+              return (
               <div
                 key={block.id}
-                className={`p-3 rounded-2xl border text-xs space-y-2 transition-opacity ${
-                  block.enabled ? 'bg-white border-slate-200' : 'bg-slate-50/75 border-slate-200/60 opacity-60'
+                ref={el => {
+                  itemRefs.current[block.id] = el;
+                }}
+                onPointerDown={e => {
+                  const t = e.target as HTMLElement | null;
+                  if (t && t.closest('button, input, select, textarea')) return;
+                  startLongPress(block.id, e.clientX, e.clientY);
+                }}
+                className={`p-3 rounded-2xl border text-xs space-y-2 transition-all select-none ${
+                  isBeingDragged
+                    ? 'bg-indigo-50 border-indigo-400 ring-2 ring-indigo-500 shadow-lg scale-[1.02] z-10 relative opacity-95'
+                    : block.enabled
+                      ? 'bg-white border-slate-200'
+                      : 'bg-slate-50/75 border-slate-200/60 opacity-60'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2 min-w-0">
                   <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <span
+                      onPointerDown={e => {
+                        e.stopPropagation();
+                        startLongPress(block.id, e.clientX, e.clientY);
+                      }}
+                      className={`p-0.5 -ml-1 rounded text-slate-400 hover:text-indigo-600 cursor-grab active:cursor-grabbing shrink-0 touch-none ${
+                        isBeingDragged ? 'text-indigo-600' : ''
+                      }`}
+                      title="长按拖动调整顺序"
+                    >
+                      <GripVertical className="w-4 h-4" />
+                    </span>
                     <input
                       type="checkbox"
                       checked={block.enabled}
@@ -318,7 +497,8 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
                   />
                 )}
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
 

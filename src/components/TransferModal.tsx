@@ -6,19 +6,30 @@ import { sounds } from '../utils/audio';
 interface Props {
   character: CharacterCard;
   currentBalance: number;
-  onSendTransfer: (amount: number, remark: string) => void;
+  lingqiantongBalance?: number;
+  onSendTransfer: (amount: number, remark: string, paymentSource?: 'auto' | 'wallet' | 'lingqiantong') => void;
   onClose: () => void;
 }
 
 export const TransferModal: React.FC<Props> = ({
   character,
   currentBalance,
+  lingqiantongBalance = 0,
   onSendTransfer,
   onClose,
 }) => {
   const [amount, setAmount] = React.useState('');
   const [remark, setRemark] = React.useState('');
+  const [paymentSource, setPaymentSource] = React.useState<'auto' | 'wallet' | 'lingqiantong'>('auto');
   const [error, setError] = React.useState('');
+
+  const totalSpendable = Math.round((currentBalance + lingqiantongBalance) * 100) / 100;
+  const maxAvailable =
+    paymentSource === 'wallet'
+      ? currentBalance
+      : paymentSource === 'lingqiantong'
+        ? lingqiantongBalance
+        : totalSpendable;
 
   const handleSend = () => {
     const val = parseFloat(amount);
@@ -26,12 +37,18 @@ export const TransferModal: React.FC<Props> = ({
       setError('请输入有效的转账金额');
       return;
     }
-    if (val > currentBalance) {
-      setError(`零钱余额不足 (当前可用: ¥${currentBalance.toFixed(2)})`);
+    if (val > maxAvailable) {
+      const label =
+        paymentSource === 'wallet'
+          ? '零钱'
+          : paymentSource === 'lingqiantong'
+            ? '零钱通'
+            : '零钱+零钱通';
+      setError(`${label}余额不足 (当前可用: ¥${maxAvailable.toFixed(2)})`);
       return;
     }
     sounds.playSend();
-    onSendTransfer(val, remark.trim() || '转账给朋友');
+    onSendTransfer(val, remark.trim() || '转账给朋友', paymentSource);
     onClose();
   };
 
@@ -82,13 +99,46 @@ export const TransferModal: React.FC<Props> = ({
             />
           </div>
           <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-            <span>零钱余额: ¥{currentBalance.toFixed(2)}</span>
+            <span>可用总额: ¥{maxAvailable.toFixed(2)}</span>
             <button
-              onClick={() => setAmount(String(currentBalance))}
+              type="button"
+              onClick={() => setAmount(String(maxAvailable))}
               className="text-slate-700 font-medium hover:underline cursor-pointer"
             >
               全部转出
             </button>
+          </div>
+        </div>
+
+        {/* 付款方式（支持零钱通直付） */}
+        <div className="space-y-1.5">
+          <label className="text-[11px] font-medium text-slate-500 block">扣款账户</label>
+          <div className="grid grid-cols-3 gap-1.5">
+            {[
+              { id: 'auto' as const, label: '智能付款', sub: `共¥${totalSpendable.toFixed(2)}` },
+              { id: 'wallet' as const, label: '零钱', sub: `¥${currentBalance.toFixed(2)}` },
+              { id: 'lingqiantong' as const, label: '零钱通', sub: `¥${lingqiantongBalance.toFixed(2)}` },
+            ].map(opt => {
+              const active = paymentSource === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setPaymentSource(opt.id);
+                    setError('');
+                  }}
+                  className={`px-2 py-1.5 rounded-xl border text-center transition-all cursor-pointer ${
+                    active
+                      ? 'bg-emerald-50 border-emerald-400 text-emerald-900'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  <div className="text-[11px] font-semibold">{opt.label}</div>
+                  <div className="text-[9.5px] font-mono opacity-75 truncate">{opt.sub}</div>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -118,7 +168,7 @@ export const TransferModal: React.FC<Props> = ({
           </button>
           <div className="flex items-center justify-center gap-1 text-[10px] text-slate-400 mt-2">
             <ShieldCheck className="w-3 h-3 text-slate-500" />
-            <span>实时到账，对方可直接在微信聊天中接收</span>
+            <span>零钱通资金可直接消费，实时到账</span>
           </div>
         </div>
       </div>
