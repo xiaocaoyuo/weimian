@@ -45,7 +45,6 @@ export const MusicPlayerBar: React.FC<Props> = ({
   const timerRef = React.useRef<number | null>(null);
   const draggingRef = React.useRef(false);
   const suppressClickRef = React.useRef(false);
-  const lastTapRef = React.useRef<number>(0);
   const startPtrRef = React.useRef<{ x: number; y: number; origX: number; origY: number }>({
     x: 0,
     y: 0,
@@ -175,33 +174,27 @@ export const MusicPlayerBar: React.FC<Props> = ({
       return;
     }
 
-    // 移动端双点击收起成悬浮球（避免 WebView 下 touch-none 吞掉原生 dblclick）
+    // 移动端单击空白区域直接收起成悬浮球（避免拖动后误触）
     if (wasTap && !isBall && e.pointerType !== 'mouse') {
       const target = e.target as HTMLElement | null;
       const inControlBtn = Boolean(target?.closest('[data-music-control="true"]'));
       if (!inControlBtn) {
-        const now = Date.now();
-        if (now - lastTapRef.current < 320) {
-          lastTapRef.current = 0;
-          suppressClickRef.current = true;
-          setIsBall(true);
-          window.setTimeout(() => {
-            suppressClickRef.current = false;
-          }, 160);
-        } else {
-          lastTapRef.current = now;
-        }
+        suppressClickRef.current = true;
+        setIsBall(true);
+        window.setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 160);
       }
     }
   };
 
-  const handleBarDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+  const handleBarSingleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     if (suppressClickRef.current) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('[data-music-control="true"]')) return;
     e.preventDefault();
     e.stopPropagation();
-    setIsBall(prev => !prev);
+    setIsBall(true);
   };
 
   const runIfNotDragged = (fn: () => void) => (e: React.MouseEvent) => {
@@ -257,9 +250,9 @@ export const MusicPlayerBar: React.FC<Props> = ({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUpOrCancel}
       onPointerCancel={handlePointerUpOrCancel}
-      onDoubleClick={handleBarDoubleClick}
+      onClick={handleBarSingleClick}
       className={`absolute z-30 w-[calc(100%-20px)] max-w-[336px] px-2.5 py-1.5 rounded-2xl border flex items-center gap-2 select-none touch-none ${
-        isDragging ? 'shadow-2xl scale-[1.02] cursor-grabbing ring-2 ring-emerald-500/45' : 'shadow-md cursor-grab'
+        isDragging ? 'shadow-2xl scale-[1.02] cursor-grabbing ring-2 ring-emerald-500/45' : 'shadow-md cursor-pointer'
       }`}
       style={{
         left: `${coords.x}px`,

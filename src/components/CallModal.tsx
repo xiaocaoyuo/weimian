@@ -245,40 +245,15 @@ export const CallModal: React.FC<Props> = ({
     const initialPrompt = lastCoverPrompt.trim() || buildLocalVideoCoverPrompt(stateRef.current, character);
     const initialNegativePrompt =
       lastCoverNegativePrompt || resolveDefaultVideoNegativePrompt(stateRef.current.apiConfig);
-    const shouldRefine =
-      !lastCoverPrompt.trim() &&
-      stateRef.current.apiConfig.mode === 'api' &&
-      Boolean(stateRef.current.apiConfig.chatEndpoint);
 
     coverPromptEditedRef.current = false;
     setCoverPromptModal({
       prompt: initialPrompt,
       negativePrompt: initialNegativePrompt,
-      isDrafting: shouldRefine,
+      isDrafting: false,
       isGenerating: false,
       error: null,
     });
-
-    if (shouldRefine) {
-      void draftVideoCoverPrompt(stateRef.current, character)
-        .then(refined => {
-          if (refined?.trim()) {
-            setLastCoverPrompt(refined.trim());
-          }
-          setCoverPromptModal(prev =>
-            prev
-              ? {
-                  ...prev,
-                  prompt: !coverPromptEditedRef.current && refined?.trim() ? refined.trim() : prev.prompt,
-                  isDrafting: false,
-                }
-              : null
-          );
-        })
-        .catch(() => {
-          setCoverPromptModal(prev => (prev ? { ...prev, isDrafting: false } : null));
-        });
-    }
   }, [type, coverLoading, lastCoverPrompt, lastCoverNegativePrompt, character, resolveDefaultVideoNegativePrompt]);
 
   const handleRedraftCoverPrompt = async () => {
@@ -357,17 +332,6 @@ export const CallModal: React.FC<Props> = ({
       setSpeechTip(msg);
     });
 
-    if (type === 'video' && stateRef.current.apiConfig.mode === 'api' && stateRef.current.apiConfig.chatEndpoint) {
-      void draftVideoCoverPrompt(stateRef.current, character)
-        .then(drafted => {
-          if (drafted?.trim()) {
-            setLastCoverPrompt(drafted.trim());
-          }
-        })
-        .catch(() => {
-          // ignore background pre-draft errors
-        });
-    }
     return () => {
       sounds.stopRingtone();
       sounds.stopCallBgm();

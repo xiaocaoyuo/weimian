@@ -126,11 +126,58 @@ export default function App() {
   const autoSummaryInFlightRef = React.useRef<Set<string>>(new Set());
   const prevProactiveCfgRef = React.useRef<{ enabled: boolean; interval: number } | null>(null);
 
+  const openCharacterChatById = React.useCallback((charId: string) => {
+    if (!charId) return;
+    setProactiveBanner(null);
+    setState(prev => ({
+      ...prev,
+      activeCharacterId: charId,
+      characters: prev.characters.map(c =>
+        c.id === charId ? { ...c, hiddenOnHome: false } : c
+      ),
+    }));
+    setActiveSettingsTab(null);
+    setWechatTab('chat');
+    setActiveChatView('chat');
+  }, []);
+
   React.useEffect(() => {
     installGlobalErrorHooks();
     sounds.installAutoUnlock();
-    return installAppBackBridge();
-  }, []);
+    const cleanupBack = installAppBackBridge();
+
+    // 注册轻量 Service Worker，支持手机端点击系统通知栏跳转回对应角色对话
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+      const onSwMsg = (ev: MessageEvent) => {
+        if (ev.data?.type === 'OPEN_CHAR_CHAT' && ev.data?.charId) {
+          openCharacterChatById(String(ev.data.charId));
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', onSwMsg);
+
+      // 冷启动时读取 ?openChar= 参数
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const targetCharId = params.get('openChar');
+        if (targetCharId) {
+          openCharacterChatById(targetCharId);
+          params.delete('openChar');
+          const nextSearch = params.toString();
+          window.history.replaceState({}, '', `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`);
+        }
+      } catch {
+        // ignore URL parse error
+      }
+
+      return () => {
+        cleanupBack();
+        navigator.serviceWorker.removeEventListener('message', onSwMsg);
+      };
+    }
+
+    return cleanupBack;
+  }, [openCharacterChatById]);
 
   // 全局 Toast 事件监听（复制/导出成功与失败反馈）
   React.useEffect(() => {
@@ -575,10 +622,36 @@ export default function App() {
         });
         try {
           if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification(`${charDisplay} 发来一条信息`, {
+            const notifTitle = `${charDisplay}给你发来一条消息`;
+            const notifOptions: NotificationOptions = {
               body: snippet,
               tag: `weimian_proactive_${targetChar.id}`,
-            });
+              icon: targetChar.avatarUrl || '/app-logo.png',
+              data: { charId: targetChar.id },
+            };
+            const showViaSw =
+              typeof navigator !== 'undefined' &&
+              'serviceWorker' in navigator &&
+              navigator.serviceWorker.controller;
+            if (showViaSw) {
+              void navigator.serviceWorker.ready
+                .then(reg => reg.showNotification(notifTitle, notifOptions))
+                .catch(() => {
+                  const n = new Notification(notifTitle, notifOptions);
+                  n.onclick = () => {
+                    window.focus();
+                    openCharacterChatById(targetChar.id);
+                    n.close();
+                  };
+                });
+            } else {
+              const n = new Notification(notifTitle, notifOptions);
+              n.onclick = () => {
+                window.focus();
+                openCharacterChatById(targetChar.id);
+                n.close();
+              };
+            }
           }
         } catch {
           // ignore notification failure
@@ -3560,6 +3633,31 @@ export default function App() {
           onDepositLingqiantong={handleDepositLingqiantong}
           onWithdrawLingqiantong={handleWithdrawLingqiantong}
           onUpdateLingqiantongConfig={handleUpdateLingqiantongConfig}
+          onDeleteWalletTransaction={id =>
+            setState(prev => ({
+              ...prev,
+              walletTransactions: prev.walletTransactions.filter(tx => tx.id !== id),
+            }))
+          }
+          onDeleteLqtTransaction={id =>
+            setState(prev =>
+              prev.lingqiantong
+                ? {
+                    ...prev,
+                    lingqiantong: {
+                      ...prev.lingqiantong,
+                      transactions: prev.lingqiantong.transactions.filter(tx => tx.id !== id),
+                    },
+                  }
+                : prev
+            )
+          }
+          onClearWalletTransactions={() =>
+            setState(prev => ({
+              ...prev,
+              walletTransactions: [],
+            }))
+          }
           onRemoveFavorite={id =>
             setState(prev => ({
               ...prev,
@@ -3586,6 +3684,14 @@ export default function App() {
             setState(prev => ({
               ...prev,
               workbenchItems: [item, ...(prev.workbenchItems || [])],
+            }))
+          }
+          onRenameWorkbenchItem={(id, nextTitle) =>
+            setState(prev => ({
+              ...prev,
+              workbenchItems: (prev.workbenchItems || []).map(it =>
+                it.id === id ? { ...it, title: nextTitle } : it
+              ),
             }))
           }
           onToggleWorkbenchApplied={(id, applied) =>
@@ -3735,7 +3841,7 @@ export default function App() {
         </div>
         <div className="min-w-0 flex-1">
           <div className="text-xs font-bold text-slate-900 truncate">
-            {proactiveBanner.charName} 发来一条信息
+            {proactiveBanner.charName}给你发来一条消息
           </div>
           <div className="text-[11px] text-slate-500 truncate mt-0.5">
             {proactiveBanner.preview}

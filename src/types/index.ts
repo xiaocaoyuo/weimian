@@ -737,9 +737,38 @@ export interface WorkbenchItem {
   language: string;
   content: string;
   themePatch?: Partial<ThemeColors>;
+  customCss?: string;
   applied?: boolean;
   pinned?: boolean;
   createdAt: number;
+}
+
+export interface NovelBookmark {
+  id: string;
+  paragraphIndex: number;
+  label: string;
+  snippet: string;
+  createdAt: number;
+}
+
+export interface NovelBook {
+  id: string;
+  title: string;
+  content: string;
+  fileSize: number;
+  importedAt: number;
+  lastParagraphIndex: number;
+  totalParagraphs: number;
+  bookmarks: NovelBookmark[];
+}
+
+export interface NovelReaderSettings {
+  bgColor: string;
+  fontSizePx: number;
+  ttsProvider: 'edge' | 'minimax';
+  edgeVoice: string;
+  minimaxVoiceId: string;
+  minimaxCustomVoiceId?: string;
 }
 
 export interface KugouAuthState {

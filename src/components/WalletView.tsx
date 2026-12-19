@@ -12,6 +12,7 @@ import {
   Sparkles,
   CheckCircle2,
   Percent,
+  Trash2,
 } from 'lucide-react';
 import { sounds } from '../utils/audio';
 import { createDefaultLingqiantongState } from '../utils/storage';
@@ -26,6 +27,9 @@ interface Props {
   onDepositLingqiantong?: (amount: number, productId?: string, annualYieldPct?: number) => void;
   onWithdrawLingqiantong?: (amount: number) => void;
   onUpdateLingqiantongConfig?: (patch: Partial<Pick<LingqiantongState, 'annualYieldPct' | 'selectedProductId'>>) => void;
+  onDeleteTransaction?: (id: string) => void;
+  onDeleteLqtTransaction?: (id: string) => void;
+  onClearTransactions?: () => void;
   onClose: () => void;
 }
 
@@ -44,6 +48,9 @@ export const WalletView: React.FC<Props> = ({
   onDepositLingqiantong,
   onWithdrawLingqiantong,
   onUpdateLingqiantongConfig,
+  onDeleteTransaction,
+  onDeleteLqtTransaction,
+  onClearTransactions,
   onClose,
 }) => {
   const [rechargeModal, setRechargeModal] = React.useState(false);
@@ -54,6 +61,7 @@ export const WalletView: React.FC<Props> = ({
   const lqtState = lingqiantong || createDefaultLingqiantongState();
   const [rateDraft, setRateDraft] = React.useState(() => lqtState.annualYieldPct.toFixed(2));
   const [lqtTip, setLqtTip] = React.useState<string | null>(null);
+  const [confirmClearTx, setConfirmClearTx] = React.useState(false);
   const lqtSectionRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
@@ -470,15 +478,30 @@ export const WalletView: React.FC<Props> = ({
                             {new Date(item.timestamp).toLocaleString()}
                           </div>
                         </div>
-                        <span
-                          className={`font-mono font-bold shrink-0 ml-2 ${
-                            item.type === 'withdraw' ? 'text-slate-700' : 'text-emerald-600'
-                          }`}
-                        >
-                          {item.type === 'withdraw'
-                            ? `-¥${Math.abs(item.amount).toFixed(2)}`
-                            : `+¥${item.amount.toFixed(2)}`}
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                          <span
+                            className={`font-mono font-bold ${
+                              item.type === 'withdraw' ? 'text-slate-700' : 'text-emerald-600'
+                            }`}
+                          >
+                            {item.type === 'withdraw'
+                              ? `-¥${Math.abs(item.amount).toFixed(2)}`
+                              : `+¥${item.amount.toFixed(2)}`}
+                          </span>
+                          {onDeleteLqtTransaction && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onDeleteLqtTransaction(item.id);
+                                showToast('已删除该条明细');
+                              }}
+                              className="p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                              aria-label="删除明细"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -490,9 +513,43 @@ export const WalletView: React.FC<Props> = ({
 
         {/* 账单交易记录 */}
         <div className="p-4 rounded-3xl bg-white/65 backdrop-blur-xl border border-white/75 shadow-sm space-y-3">
-          <div className="flex items-center justify-between pb-1 border-b border-white/60">
+          <div className="flex items-center justify-between gap-2 pb-1 border-b border-white/60">
             <span className="text-xs font-bold text-slate-700">账单与收支明细</span>
-            <span className="text-[10px] text-slate-500 font-mono">共 {transactions.length} 笔</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] text-slate-500 font-mono">共 {transactions.length} 笔</span>
+              {transactions.length > 0 && onClearTransactions && (
+                confirmClearTx ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClearTransactions();
+                        setConfirmClearTx(false);
+                        showToast('已清空账单明细');
+                      }}
+                      className="px-2 py-0.5 rounded-lg bg-rose-600 text-white text-[10px] font-medium cursor-pointer"
+                    >
+                      确认清空
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearTx(false)}
+                      className="px-2 py-0.5 rounded-lg bg-slate-200 text-slate-600 text-[10px] cursor-pointer"
+                    >
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearTx(true)}
+                    className="text-[10px] text-rose-500 hover:text-rose-600 font-medium cursor-pointer"
+                  >
+                    清空
+                  </button>
+                )
+              )}
+            </div>
           </div>
 
           {transactions.length === 0 ? (
@@ -530,12 +587,27 @@ export const WalletView: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div
-                      className={`font-mono font-bold tabular-nums shrink-0 ml-2 ${
-                        isIncome ? 'text-emerald-600' : 'text-slate-800'
-                      }`}
-                    >
-                      {isIncome ? `+¥${tx.amount.toFixed(2)}` : `-¥${Math.abs(tx.amount).toFixed(2)}`}
+                    <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                      <div
+                        className={`font-mono font-bold tabular-nums ${
+                          isIncome ? 'text-emerald-600' : 'text-slate-800'
+                        }`}
+                      >
+                        {isIncome ? `+¥${tx.amount.toFixed(2)}` : `-¥${Math.abs(tx.amount).toFixed(2)}`}
+                      </div>
+                      {onDeleteTransaction && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onDeleteTransaction(tx.id);
+                            showToast('已删除该条账单');
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          aria-label="删除账单"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

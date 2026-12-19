@@ -50,10 +50,14 @@ interface Props {
   onDepositLingqiantong?: (amount: number, productId?: string, annualYieldPct?: number) => void;
   onWithdrawLingqiantong?: (amount: number) => void;
   onUpdateLingqiantongConfig?: (patch: Partial<Pick<LingqiantongState, 'annualYieldPct' | 'selectedProductId'>>) => void;
+  onDeleteWalletTransaction?: (id: string) => void;
+  onDeleteLqtTransaction?: (id: string) => void;
+  onClearWalletTransactions?: () => void;
   onRemoveFavorite: (id: string) => void;
   onApplyCustomCss: (css: string) => void;
   onResetThemeAndCss: () => void;
   onAddWorkbenchItem: (item: WorkbenchItem) => void;
+  onRenameWorkbenchItem?: (id: string, nextTitle: string) => void;
   onToggleWorkbenchApplied: (id: string, applied: boolean) => void;
   onDeleteWorkbenchItem: (id: string) => void;
   onTogglePinWidget: (id: string) => void;
@@ -79,10 +83,14 @@ export const SettingsModal: React.FC<Props> = ({
   onDepositLingqiantong,
   onWithdrawLingqiantong,
   onUpdateLingqiantongConfig,
+  onDeleteWalletTransaction,
+  onDeleteLqtTransaction,
+  onClearWalletTransactions,
   onRemoveFavorite,
   onApplyCustomCss,
   onResetThemeAndCss,
   onAddWorkbenchItem,
+  onRenameWorkbenchItem,
   onToggleWorkbenchApplied,
   onDeleteWorkbenchItem,
   onTogglePinWidget,
@@ -244,6 +252,9 @@ export const SettingsModal: React.FC<Props> = ({
                 onDepositLingqiantong={onDepositLingqiantong}
                 onWithdrawLingqiantong={onWithdrawLingqiantong}
                 onUpdateLingqiantongConfig={onUpdateLingqiantongConfig}
+                onDeleteTransaction={onDeleteWalletTransaction}
+                onDeleteLqtTransaction={onDeleteLqtTransaction}
+                onClearTransactions={onClearWalletTransactions}
                 onClose={onClose}
               />
             )}
@@ -264,6 +275,7 @@ export const SettingsModal: React.FC<Props> = ({
                 onApplyCustomCss={onApplyCustomCss}
                 onResetThemeAndCss={onResetThemeAndCss}
                 onAddItem={onAddWorkbenchItem}
+                onRenameItem={onRenameWorkbenchItem}
                 onToggleItemApplied={onToggleWorkbenchApplied}
                 onDeleteItem={onDeleteWorkbenchItem}
                 onTogglePinWidget={onTogglePinWidget}
