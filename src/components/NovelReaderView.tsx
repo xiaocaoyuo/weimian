@@ -18,6 +18,12 @@ import {
 } from '../utils/novelStorage';
 import { EdgeVoiceItem, fetchEdgeVoices, fetchMinimaxVoices, MinimaxVoiceItem, sounds } from '../utils/audio';
 import { useBackHandler } from '../utils/backNav';
+import {
+  computeBookFoldGeometry,
+  polygonToCssClipPath,
+  polygonToSvgPoints,
+  shadePaperBackColor,
+} from '../utils/bookFold';
 
 interface Props {
   apiConfig: ApiConfig;
@@ -243,25 +249,37 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
   const pendingPrependHeightRef = React.useRef<number | null>(null);
   const scrollSaveTimerRef = React.useRef<number | null>(null);
 
-  // 左右仿真翻页模式（真实跟手拖拽翻书动画）
+  // 左右仿真翻页模式（番茄小说风格：真实折角 + 纸张背面透字 + 随手指实时 2D 翻卷）
   const [curlSectionStart, setCurlSectionStart] = React.useState(0);
   const [curlPageIdx, setCurlPageIdx] = React.useState(0);
   const [curlPendingAnchor, setCurlPendingAnchor] = React.useState<number | 'last' | null>(null);
   const [curlSize, setCurlSize] = React.useState({ w: 360, h: 600 });
-  const [curlDragX, setCurlDragX] = React.useState(0);
-  const [curlDragging, setCurlDragging] = React.useState(false);
-  const [curlSettling, setCurlSettling] = React.useState<'none' | 'next' | 'prev' | 'cancel'>('none');
-  const [curlDragDir, setCurlDragDir] = React.useState<'none' | 'next' | 'prev'>('none');
+  const [foldState, setFoldState] = React.useState<{
+    dir: 'next' | 'prev';
+    fingerX: number;
+    fingerY: number;
+    cornerMode: 'top' | 'bottom' | 'mid';
+  } | null>(null);
   const curlBoxRef = React.useRef<HTMLDivElement | null>(null);
-  const curlSettleTimerRef = React.useRef<number | null>(null);
+  const curlRafRef = React.useRef<number | null>(null);
+  const foldAnimatingRef = React.useRef(false);
+  const activePointerIdRef = React.useRef<number | null>(null);
+  const latestCurlMetaRef = React.useRef<{ next: typeof nextCurlMeta; prev: typeof prevCurlMeta }>({
+    next: null,
+    prev: null,
+  });
   const curlGestureRef = React.useRef<{
     startX: number;
     startY: number;
     lastX: number;
+    lastY: number;
     lastTime: number;
     vx: number;
+    cornerMode: 'top' | 'bottom' | 'mid';
     mode: 'pending' | 'drag' | 'locked';
     dir: 'none' | 'next' | 'prev';
+    fingerX: number;
+    fingerY: number;
   } | null>(null);
 
   // 长按段落菜单（添加/取消书签 / 从当前段落听书）
@@ -339,7 +357,7 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
       sounds.stopSpeaking();
       if (longPressTimerRef.current) window.clearTimeout(longPressTimerRef.current);
       if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current);
-      if (curlSettleTimerRef.current) window.clearTimeout(curlSettleTimerRef.current);
+      if (curlRafRef.current) cancelAnimationFrame(curlRafRef.current);
     };
   }, []);
 
@@ -528,6 +546,8 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     }
     return null;
   }, [turnMode, paragraphs, safeCurlPageIdx, curlPages, curlBounds.start, curlBounds.title, chapterTitleSet, curlSize.w, curlSize.h, settings.fontSizePx, getSectionBoundsForParagraph]);
+
+  latestCurlMetaRef.current = { next: nextCurlMeta, prev: prevCurlMeta };
 
   // 根据待定位段落同步仿真翻页页码
   React.useEffect(() => {
@@ -858,123 +878,150 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     }, 320);
   };
 
-  // ==================== 左右仿真翻页控制（真实跟手拖拽翻书 + 动画收尾） ====================
-  const resetCurlDragImmediate = React.useCallback(() => {
-    if (curlSettleTimerRef.current) {
-      window.clearTimeout(curlSettleTimerRef.current);
-      curlSettleTimerRef.current = null;
+  // ==================== 番茄小说风格仿真折角翻页控制（2D 跟手 + 惯性收尾动画） ====================
+  const cancelFoldAnimation = React.useCallback(() => {
+    if (curlRafRef.current !== null) {
+      cancelAnimationFrame(curlRafRef.current);
+      curlRafRef.current = null;
     }
-    setCurlDragging(false);
-    setCurlSettling('none');
-    setCurlDragDir('none');
-    setCurlDragX(0);
+    foldAnimatingRef.current = false;
   }, []);
 
   const commitCurlPageTarget = React.useCallback(
     (dir: 'next' | 'prev') => {
       const book = activeBookRef.current;
       if (!book) return;
-      if (dir === 'next' && nextCurlMeta) {
-        const anchor = nextCurlMeta.page.firstAbsIdx;
-        if (nextCurlMeta.isNextSection) {
-          setCurlSectionStart(nextCurlMeta.sectionStart);
+      const { next: latestNext, prev: latestPrev } = latestCurlMetaRef.current;
+      if (dir === 'next' && latestNext) {
+        const anchor = latestNext.page.firstAbsIdx;
+        if (latestNext.isNextSection) {
+          setCurlSectionStart(latestNext.sectionStart);
           setCurlPendingAnchor(anchor);
         } else {
-          setCurlPageIdx(nextCurlMeta.targetPageIdx);
+          setCurlPageIdx(latestNext.targetPageIdx);
         }
         setCurrentAnchorIdx(anchor);
         setSelectedStartIdx(anchor);
         void persistBook({ ...book, lastParagraphIndex: anchor });
-      } else if (dir === 'prev' && prevCurlMeta) {
-        const anchor = prevCurlMeta.page.firstAbsIdx;
-        if (prevCurlMeta.isPrevSection) {
-          setCurlSectionStart(prevCurlMeta.sectionStart);
+      } else if (dir === 'prev' && latestPrev) {
+        const anchor = latestPrev.page.firstAbsIdx;
+        if (latestPrev.isPrevSection) {
+          setCurlSectionStart(latestPrev.sectionStart);
           setCurlPendingAnchor('last');
         } else {
-          setCurlPageIdx(prevCurlMeta.targetPageIdx);
+          setCurlPageIdx(latestPrev.targetPageIdx);
         }
         setCurrentAnchorIdx(anchor);
         setSelectedStartIdx(anchor);
         void persistBook({ ...book, lastParagraphIndex: anchor });
       }
     },
-    [nextCurlMeta, prevCurlMeta, persistBook]
+    [persistBook]
   );
 
-  const settleCurlTurn = React.useCallback(
-    (outcome: 'next' | 'prev' | 'cancel', dirHint: 'next' | 'prev') => {
-      if (curlSettleTimerRef.current) {
-        window.clearTimeout(curlSettleTimerRef.current);
-        curlSettleTimerRef.current = null;
-      }
-      setCurlDragging(false);
-      setCurlDragDir(dirHint);
-      setCurlSettling(outcome);
+  const animateFoldTo = React.useCallback(
+    (
+      dir: 'next' | 'prev',
+      cornerMode: 'top' | 'bottom' | 'mid',
+      fromX: number,
+      fromY: number,
+      toX: number,
+      toY: number,
+      durationMs: number,
+      onComplete?: () => void
+    ) => {
+      cancelFoldAnimation();
+      foldAnimatingRef.current = true;
+      const startTime = performance.now();
 
-      if (outcome === 'next') {
-        setCurlDragX(-curlSize.w);
-      } else if (outcome === 'prev') {
-        setCurlDragX(curlSize.w);
-      } else {
-        setCurlDragX(0);
-      }
-
-      curlSettleTimerRef.current = window.setTimeout(() => {
-        curlSettleTimerRef.current = null;
-        if (outcome === 'next' || outcome === 'prev') {
-          commitCurlPageTarget(outcome);
+      const step = (now: number) => {
+        const rawT = Math.min(1, Math.max(0, (now - startTime) / Math.max(80, durationMs)));
+        // 缓出曲线：起步利落，落页干脆连贯无停顿
+        const eased = 1 - Math.pow(1 - rawT, 2.4);
+        const fx = fromX + (toX - fromX) * eased;
+        const fy = fromY + (toY - fromY) * eased;
+        setFoldState({ dir, fingerX: fx, fingerY: fy, cornerMode });
+        if (rawT < 1) {
+          curlRafRef.current = requestAnimationFrame(step);
+        } else {
+          curlRafRef.current = null;
+          foldAnimatingRef.current = false;
+          onComplete?.();
+          setFoldState(null);
         }
-        setCurlSettling('none');
-        setCurlDragDir('none');
-        setCurlDragX(0);
-      }, 255);
+      };
+
+      curlRafRef.current = requestAnimationFrame(step);
     },
-    [curlSize.w, commitCurlPageTarget]
+    [cancelFoldAnimation]
   );
 
   const turnCurlNext = () => {
-    if (!activeBook || curlSettling !== 'none') return;
+    if (!activeBook || foldAnimatingRef.current) return;
     if (!nextCurlMeta) {
       showToast('已经是最后一页了');
       return;
     }
-    setCurlDragDir('next');
-    setCurlDragX(0);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        settleCurlTurn('next', 'next');
-      });
-    });
+    const w = curlSize.w;
+    const h = curlSize.h;
+    // 终点让折痕完全扫过左侧 (0,0) 与 (0,h)，保证一次性翻彻底、无残留三角形无停顿
+    animateFoldTo(
+      'next',
+      'bottom',
+      w - 20,
+      h - 28,
+      -w * 1.45,
+      h - 8,
+      300,
+      () => commitCurlPageTarget('next')
+    );
   };
 
   const turnCurlPrev = () => {
-    if (!activeBook || curlSettling !== 'none') return;
+    if (!activeBook || foldAnimatingRef.current) return;
     if (!prevCurlMeta) {
       showToast('已经是第一页了');
       return;
     }
-    setCurlDragDir('prev');
-    setCurlDragX(0);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        settleCurlTurn('prev', 'prev');
-      });
-    });
+    const w = curlSize.w;
+    const h = curlSize.h;
+    animateFoldTo(
+      'prev',
+      'mid',
+      -w * 1.05,
+      h * 0.52,
+      w + 24,
+      h * 0.52,
+      280,
+      () => commitCurlPageTarget('prev')
+    );
+  };
+
+  const resolveCornerModeFromY = (relY: number, h: number): 'top' | 'bottom' | 'mid' => {
+    if (relY < h * 0.34) return 'top';
+    if (relY > h * 0.66) return 'bottom';
+    return 'mid';
   };
 
   const startCurlDrag = (clientX: number, clientY: number) => {
-    if (panel !== 'none' || longPressParaIdx !== null || curlSettling !== 'none') {
+    if (panel !== 'none' || longPressParaIdx !== null || foldAnimatingRef.current) {
       curlGestureRef.current = null;
       return;
     }
+    const rect = curlBoxRef.current?.getBoundingClientRect();
+    const localY = rect ? clientY - rect.top : curlSize.h * 0.5;
     curlGestureRef.current = {
       startX: clientX,
       startY: clientY,
       lastX: clientX,
+      lastY: clientY,
       lastTime: performance.now(),
       vx: 0,
+      cornerMode: resolveCornerModeFromY(localY, curlSize.h),
       mode: 'pending',
       dir: 'none',
+      fingerX: curlSize.w,
+      fingerY: localY,
     };
   };
 
@@ -983,42 +1030,63 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     if (!g || g.mode === 'locked') return;
     if (longPressTriggeredRef.current) {
       g.mode = 'locked';
-      resetCurlDragImmediate();
+      setFoldState(null);
       return;
     }
     const dx = clientX - g.startX;
     const dy = clientY - g.startY;
     if (g.mode === 'pending') {
-      if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx)) {
+      if (Math.abs(dy) > 22 && Math.abs(dy) > Math.abs(dx) * 1.6) {
         g.mode = 'locked';
         return;
       }
-      if (Math.abs(dx) < 8) return;
+      if (Math.abs(dx) < 6) return;
       clearLongPressTimer();
       g.mode = 'drag';
       g.dir = dx < 0 ? 'next' : 'prev';
-      setCurlDragging(true);
-      setCurlDragDir(g.dir);
     }
 
     const now = performance.now();
     const dt = Math.max(1, now - g.lastTime);
     g.vx = (clientX - g.lastX) / dt;
     g.lastX = clientX;
+    g.lastY = clientY;
     g.lastTime = now;
+
+    const rect = curlBoxRef.current?.getBoundingClientRect();
+    const w = curlSize.w;
+    const h = curlSize.h;
+    const localX = rect ? clientX - rect.left : clientX;
+    const localY = rect ? clientY - rect.top : clientY;
+    const startLocalX = rect ? g.startX - rect.left : g.startX;
 
     if (g.dir === 'next') {
       if (!nextCurlMeta) {
-        setCurlDragX(Math.max(-44, Math.min(0, dx * 0.18)));
-      } else {
-        setCurlDragX(Math.max(-curlSize.w, Math.min(0, dx)));
+        const clampedFx = Math.max(w - 52, w + dx * 0.2);
+        g.fingerX = clampedFx;
+        g.fingerY = localY;
+        setFoldState({ dir: 'next', fingerX: clampedFx, fingerY: localY, cornerMode: g.cornerMode });
+        return;
       }
+      // 顺滑跟手：右缘紧贴指尖，中段起手也立刻响应
+      const fx =
+        startLocalX >= w * 0.72
+          ? Math.max(-w * 1.35, Math.min(w - 2, localX))
+          : Math.max(-w * 1.35, Math.min(w - 2, w + dx * 1.55));
+      g.fingerX = fx;
+      g.fingerY = Math.max(8, Math.min(h - 8, localY));
+      setFoldState({ dir: 'next', fingerX: g.fingerX, fingerY: g.fingerY, cornerMode: g.cornerMode });
     } else if (g.dir === 'prev') {
       if (!prevCurlMeta) {
-        setCurlDragX(Math.min(44, Math.max(0, dx * 0.18)));
-      } else {
-        setCurlDragX(Math.min(curlSize.w, Math.max(0, dx)));
+        setFoldState(null);
+        return;
       }
+      const progressX = Math.max(0, Math.min(w, dx * 1.35 + (startLocalX < w * 0.28 ? localX * 0.2 : 0)));
+      const fx = progressX * 2 - w;
+      const fy = g.cornerMode === 'mid' ? localY : g.cornerMode === 'top' ? Math.max(12, Math.min(h * 0.45, localY)) : Math.min(h - 12, Math.max(h * 0.55, localY));
+      g.fingerX = fx;
+      g.fingerY = fy;
+      setFoldState({ dir: 'prev', fingerX: fx, fingerY: fy, cornerMode: g.cornerMode });
     }
   };
 
@@ -1032,22 +1100,38 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     }, 60);
 
     const dx = clientX - g.startX;
-    const threshold = Math.max(54, curlSize.w * 0.22);
+    const w = curlSize.w;
+    const h = curlSize.h;
+    const threshold = Math.max(32, w * 0.12);
+    const restCornerY = g.cornerMode === 'top' ? 6 : g.cornerMode === 'bottom' ? h - 6 : g.fingerY;
+    const finishY = g.cornerMode === 'top' ? 8 : g.cornerMode === 'bottom' ? h - 8 : g.fingerY;
 
     if (g.dir === 'next') {
-      if (nextCurlMeta && (dx < -threshold || g.vx < -0.35)) {
-        settleCurlTurn('next', 'next');
+      if (nextCurlMeta && (dx < -threshold || g.vx < -0.22)) {
+        // 终点拉到 -1.45*w 并拉平 Y，确保一次性连贯翻过、无残留无停顿
+        animateFoldTo(
+          'next',
+          g.cornerMode,
+          g.fingerX,
+          g.fingerY,
+          -w * 1.45,
+          finishY,
+          240,
+          () => commitCurlPageTarget('next')
+        );
       } else {
-        settleCurlTurn('cancel', 'next');
+        animateFoldTo('next', g.cornerMode, g.fingerX, g.fingerY, w - 2, restCornerY, 200);
       }
     } else if (g.dir === 'prev') {
-      if (prevCurlMeta && (dx > threshold || g.vx > 0.35)) {
-        settleCurlTurn('prev', 'prev');
+      if (prevCurlMeta && (dx > threshold || g.vx > 0.22)) {
+        animateFoldTo('prev', g.cornerMode, g.fingerX, g.fingerY, w + 24, finishY, 240, () =>
+          commitCurlPageTarget('prev')
+        );
       } else {
-        settleCurlTurn('cancel', 'prev');
+        animateFoldTo('prev', g.cornerMode, g.fingerX, g.fingerY, -w * 1.05, restCornerY, 200);
       }
     } else {
-      resetCurlDragImmediate();
+      setFoldState(null);
     }
   };
 
@@ -1123,6 +1207,22 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
       setSelectedStartIdx(absIdx);
     },
   });
+
+  // 通过 bounding rect 命中段落（兼容子层 pointer-events-none，避免被 elementsFromPoint 跳过）
+  const hitTestCurlParaIdx = (clientX: number, clientY: number): number | null => {
+    const box = curlBoxRef.current;
+    if (!box) return null;
+    const nodes = box.querySelectorAll<HTMLElement>('[data-para-idx]');
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      const r = el.getBoundingClientRect();
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        const idx = Number(el.dataset.paraIdx);
+        if (Number.isFinite(idx)) return idx;
+      }
+    }
+    return null;
+  };
 
   // 仿真翻页区点击：偏左上一页 / 偏右下一页 / 偏中呼出上下边栏
   const handleCurlAreaClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1327,7 +1427,7 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
 
   const renderCurlSheet = (meta: { page: ReaderPage; title: string; pageNum: number; pageTotal: number }, sheetPct: number) => (
     <div
-      className="w-full h-full flex flex-col overflow-hidden"
+      className="w-full h-full flex flex-col overflow-hidden pointer-events-none"
       style={{ backgroundColor: settings.bgColor, color: textColor }}
     >
       <div
@@ -1346,7 +1446,7 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
           return (
             <p
               key={`${block.absIdx}_${bi}`}
-              {...paraLongPressHandlers(block.absIdx)}
+              data-para-idx={block.absIdx}
               className={`rounded-lg px-1.5 -mx-1.5 ${
                 block.isChapterTitle ? 'font-bold pb-1.5' : ''
               }`}
@@ -1386,12 +1486,30 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     </div>
   );
 
-  const isTurningNext = curlDragDir === 'next' && (curlDragging || curlSettling !== 'none');
-  const isTurningPrev = curlDragDir === 'prev' && (curlDragging || curlSettling !== 'none');
-  const curlProgressNext = isTurningNext ? Math.min(1, Math.max(0, -curlDragX / Math.max(1, curlSize.w))) : 0;
-  const curlProgressPrev = isTurningPrev ? Math.min(1, Math.max(0, curlDragX / Math.max(1, curlSize.w))) : 0;
-  const curlTransition = curlSettling !== 'none' ? 'transform 250ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
-  const curlFadeTransition = curlSettling !== 'none' ? 'opacity 250ms cubic-bezier(0.22, 1, 0.36, 1)' : 'none';
+  const paperBackColor = shadePaperBackColor(settings.bgColor, dark);
+  const foldGeom =
+    turnMode === 'curl' && foldState
+      ? computeBookFoldGeometry(
+          curlSize.w,
+          curlSize.h,
+          foldState.fingerX,
+          foldState.fingerY,
+          foldState.cornerMode
+        )
+      : null;
+
+  const isFoldNext = Boolean(foldState && foldState.dir === 'next' && nextCurlMeta && foldGeom);
+  const isFoldPrev = Boolean(foldState && foldState.dir === 'prev' && prevCurlMeta && foldGeom);
+  const topFoldMeta = isFoldPrev ? prevCurlMeta! : currentCurlMeta;
+  const underFoldMeta = isFoldNext ? nextCurlMeta! : currentCurlMeta;
+  const topFoldPct = Math.min(
+    100,
+    Math.round(((topFoldMeta.page.firstAbsIdx + 1) / Math.max(1, paragraphs.length)) * 100)
+  );
+  const underFoldPct = Math.min(
+    100,
+    Math.round(((underFoldMeta.page.firstAbsIdx + 1) / Math.max(1, paragraphs.length)) * 100)
+  );
 
   const longPressExistingBookmark =
     longPressParaIdx !== null
@@ -1469,124 +1587,228 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
         <div
           ref={curlBoxRef}
           onClick={handleCurlAreaClick}
-          onTouchStart={e => {
-            const t = e.touches[0];
-            if (!t) return;
-            startCurlDrag(t.clientX, t.clientY);
-          }}
-          onTouchMove={e => {
-            const t = e.touches[0];
-            if (!t) return;
-            moveCurlDrag(t.clientX, t.clientY);
-          }}
-          onTouchEnd={e => {
-            const t = e.changedTouches[0];
-            if (!t) {
-              curlGestureRef.current = null;
-              return;
+          onContextMenu={e => {
+            e.preventDefault();
+            const paraIdx = hitTestCurlParaIdx(e.clientX, e.clientY) ?? currentCurlMeta.page.firstAbsIdx;
+            if (Number.isFinite(paraIdx)) {
+              clearLongPressTimer();
+              longPressTriggeredRef.current = true;
+              setLongPressParaIdx(paraIdx);
+              setSelectedStartIdx(paraIdx);
             }
-            endCurlDrag(t.clientX);
           }}
-          onTouchCancel={() => {
+          onPointerDown={e => {
+            if (e.pointerType === 'mouse' && e.button !== 0) return;
+            if (panel !== 'none' || longPressParaIdx !== null) return;
+            activePointerIdRef.current = e.pointerId;
+            try {
+              e.currentTarget.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore capture errors on unsupported hosts
+            }
+            // 通过 bounding rect 命中段落，避免子层切换导致 touchstart 节点被卸载丢失 touchend
+            const pIdx = hitTestCurlParaIdx(e.clientX, e.clientY);
+            if (pIdx !== null) {
+              startLongPress(pIdx, e.clientX, e.clientY);
+            }
+            startCurlDrag(e.clientX, e.clientY);
+          }}
+          onPointerMove={e => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            moveLongPress(e.clientX, e.clientY);
+            moveCurlDrag(e.clientX, e.clientY);
+          }}
+          onPointerUp={e => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            activePointerIdRef.current = null;
+            clearLongPressTimer();
+            try {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+            } catch {
+              // ignore
+            }
+            endCurlDrag(e.clientX);
+          }}
+          onPointerCancel={e => {
+            if (activePointerIdRef.current !== e.pointerId) return;
+            activePointerIdRef.current = null;
+            clearLongPressTimer();
             const g = curlGestureRef.current;
             curlGestureRef.current = null;
             if (g && g.mode === 'drag') {
-              settleCurlTurn('cancel', g.dir === 'prev' ? 'prev' : 'next');
+              const w = curlSize.w;
+              const h = curlSize.h;
+              const dx = e.clientX - g.startX;
+              const threshold = Math.max(32, w * 0.12);
+              const finishY = g.cornerMode === 'top' ? 8 : g.cornerMode === 'bottom' ? h - 8 : g.fingerY;
+              const restCornerY = g.cornerMode === 'top' ? 6 : g.cornerMode === 'bottom' ? h - 6 : g.fingerY;
+              if (g.dir === 'next' && nextCurlMeta && (dx < -threshold || g.vx < -0.22)) {
+                animateFoldTo('next', g.cornerMode, g.fingerX, g.fingerY, -w * 1.45, finishY, 220, () =>
+                  commitCurlPageTarget('next')
+                );
+              } else if (g.dir === 'prev' && prevCurlMeta && (dx > threshold || g.vx > 0.22)) {
+                animateFoldTo('prev', g.cornerMode, g.fingerX, g.fingerY, w + 24, finishY, 220, () =>
+                  commitCurlPageTarget('prev')
+                );
+              } else if (g.dir === 'next') {
+                animateFoldTo('next', g.cornerMode, g.fingerX, g.fingerY, w - 2, restCornerY, 180);
+              } else {
+                animateFoldTo('prev', g.cornerMode, g.fingerX, g.fingerY, -w * 1.05, restCornerY, 180);
+              }
+            } else {
+              setFoldState(null);
             }
           }}
-          onMouseDown={e => {
-            if (e.button !== 0) return;
-            startCurlDrag(e.clientX, e.clientY);
+          onLostPointerCapture={() => {
+            if (activePointerIdRef.current !== null) {
+              activePointerIdRef.current = null;
+              clearLongPressTimer();
+              if (curlGestureRef.current?.mode === 'drag') {
+                const g = curlGestureRef.current;
+                curlGestureRef.current = null;
+                const w = curlSize.w;
+                const h = curlSize.h;
+                const finishY = g.cornerMode === 'top' ? 8 : g.cornerMode === 'bottom' ? h - 8 : g.fingerY;
+                const restCornerY = g.cornerMode === 'top' ? 6 : g.cornerMode === 'bottom' ? h - 6 : g.fingerY;
+                if (g.dir === 'next' && nextCurlMeta && g.fingerX < w * 0.65) {
+                  animateFoldTo('next', g.cornerMode, g.fingerX, g.fingerY, -w * 1.45, finishY, 200, () =>
+                    commitCurlPageTarget('next')
+                  );
+                } else if (g.dir === 'prev' && prevCurlMeta && g.fingerX > -w * 0.3) {
+                  animateFoldTo('prev', g.cornerMode, g.fingerX, g.fingerY, w + 24, finishY, 200, () =>
+                    commitCurlPageTarget('prev')
+                  );
+                } else {
+                  animateFoldTo(
+                    g.dir === 'prev' ? 'prev' : 'next',
+                    g.cornerMode,
+                    g.fingerX,
+                    g.fingerY,
+                    g.dir === 'prev' ? -w * 1.05 : w - 2,
+                    restCornerY,
+                    180
+                  );
+                }
+              } else {
+                curlGestureRef.current = null;
+                setFoldState(null);
+              }
+            }
           }}
-          onMouseMove={e => {
-            if (!curlGestureRef.current) return;
-            moveCurlDrag(e.clientX, e.clientY);
-          }}
-          onMouseUp={e => {
-            if (!curlGestureRef.current) return;
-            endCurlDrag(e.clientX);
-          }}
-          onMouseLeave={e => {
-            if (!curlGestureRef.current) return;
-            endCurlDrag(e.clientX);
-          }}
-          className="flex-1 relative overflow-hidden select-none touch-pan-y"
+          className="flex-1 relative overflow-hidden select-none touch-none"
         >
-          {/* 底层页面：向左翻下一页时露出的下一页 / 向右翻上一页时的当前页 */}
-          {isTurningNext && nextCurlMeta ? (
-            <div className="absolute inset-0 z-0">
-              {renderCurlSheet(
-                nextCurlMeta,
-                Math.min(100, Math.round(((nextCurlMeta.page.firstAbsIdx + 1) / Math.max(1, paragraphs.length)) * 100))
-              )}
-              <div
-                className="absolute inset-0 bg-black pointer-events-none"
-                style={{
-                  opacity: Math.max(0, 0.2 * (1 - curlProgressNext)),
-                  transition: curlFadeTransition,
-                }}
-              />
+          {/* 静止状态：直接渲染当前页 */}
+          {!((isFoldNext || isFoldPrev) && foldGeom) ? (
+            <div className="absolute inset-0 z-0 pointer-events-none">
+              {renderCurlSheet(currentCurlMeta, overallPct)}
             </div>
           ) : (
-            <div className="absolute inset-0 z-0">
-              {renderCurlSheet(currentCurlMeta, overallPct)}
-              {isTurningPrev && prevCurlMeta && (
-                <div
-                  className="absolute inset-0 bg-black pointer-events-none"
-                  style={{
-                    opacity: Math.max(0, 0.2 * curlProgressPrev),
-                    transition: curlFadeTransition,
-                  }}
+            <>
+              {/* 层 0：被折角掀开后露出的底层页面 */}
+              <div className="absolute inset-0 z-0 pointer-events-none">
+                {renderCurlSheet(underFoldMeta, underFoldPct)}
+              </div>
+
+              {/* 层 1：折角投射在底层页面上的渐变阴影 */}
+              <svg
+                className="absolute inset-0 w-full h-full z-10 pointer-events-none"
+                viewBox={`0 0 ${curlSize.w} ${curlSize.h}`}
+                preserveAspectRatio="none"
+              >
+                <defs>
+                  <linearGradient
+                    id="wmFoldUnderShadow"
+                    gradientUnits="userSpaceOnUse"
+                    x1={foldGeom.midX}
+                    y1={foldGeom.midY}
+                    x2={foldGeom.underShadowEnd.x}
+                    y2={foldGeom.underShadowEnd.y}
+                  >
+                    <stop offset="0%" stopColor="rgba(0,0,0,0.42)" />
+                    <stop offset="38%" stopColor="rgba(0,0,0,0.18)" />
+                    <stop offset="100%" stopColor="rgba(0,0,0,0)" />
+                  </linearGradient>
+                </defs>
+                <polygon
+                  points={polygonToSvgPoints(foldGeom.peeledPoly)}
+                  fill="url(#wmFoldUnderShadow)"
                 />
-              )}
-            </div>
-          )}
+              </svg>
 
-          {/* 顶层跟手书页：向右->左拖动时当前页带书脊阴影平滑翻走 */}
-          {isTurningNext && (
-            <div
-              className="absolute inset-0 z-10 will-change-transform"
-              style={{
-                transform: `translate3d(${curlDragX}px, 0, 0)`,
-                transition: curlTransition,
-                boxShadow: '12px 0 30px rgba(0,0,0,0.28), 3px 0 8px rgba(0,0,0,0.16)',
-              }}
-            >
-              {renderCurlSheet(currentCurlMeta, overallPct)}
+              {/* 层 2：尚未掀开的前景书页（按折痕精确裁剪） */}
               <div
-                className="absolute inset-y-0 right-0 w-7 pointer-events-none"
+                className="absolute inset-0 z-20 pointer-events-none"
                 style={{
-                  background: dark
-                    ? 'linear-gradient(to left, rgba(0,0,0,0.28), rgba(255,255,255,0.06) 35%, transparent)'
-                    : 'linear-gradient(to left, rgba(0,0,0,0.14), rgba(255,255,255,0.25) 35%, transparent)',
+                  clipPath: polygonToCssClipPath(foldGeom.frontPoly, curlSize.w, curlSize.h),
+                  WebkitClipPath: polygonToCssClipPath(foldGeom.frontPoly, curlSize.w, curlSize.h),
                 }}
-              />
-            </div>
-          )}
+              >
+                {renderCurlSheet(topFoldMeta, topFoldPct)}
+              </div>
 
-          {/* 顶层跟手书页：向左->右拖动时上一页从左侧随手指带阴影翻回 */}
-          {isTurningPrev && prevCurlMeta && (
-            <div
-              className="absolute inset-0 z-10 will-change-transform"
-              style={{
-                transform: `translate3d(${-curlSize.w + curlDragX}px, 0, 0)`,
-                transition: curlTransition,
-                boxShadow: '12px 0 30px rgba(0,0,0,0.28), 3px 0 8px rgba(0,0,0,0.16)',
-              }}
-            >
-              {renderCurlSheet(
-                prevCurlMeta,
-                Math.min(100, Math.round(((prevCurlMeta.page.firstAbsIdx + 1) / Math.max(1, paragraphs.length)) * 100))
-              )}
-              <div
-                className="absolute inset-y-0 right-0 w-7 pointer-events-none"
-                style={{
-                  background: dark
-                    ? 'linear-gradient(to left, rgba(0,0,0,0.28), rgba(255,255,255,0.06) 35%, transparent)'
-                    : 'linear-gradient(to left, rgba(0,0,0,0.14), rgba(255,255,255,0.25) 35%, transparent)',
-                }}
-              />
-            </div>
+              {/* 层 3：翘起翻折的纸张背面（移除全屏 drop-shadow filter，改用纯矢量渐变阴影，杜绝安卓 WebView 卡顿停顿） */}
+              <div className="absolute inset-0 z-30 pointer-events-none">
+                <div
+                  className="absolute inset-0 overflow-hidden"
+                  style={{
+                    backgroundColor: paperBackColor,
+                    clipPath: polygonToCssClipPath(foldGeom.backPoly, curlSize.w, curlSize.h),
+                    WebkitClipPath: polygonToCssClipPath(foldGeom.backPoly, curlSize.w, curlSize.h),
+                  }}
+                >
+                  {/* 真实书纸背面微透出的镜像文字 */}
+                  <div
+                    className="w-full h-full pointer-events-none"
+                    style={{
+                      transformOrigin: '0 0',
+                      transform: foldGeom.reflectMatrixCss,
+                      opacity: dark ? 0.16 : 0.22,
+                    }}
+                  >
+                    {renderCurlSheet(topFoldMeta, topFoldPct)}
+                  </div>
+                </div>
+
+                {/* 纸背弧面高光与折痕立体阴影 */}
+                <svg
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  viewBox={`0 0 ${curlSize.w} ${curlSize.h}`}
+                  preserveAspectRatio="none"
+                >
+                  <defs>
+                    <linearGradient
+                      id="wmFoldBackSheen"
+                      gradientUnits="userSpaceOnUse"
+                      x1={foldGeom.midX}
+                      y1={foldGeom.midY}
+                      x2={foldGeom.backShadeEnd.x}
+                      y2={foldGeom.backShadeEnd.y}
+                    >
+                      <stop offset="0%" stopColor={dark ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.16)'} />
+                      <stop offset="28%" stopColor={dark ? 'rgba(255,255,255,0.12)' : 'rgba(255,255,255,0.48)'} />
+                      <stop offset="68%" stopColor={dark ? 'rgba(255,255,255,0.03)' : 'rgba(255,255,255,0.08)'} />
+                      <stop offset="100%" stopColor={dark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.12)'} />
+                    </linearGradient>
+                  </defs>
+                  <polygon
+                    points={polygonToSvgPoints(foldGeom.backPoly)}
+                    fill="url(#wmFoldBackSheen)"
+                    stroke={dark ? 'rgba(255,255,255,0.12)' : 'rgba(0,0,0,0.12)'}
+                    strokeWidth="1"
+                  />
+                  <line
+                    x1={foldGeom.creaseStart.x}
+                    y1={foldGeom.creaseStart.y}
+                    x2={foldGeom.creaseEnd.x}
+                    y2={foldGeom.creaseEnd.y}
+                    stroke={dark ? 'rgba(0,0,0,0.35)' : 'rgba(0,0,0,0.12)'}
+                    strokeWidth="1.2"
+                  />
+                </svg>
+              </div>
+            </>
           )}
         </div>
       )}
