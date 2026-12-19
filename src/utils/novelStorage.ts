@@ -11,7 +11,9 @@ const LS_SETTINGS_KEY = 'weimian_novel_settings_v1';
 export const DEFAULT_NOVEL_READER_SETTINGS: NovelReaderSettings = {
   bgColor: '#f5efe1',
   fontSizePx: 16,
+  turnMode: 'scroll',
   ttsProvider: 'edge',
+  ttsRate: 1.0,
   edgeVoice: 'zh-CN-XiaoxiaoNeural',
   minimaxVoiceId: 'female-shaonv',
   minimaxCustomVoiceId: '',

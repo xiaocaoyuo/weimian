@@ -815,7 +815,8 @@ class SoundEffects {
     explicitLang?: CharacterCard['voiceLanguage'],
     onEngineInfo?: (info: { engine: string; voice: string }) => void,
     onError?: (err: string) => void,
-    volume = 1.0
+    volume = 1.0,
+    rate = 1.0
   ) {
     if (typeof window === 'undefined' || !window.speechSynthesis) {
       const msg = '当前设备或软件内核不支持本地浏览器语音合成，请检查网络后重试云端语音';
@@ -843,7 +844,7 @@ class SoundEffects {
                     ? 'zh-TW'
                     : 'zh-CN';
       utterance.lang = targetLang;
-      utterance.rate = 1.0;
+      utterance.rate = Math.min(2.0, Math.max(0.5, Number.isFinite(rate) ? rate : 1.0));
       utterance.pitch = 1.0;
       utterance.volume = Math.min(1.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
 
@@ -965,8 +966,13 @@ class SoundEffects {
         ? Math.min(2.0, Math.max(0, config.ttsVolume))
         : 1.0;
 
+    const resolvedBrowserRate =
+      provider === 'minimax'
+        ? Math.min(2.0, Math.max(0.5, Number(config?.minimaxSpeed ?? 1.0) || 1.0))
+        : this.parseEdgeRateMultiplier(config?.edgeRate);
+
     if (provider === 'browser') {
-      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
+      void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume, resolvedBrowserRate);
       return;
     }
 
@@ -1022,7 +1028,7 @@ class SoundEffects {
             `云端 TTS 全部受限，尝试本地朗读 (${targetEdgeVoice})`,
             fbJson.reason || '服务器返回本地兜底标记'
           );
-          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
+          void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume, resolvedBrowserRate);
           return;
         }
         const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
@@ -1049,7 +1055,7 @@ class SoundEffects {
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('warn', 'TTS', `EdgeTTS 请求失败，回退本地朗读 (${targetEdgeVoice})`, msg);
-        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
+        void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume, resolvedBrowserRate);
         return;
       } finally {
         clearTimeout(timeout);
@@ -1102,7 +1108,7 @@ class SoundEffects {
         const msg = err instanceof Error ? err.message : String(err);
         addLog('error', 'TTS', 'MiniMax 语音合成失败', msg);
         onError?.(msg);
-        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo, onError, targetVolume);
+        void this.speakWithBrowser(cleanText, callback, targetMmVoice, explicitLang, onEngineInfo, onError, targetVolume, resolvedBrowserRate);
         return;
       } finally {
         clearTimeout(timeout);
@@ -1247,6 +1253,24 @@ class SoundEffects {
       onError?.(err instanceof Error ? err.message : '音频播放受阻');
       onEnd?.();
     });
+  }
+
+  public setSpeechPlaybackRate(rate: number) {
+    const safeRate = Math.min(2.0, Math.max(0.5, Number.isFinite(rate) ? rate : 1.0));
+    if (this.currentBufferSource) {
+      try {
+        this.currentBufferSource.playbackRate.value = safeRate;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.playbackRate = safeRate;
+      } catch {
+        // ignore
+      }
+    }
   }
 
   public stopSpeaking() {

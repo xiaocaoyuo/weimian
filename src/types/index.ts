@@ -765,7 +765,9 @@ export interface NovelBook {
 export interface NovelReaderSettings {
   bgColor: string;
   fontSizePx: number;
+  turnMode?: 'scroll' | 'curl';
   ttsProvider: 'edge' | 'minimax';
+  ttsRate?: number;
   edgeVoice: string;
   minimaxVoiceId: string;
   minimaxCustomVoiceId?: string;

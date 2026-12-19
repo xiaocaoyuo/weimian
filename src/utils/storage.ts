@@ -1417,7 +1417,151 @@ export async function clearAllAppStorage(): Promise<void> {
 }
 
 /**
- * 压缩用户上传的本地图片，防止大体积 Data URL 撑爆 localStorage 配额
+ * 获取强制走 CPU 软件光栅化的 2D Context，
+ * 避免 Android System WebView 首次使用 GPU 加速 Canvas 回读时出现左上角 256x256 纯色块 + 白底污染
+ */
+export function getSoftware2dContext(canvas: HTMLCanvasElement): CanvasRenderingContext2D | null {
+  try {
+    return canvas.getContext('2d', { willReadFrequently: true }) || canvas.getContext('2d');
+  } catch {
+    return canvas.getContext('2d');
+  }
+}
+
+export function loadDecodedImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (!src.startsWith('data:') && !src.startsWith('blob:') && !src.startsWith('/')) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.decoding = 'sync';
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === 'function') {
+          await img.decode();
+        }
+      } catch {
+        // ignore decode rejection if browser already rasterized the image
+      }
+      resolve(img);
+    };
+    img.onerror = () => reject(new Error('图片加载失败'));
+    img.src = src;
+  });
+}
+
+function isPureWhitePixel(data: Uint8ClampedArray): boolean {
+  return data[3] >= 250 && data[0] >= 253 && data[1] >= 253 && data[2] >= 253;
+}
+
+/**
+ * 检测 Chromium / Android WebView 经典的首次 256x256 纹理块污染：
+ * 左上角区域为单一非白色纯色块，而右侧或下侧区域全部为纯白背景 (#FFFFFF)
+ */
+export function looksLikeCorruptTileCanvas(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number
+): boolean {
+  if (width <= 64 || height <= 64) return false;
+  try {
+    const tileW = Math.min(256, Math.floor(width * 0.6));
+    const tileH = Math.min(256, Math.floor(height * 0.6));
+    const tlCoords: Array<[number, number]> = [
+      [Math.max(4, Math.floor(tileW * 0.15)), Math.max(4, Math.floor(tileH * 0.15))],
+      [Math.max(4, Math.floor(tileW * 0.5)), Math.max(4, Math.floor(tileH * 0.2))],
+      [Math.max(4, Math.floor(tileW * 0.2)), Math.max(4, Math.floor(tileH * 0.55))],
+      [Math.max(4, Math.floor(tileW * 0.5)), Math.max(4, Math.floor(tileH * 0.55))],
+      [Math.max(4, Math.floor(tileW * 0.8)), Math.max(4, Math.floor(tileH * 0.35))],
+      [Math.max(4, Math.floor(tileW * 0.35)), Math.max(4, Math.floor(tileH * 0.8))],
+    ];
+    const ref = ctx.getImageData(tlCoords[0][0], tlCoords[0][1], 1, 1).data;
+    // 左上角采样本身是纯白或透明时，不作为纯色块污染判断
+    if (isPureWhitePixel(ref) || ref[3] < 200) return false;
+
+    for (let i = 1; i < tlCoords.length; i++) {
+      const p = ctx.getImageData(tlCoords[i][0], tlCoords[i][1], 1, 1).data;
+      if (
+        Math.abs(p[0] - ref[0]) > 2 ||
+        Math.abs(p[1] - ref[1]) > 2 ||
+        Math.abs(p[2] - ref[2]) > 2 ||
+        Math.abs(p[3] - ref[3]) > 2
+      ) {
+        return false;
+      }
+    }
+
+    const outerCoords: Array<[number, number]> = [];
+    if (width > 264) {
+      const rx1 = Math.min(width - 4, 264);
+      const rx2 = Math.min(width - 4, Math.floor((256 + width) / 2));
+      outerCoords.push(
+        [rx1, 16],
+        [rx2, Math.floor(height * 0.25)],
+        [rx2, Math.floor(height * 0.5)],
+        [width - 4, Math.floor(height * 0.15)]
+      );
+    }
+    if (height > 264) {
+      const by1 = Math.min(height - 4, 264);
+      const by2 = Math.min(height - 4, Math.floor((256 + height) / 2));
+      outerCoords.push(
+        [16, by1],
+        [Math.floor(width * 0.25), by2],
+        [Math.floor(width * 0.5), by2],
+        [Math.floor(width * 0.15), height - 4]
+      );
+    }
+    if (outerCoords.length === 0) return false;
+    outerCoords.push([width - 4, height - 4]);
+
+    for (const [x, y] of outerCoords) {
+      const px = ctx.getImageData(x, y, 1, 1).data;
+      if (!isPureWhitePixel(px)) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function renderImageToCanvasSafely(
+  img: HTMLImageElement,
+  targetW: number,
+  targetH: number,
+  bgColor = '#ffffff'
+): Promise<{ canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D | null; corruptDetected: boolean }> {
+  const drawOnce = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, targetW);
+    canvas.height = Math.max(1, targetH);
+    const ctx = getSoftware2dContext(canvas);
+    if (!ctx) return { canvas, ctx: null, corruptDetected: false };
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    // 强制同步提交像素缓冲
+    try {
+      ctx.getImageData(0, 0, Math.min(canvas.width, 2), Math.min(canvas.height, 2));
+    } catch {
+      // ignore readback errors
+    }
+    const corruptDetected = looksLikeCorruptTileCanvas(ctx, canvas.width, canvas.height);
+    return { canvas, ctx, corruptDetected };
+  };
+
+  const first = drawOnce();
+  if (!first.corruptDetected) return first;
+
+  // 若首次仍命中 WebView 纹理块异常，等待两帧后在新软件 Canvas 上重绘一次
+  await new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r())));
+  await new Promise<void>(r => window.setTimeout(r, 40));
+  return drawOnce();
+}
+
+/**
+ * 压缩用户上传的本地图片，避免大体积 Data URL 占用过多存储空间
+ * 统一使用 CPU 软件 Canvas + HTMLImageElement 同步解码，杜绝首次上传出现纯色块/白底异常
  */
 export async function compressImageFile(file: File, maxDim = 1080, quality = 0.84): Promise<string> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
@@ -1431,89 +1575,46 @@ export async function compressImageFile(file: File, maxDim = 1080, quality = 0.8
     reader.readAsDataURL(file);
   });
 
-  const isGif = file.type === 'image/gif' || rawDataUrl.startsWith('data:image/gif');
-  const isJpeg = file.type === 'image/jpeg' || rawDataUrl.startsWith('data:image/jpeg');
-  if (isGif || (isJpeg && rawDataUrl.length <= 220 * 1024)) {
+  const mime = (file.type || '').toLowerCase();
+  const isGif = mime === 'image/gif' || rawDataUrl.startsWith('data:image/gif');
+  const isSafeWebImage =
+    mime === 'image/jpeg' ||
+    mime === 'image/jpg' ||
+    mime === 'image/png' ||
+    mime === 'image/webp' ||
+    rawDataUrl.startsWith('data:image/jpeg') ||
+    rawDataUrl.startsWith('data:image/png') ||
+    rawDataUrl.startsWith('data:image/webp');
+
+  // IndexedDB 容量充足，常见格式且体积适中（<= 750KB）直接原图直传，零重绘零失真
+  if (isGif || (isSafeWebImage && maxDim >= 1000 && rawDataUrl.length <= 750 * 1024)) {
     return rawDataUrl;
   }
 
-  // 优先使用 createImageBitmap，确保像素在首次绘制到 Canvas 前已完成完整解码（彻底消除首次上传左上角白/黑块与裁切问题）
-  if (typeof createImageBitmap === 'function') {
-    let bitmap: ImageBitmap | null = null;
-    try {
-      bitmap = await createImageBitmap(file);
-      let w = bitmap.width;
-      let h = bitmap.height;
-      if (w > 0 && h > 0) {
-        if (w > maxDim || h > maxDim) {
-          const ratio = Math.min(maxDim / w, maxDim / h);
-          w = Math.max(1, Math.round(w * ratio));
-          h = Math.max(1, Math.round(h * ratio));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, w, h);
-          ctx.drawImage(bitmap, 0, 0, w, h);
-          const compressed = canvas.toDataURL('image/jpeg', quality);
-          if (compressed.startsWith('data:image/jpeg') && compressed.length > 64) {
-            return compressed;
-          }
-        }
-      }
-    } catch {
-      // fall back to Image path
-    } finally {
-      try {
-        bitmap?.close();
-      } catch {
-        // ignore
-      }
-    }
-  }
+  try {
+    const img = await loadDecodedImageElement(rawDataUrl);
+    let w = img.naturalWidth || img.width;
+    let h = img.naturalHeight || img.height;
+    if (!w || !h) return rawDataUrl;
 
-  return await new Promise<string>(resolve => {
-    const img = new Image();
-    img.onload = async () => {
-      try {
-        if (typeof img.decode === 'function') {
-          await img.decode().catch(() => {});
-        }
-        await new Promise<void>(r => requestAnimationFrame(() => r()));
-        let w = img.naturalWidth || img.width;
-        let h = img.naturalHeight || img.height;
-        if (!w || !h) {
-          resolve(rawDataUrl);
-          return;
-        }
-        if (w > maxDim || h > maxDim) {
-          const ratio = Math.min(maxDim / w, maxDim / h);
-          w = Math.max(1, Math.round(w * ratio));
-          h = Math.max(1, Math.round(h * ratio));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(rawDataUrl);
-          return;
-        }
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        const compressed = canvas.toDataURL('image/jpeg', quality);
-        resolve(compressed.startsWith('data:image/jpeg') ? compressed : rawDataUrl);
-      } catch {
-        resolve(rawDataUrl);
-      }
-    };
-    img.onerror = () => resolve(rawDataUrl);
-    img.src = rawDataUrl;
-  });
+    if (w > maxDim || h > maxDim) {
+      const ratio = Math.min(maxDim / w, maxDim / h);
+      w = Math.max(1, Math.round(w * ratio));
+      h = Math.max(1, Math.round(h * ratio));
+    }
+
+    const rendered = await renderImageToCanvasSafely(img, w, h, '#ffffff');
+    if (!rendered.ctx || rendered.corruptDetected) {
+      return rawDataUrl;
+    }
+    const compressed = rendered.canvas.toDataURL('image/jpeg', quality);
+    if (compressed.startsWith('data:image/jpeg') && compressed.length > 64) {
+      return compressed;
+    }
+    return rawDataUrl;
+  } catch {
+    return rawDataUrl;
+  }
 }
 
 export function hexToRgba(color: string, alpha: number): string {

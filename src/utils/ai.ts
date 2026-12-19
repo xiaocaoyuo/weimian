@@ -19,7 +19,12 @@ import { selectBrainMemoriesForPrompt } from './memory';
 import { buildWorkbenchPromptInjection } from './workbench';
 import { addLog } from './logger';
 import { MEME_STICKERS } from './memes';
-import { DEFAULT_WORLD_BOOK_ID, recordModelCallStat } from './storage';
+import {
+  DEFAULT_WORLD_BOOK_ID,
+  loadDecodedImageElement,
+  recordModelCallStat,
+  renderImageToCanvasSafely,
+} from './storage';
 import {
   DEFAULT_WECHAT_CORE_RULES,
   DEFAULT_NOVEL_CORE_RULES,
@@ -1800,32 +1805,17 @@ async function ensureVisionSafeDataUrl(url: string): Promise<string> {
   }
   if (typeof document === 'undefined') return url;
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = async () => {
-        try {
-          if (typeof el.decode === 'function') await el.decode();
-        } catch {
-          // ignore
-        }
-        resolve(el);
-      };
-      el.onerror = () => reject(new Error('image load error'));
-      el.src = url;
-    });
+    const img = await loadDecodedImageElement(url);
     const maxSide = 1440;
     const rawW = img.naturalWidth || img.width || 512;
     const rawH = img.naturalHeight || img.height || 512;
     const scale = Math.min(1, maxSide / Math.max(rawW, rawH));
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(rawW * scale));
-    canvas.height = Math.max(1, Math.round(rawH * scale));
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return url;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.9);
+    const targetW = Math.max(1, Math.round(rawW * scale));
+    const targetH = Math.max(1, Math.round(rawH * scale));
+    const rendered = await renderImageToCanvasSafely(img, targetW, targetH, '#ffffff');
+    if (!rendered.ctx || rendered.corruptDetected) return url;
+    const result = rendered.canvas.toDataURL('image/jpeg', 0.9);
+    return result.startsWith('data:image/jpeg') && result.length > 64 ? result : url;
   } catch {
     return url;
   }

@@ -1,4 +1,9 @@
 import { CharacterCard } from '../types';
+import {
+  getSoftware2dContext,
+  loadDecodedImageElement,
+  renderImageToCanvasSafely,
+} from './storage';
 
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -212,70 +217,40 @@ export function buildSillyTavernV2Payload(
   };
 }
 
-function loadImageElement(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    if (!src.startsWith('data:') && !src.startsWith('blob:')) {
-      img.crossOrigin = 'anonymous';
-    }
-    img.decoding = 'sync';
-    img.onload = async () => {
-      try {
-        if (typeof img.decode === 'function') {
-          await img.decode();
-        }
-      } catch {
-        // ignore decode rejection if already rasterized
-      }
-      resolve(img);
-    };
-    img.onerror = () => reject(new Error('图片加载失败'));
-    img.src = src;
-  });
+async function loadAvatarImageElement(src: string): Promise<HTMLImageElement> {
+  // 对同源或 data/blob 图片直接用同步解码的 HTMLImageElement，避免 GPU ImageBitmap 首次回读污染
+  if (src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) {
+    return loadDecodedImageElement(src);
+  }
+  return loadDecodedImageElement(src);
 }
 
-async function decodeAvatarDrawable(
-  src: string
-): Promise<{ drawable: CanvasImageSource; width: number; height: number; cleanup?: () => void }> {
-  // Prefer createImageBitmap on data/blob URLs so freshly created character avatars finish raster decoding before 1st drawImage
-  if ((src.startsWith('data:') || src.startsWith('blob:') || src.startsWith('/')) && typeof createImageBitmap === 'function') {
-    try {
-      const resp = await fetch(src);
-      const blob = await resp.blob();
-      const bitmap = await createImageBitmap(blob);
-      if (bitmap.width > 0 && bitmap.height > 0) {
-        return {
-          drawable: bitmap,
-          width: bitmap.width,
-          height: bitmap.height,
-          cleanup: () => {
-            try {
-              bitmap.close();
-            } catch {
-              // ignore
-            }
-          },
-        };
-      }
-      bitmap.close();
-    } catch {
-      // fall through to HTMLImageElement
+function dataUrlToBlobFallback(dataUrl: string): Blob | null {
+  try {
+    const parts = dataUrl.split(',');
+    if (parts.length < 2) return null;
+    const mimeMatch = parts[0].match(/data:([^;]+);/);
+    const mime = mimeMatch ? mimeMatch[1] : 'image/png';
+    const binary = atob(parts[1]);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
     }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
   }
-
-  const img = await loadImageElement(src);
-  const w = img.naturalWidth || img.width;
-  const h = img.naturalHeight || img.height;
-  if (!w || !h) {
-    throw new Error('图片宽高无效');
-  }
-  return { drawable: img, width: w, height: h };
 }
 
 function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(blob => {
-      if (blob) resolve(blob);
+      if (blob && blob.size > 0) {
+        resolve(blob);
+        return;
+      }
+      const fallback = dataUrlToBlobFallback(canvas.toDataURL('image/png'));
+      if (fallback) resolve(fallback);
       else reject(new Error('PNG 图像生成失败'));
     }, 'image/png');
   });
@@ -299,34 +274,45 @@ function drawRoundedRectPath(
 }
 
 export async function renderCharacterCardBaseCanvas(char: CharacterCard): Promise<HTMLCanvasElement> {
-  const canvas = document.createElement('canvas');
-
   if (char.avatarUrl?.trim()) {
     try {
-      const decoded = await decodeAvatarDrawable(char.avatarUrl.trim());
-      try {
-        const srcW = Math.max(1, decoded.width);
-        const srcH = Math.max(1, decoded.height);
-        const maxEdge = 900;
-        const minEdge = 480;
-        const longest = Math.max(srcW, srcH);
-        let scale = 1;
-        if (longest > maxEdge) scale = maxEdge / longest;
-        else if (longest < minEdge) scale = minEdge / longest;
+      const src = char.avatarUrl.trim();
+      const img = await loadAvatarImageElement(src);
+      const srcW = Math.max(1, img.naturalWidth || img.width);
+      const srcH = Math.max(1, img.naturalHeight || img.height);
+      const maxEdge = 900;
+      const minEdge = 480;
+      const longest = Math.max(srcW, srcH);
+      let scale = 1;
+      if (longest > maxEdge) scale = maxEdge / longest;
+      else if (longest < minEdge) scale = minEdge / longest;
 
-        canvas.width = Math.max(320, Math.round(srcW * scale));
-        canvas.height = Math.max(320, Math.round(srcH * scale));
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(decoded.drawable, 0, 0, canvas.width, canvas.height);
-          // 触发像素提交与污染检查，防止首次导出出现全透明/空白底图
-          canvas.toDataURL('image/png');
-          return canvas;
+      const targetW = Math.max(320, Math.round(srcW * scale));
+      const targetH = Math.max(320, Math.round(srcH * scale));
+      const rendered = await renderImageToCanvasSafely(img, targetW, targetH, '#ffffff');
+      if (rendered.ctx && !rendered.corruptDetected) {
+        return rendered.canvas;
+      }
+
+      // 兜底：若首次读取仍异常，转为 Blob URL 重新解码绘制到全新软件 Canvas
+      if (src.startsWith('data:') || src.startsWith('/')) {
+        let objUrl: string | null = null;
+        try {
+          const resp = await fetch(src);
+          const blob = await resp.blob();
+          objUrl = URL.createObjectURL(blob);
+          const retryImg = await loadDecodedImageElement(objUrl);
+          const retryRendered = await renderImageToCanvasSafely(retryImg, targetW, targetH, '#ffffff');
+          if (retryRendered.ctx && !retryRendered.corruptDetected) {
+            return retryRendered.canvas;
+          }
+        } finally {
+          if (objUrl) URL.revokeObjectURL(objUrl);
         }
-      } finally {
-        decoded.cleanup?.();
+      }
+
+      if (rendered.ctx) {
+        return rendered.canvas;
       }
     } catch {
       // 若头像外链跨域或加载失败，自动回退绘制精致立绘封面
@@ -334,11 +320,12 @@ export async function renderCharacterCardBaseCanvas(char: CharacterCard): Promis
   }
 
   // 无自定义头像时，生成标准 540x760 酒馆竖版封面卡片
+  const canvas = document.createElement('canvas');
   const W = 540;
   const H = 760;
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d')!;
+  const ctx = getSoftware2dContext(canvas)!;
   const accent = /^#[0-9a-fA-F]{6}$/.test(char.avatarColor || '') ? char.avatarColor : '#5B8DEF';
 
   const bgGrad = ctx.createLinearGradient(0, 0, W, H);
@@ -451,6 +438,12 @@ export async function renderCharacterCardBaseCanvas(char: CharacterCard): Promis
   ctx.font = '13px "PingFang SC", sans-serif';
   ctx.textAlign = 'center';
   ctx.fillText('未眠 · TAVERN CHARACTER CARD', cx, H - 40);
+
+  try {
+    ctx.getImageData(0, 0, 2, 2);
+  } catch {
+    // ignore
+  }
 
   return canvas;
 }
