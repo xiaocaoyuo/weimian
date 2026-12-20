@@ -295,6 +295,7 @@ export interface ConnectionProfile {
   chatEndpoint: string;
   modelName: string;
   apiKey: string;
+  cachedModels?: string[];
 }
 
 export type TtsProviderType = 'edge' | 'minimax' | 'browser' | 'custom';
@@ -427,6 +428,7 @@ export interface ApiConfig {
   quickReplies?: QuickReplyItem[];
   regexScripts?: RegexScriptItem[];
   connectionProfiles?: ConnectionProfile[];
+  cachedModelsByEndpoint?: Record<string, string[]>;
   // 语音配置 (EdgeTTS / MiniMax 语音 / 浏览器 / 自定义)
   ttsProvider?: TtsProviderType;
   edgeVoice?: string;

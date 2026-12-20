@@ -3477,6 +3477,8 @@ export default function App() {
                 onAddCustomMeme={handleAddCustomMeme}
                 onDeleteCustomMeme={handleDeleteCustomMeme}
                 onUpdateLastUserLocation={handleUpdateLastUserLocation}
+                onUpdateApiConfig={handleUpdateApiConfig}
+                onOpenApiSettings={() => setActiveSettingsTab('api')}
               />
             )
           )}

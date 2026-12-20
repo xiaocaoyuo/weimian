@@ -160,6 +160,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   const [toolboxOpen, setToolboxOpen] = React.useState(false);
   const [emojiDrawerOpen, setEmojiDrawerOpen] = React.useState(false);
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
+  const memeKeywordInputRef = React.useRef<HTMLInputElement | null>(null);
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
   const [menuState, setMenuState] = React.useState<{ msgId: string; x: number; y: number } | null>(null);
@@ -275,7 +276,7 @@ export const GroupChatScreen: React.FC<Props> = ({
     };
   }, []);
 
-  // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉
+  // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉（若当前聚焦就在抽屉内输入框，则绝不收起）
   const maxViewportHRef = React.useRef<number>(typeof window !== 'undefined' ? window.innerHeight : 800);
   React.useEffect(() => {
     const vv = window.visualViewport;
@@ -285,6 +286,13 @@ export const GroupChatScreen: React.FC<Props> = ({
       if (vv.height > maxViewportHRef.current) {
         maxViewportHRef.current = vv.height;
       } else if (vv.height < maxViewportHRef.current - 90) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const focusInsideDrawer =
+          Boolean(activeEl) &&
+          (activeEl === memeKeywordInputRef.current ||
+            Boolean(activeEl?.closest?.('[data-ui-component="chatToolboxPanel"]')) ||
+            Boolean(activeEl?.closest?.('[data-quick-api-drawer]')));
+        if (focusInsideDrawer) return;
         setToolboxOpen(false);
         setEmojiDrawerOpen(false);
       }
@@ -3281,11 +3289,17 @@ export const GroupChatScreen: React.FC<Props> = ({
                 {onAddCustomMeme && (
                   <div className="flex items-center gap-1.5 bg-slate-50/90 p-1.5 rounded-xl border border-slate-200/70">
                     <input
+                      ref={memeKeywordInputRef}
                       type="text"
                       value={newMemeKeyword}
                       onChange={e => setNewMemeKeyword(e.target.value)}
-                      placeholder="输入表情包关键词（如：摸鱼/贴贴）"
-                      className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                      onClick={e => e.stopPropagation()}
+                      onPointerDown={e => e.stopPropagation()}
+                      onTouchStart={e => e.stopPropagation()}
+                      onFocus={e => e.stopPropagation()}
+                      placeholder="输入表情包名称（如：摸鱼/贴贴）"
+                      className="flex-1 min-w-0 select-text px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                      style={{ backgroundColor: '#ffffff', color: '#1e293b' }}
                     />
                     <input
                       ref={memeFileInputRef}

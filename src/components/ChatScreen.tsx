@@ -1,6 +1,6 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { AppState, Message, MessageQuote, CharacterCard, WorkbenchItem, PromptMode } from '../types';
+import { ApiConfig, AppState, Message, MessageQuote, CharacterCard, WorkbenchItem, PromptMode } from '../types';
 import {
   Send, Plus, Image as ImageIcon, Phone, Video,
   Smile, Mic, MessageSquarePlus, ChevronLeft, ChevronRight,
@@ -33,6 +33,7 @@ import {
 } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile, showAppToast } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
+import { ChatQuickApiDrawer } from './ChatQuickApiDrawer';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -126,6 +127,8 @@ interface Props {
   quotedWorkbenchItem?: WorkbenchItem | null;
   onClearQuotedWorkbenchItem?: () => void;
   onUpdateLastUserLocation?: (loc: NonNullable<AppState['lastUserLocation']>) => void;
+  onUpdateApiConfig?: (next: ApiConfig | Partial<ApiConfig>) => void;
+  onOpenApiSettings?: () => void;
 }
 
 function formatChatDividerTime(ts: number): string {
@@ -182,6 +185,8 @@ export const ChatScreen: React.FC<Props> = ({
   quotedWorkbenchItem,
   onClearQuotedWorkbenchItem,
   onUpdateLastUserLocation,
+  onUpdateApiConfig,
+  onOpenApiSettings,
 }) => {
   const { characters, activeCharacterId, messages, theme, userProfile } = state;
   const userName = userProfile?.name || '我';
@@ -219,6 +224,20 @@ export const ChatScreen: React.FC<Props> = ({
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
   const [newMemeKeyword, setNewMemeKeyword] = React.useState('');
   const [memeUploadTip, setMemeUploadTip] = React.useState<string | null>(null);
+  const memeKeywordInputRef = React.useRef<HTMLInputElement | null>(null);
+  const [quickApiDrawerOpen, setQuickApiDrawerOpen] = React.useState(false);
+  const [quickApiDragX, setQuickApiDragX] = React.useState(0);
+  const [quickApiDragging, setQuickApiDragging] = React.useState(false);
+  const quickApiSwipeRef = React.useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastTime: number;
+    vx: number;
+    active: boolean;
+    locked: boolean;
+    drawerW: number;
+  } | null>(null);
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
   const [menuState, setMenuState] = React.useState<{ msgId: string; x: number; y: number } | null>(null);
@@ -371,7 +390,7 @@ export const ChatScreen: React.FC<Props> = ({
     setSelectedMsgIds(new Set());
   }, [character.id]);
 
-  // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉
+  // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉（若当前聚焦就在抽屉内输入框或快捷API面板内，则绝不收起）
   const maxViewportHRef = React.useRef<number>(typeof window !== 'undefined' ? window.innerHeight : 800);
   React.useEffect(() => {
     const vv = window.visualViewport;
@@ -381,6 +400,13 @@ export const ChatScreen: React.FC<Props> = ({
       if (vv.height > maxViewportHRef.current) {
         maxViewportHRef.current = vv.height;
       } else if (vv.height < maxViewportHRef.current - 90) {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const focusInsideDrawer =
+          Boolean(activeEl) &&
+          (activeEl === memeKeywordInputRef.current ||
+            Boolean(activeEl?.closest?.('[data-ui-component="chatToolboxPanel"]')) ||
+            Boolean(activeEl?.closest?.('[data-quick-api-drawer]')));
+        if (focusInsideDrawer) return;
         setToolboxOpen(false);
         setEmojiDrawerOpen(false);
       }
@@ -2640,7 +2666,7 @@ export const ChatScreen: React.FC<Props> = ({
         </div>
       )}
 
-      {/* 消息流主体（独立受 chatMessageArea 控制） */}
+      {/* 消息流主体（独立受 chatMessageArea 控制；空白处从右往左滑可拉出快捷 API/模型面板） */}
       <div
         ref={scrollRef}
         data-ui-component="chatMessageArea"
@@ -2648,6 +2674,79 @@ export const ChatScreen: React.FC<Props> = ({
           setActiveMenuMsgId(null);
           setEmojiDrawerOpen(false);
           setToolboxOpen(false);
+        }}
+        onTouchStart={e => {
+          if (!onUpdateApiConfig || quickApiDrawerOpen || multiSelectMode || activeMenuMsgId) return;
+          if (e.touches.length !== 1) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest?.('input, textarea, select, button, a, audio, video, pre, [contenteditable="true"], [data-ui-component="chatToolboxPanel"]')) {
+            return;
+          }
+          const t = e.touches[0];
+          const drawerW = Math.min(360, Math.round(window.innerWidth * 0.88));
+          quickApiSwipeRef.current = {
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastTime: performance.now(),
+            vx: 0,
+            active: false,
+            locked: false,
+            drawerW,
+          };
+        }}
+        onTouchMove={e => {
+          const st = quickApiSwipeRef.current;
+          if (!st || st.locked || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          const dx = t.clientX - st.startX;
+          const dy = t.clientY - st.startY;
+          if (!st.active) {
+            if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+              st.locked = true;
+              return;
+            }
+            if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+              st.active = true;
+              if (longPressTimerRef.current) {
+                clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              setQuickApiDragging(true);
+            } else {
+              return;
+            }
+          }
+          const now = performance.now();
+          const dt = Math.max(1, now - st.lastTime);
+          st.vx = (t.clientX - st.lastX) / dt;
+          st.lastX = t.clientX;
+          st.lastTime = now;
+          const offset = Math.max(0, Math.min(st.drawerW, st.drawerW + dx));
+          setQuickApiDragX(offset);
+        }}
+        onTouchEnd={e => {
+          const st = quickApiSwipeRef.current;
+          quickApiSwipeRef.current = null;
+          if (!st?.active) return;
+          const endX = e.changedTouches[0]?.clientX ?? st.lastX;
+          const dx = endX - st.startX;
+          setQuickApiDragging(false);
+          if (dx < -64 || st.vx < -0.32) {
+            setQuickApiDragX(0);
+            setEmojiDrawerOpen(false);
+            setToolboxOpen(false);
+            setQuickApiDrawerOpen(true);
+          } else {
+            setQuickApiDragX(st.drawerW);
+          }
+        }}
+        onTouchCancel={() => {
+          const st = quickApiSwipeRef.current;
+          quickApiSwipeRef.current = null;
+          if (!st?.active) return;
+          setQuickApiDragging(false);
+          setQuickApiDragX(st.drawerW);
         }}
         className="flex-1 overflow-y-auto flex flex-col relative"
         style={{
@@ -4293,11 +4392,17 @@ export const ChatScreen: React.FC<Props> = ({
                 {onAddCustomMeme && (
                   <div className="flex items-center gap-1.5 bg-slate-50/90 p-1.5 rounded-xl border border-slate-200/70">
                     <input
+                      ref={memeKeywordInputRef}
                       type="text"
                       value={newMemeKeyword}
                       onChange={e => setNewMemeKeyword(e.target.value)}
-                      placeholder="输入表情包关键词（如：摸鱼/贴贴）"
-                      className="flex-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                      onClick={e => e.stopPropagation()}
+                      onPointerDown={e => e.stopPropagation()}
+                      onTouchStart={e => e.stopPropagation()}
+                      onFocus={e => e.stopPropagation()}
+                      placeholder="输入表情包名称（如：摸鱼/贴贴）"
+                      className="flex-1 min-w-0 select-text px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                      style={{ backgroundColor: '#ffffff', color: '#1e293b' }}
                     />
                     <input
                       ref={memeFileInputRef}
@@ -5704,6 +5809,22 @@ export const ChatScreen: React.FC<Props> = ({
           </div>,
           document.body
         )}
+
+      {/* 右->左滑动拉出的快捷 API 与模型切换面板 */}
+      {onUpdateApiConfig && (
+        <ChatQuickApiDrawer
+          open={quickApiDrawerOpen}
+          dragOffsetX={quickApiDragX}
+          isDraggingOpen={quickApiDragging}
+          apiConfig={state.apiConfig}
+          onUpdateApiConfig={onUpdateApiConfig}
+          onClose={() => {
+            setQuickApiDrawerOpen(false);
+            setQuickApiDragging(false);
+          }}
+          onOpenApiSettings={onOpenApiSettings}
+        />
+      )}
     </div>
   );
 };

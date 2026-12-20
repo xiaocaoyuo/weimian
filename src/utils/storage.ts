@@ -263,6 +263,7 @@ export const defaultApiConfig: ApiConfig = {
   quickReplies: DEFAULT_QUICK_REPLIES.map(q => ({ ...q })),
   regexScripts: [],
   connectionProfiles: [],
+  cachedModelsByEndpoint: {},
   savedSamplingPresets: [],
   ttsProvider: 'edge',
   edgeVoice: 'zh-CN-YunxiNeural',
@@ -1098,6 +1099,9 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       if (!Array.isArray(merged.connectionProfiles)) {
         merged.connectionProfiles = [];
       }
+      if (!merged.cachedModelsByEndpoint || typeof merged.cachedModelsByEndpoint !== 'object' || Array.isArray(merged.cachedModelsByEndpoint)) {
+        merged.cachedModelsByEndpoint = {};
+      }
       if (!Array.isArray(merged.savedSamplingPresets)) {
         merged.savedSamplingPresets = [];
       }
@@ -1797,6 +1801,7 @@ export function buildSelectiveBackupPayload(
       partialApi.modelName = state.apiConfig.modelName;
       partialApi.apiKey = state.apiConfig.apiKey;
       partialApi.connectionProfiles = state.apiConfig.connectionProfiles;
+      partialApi.cachedModelsByEndpoint = state.apiConfig.cachedModelsByEndpoint;
       partialApi.amapKey = state.apiConfig.amapKey;
       partialApi.ttsProvider = state.apiConfig.ttsProvider;
       partialApi.edgeVoice = state.apiConfig.edgeVoice;

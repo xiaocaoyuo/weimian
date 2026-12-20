@@ -5,7 +5,7 @@ import {
   Zap, Volume2, Image as ImageIcon, RefreshCw,
   BookmarkPlus, Trash2, Play, Square, Mic, Music, RotateCcw, Pencil, Check, X, MapPin
 } from 'lucide-react';
-import { testApiConnection, normalizeApiUrl, fetchAvailableModels, generateImageFromConfig, fetchImageModels } from '../utils/ai';
+import { testApiConnection, normalizeApiUrl, fetchAvailableModels, generateImageFromConfig, fetchImageModels, getCachedModelsForApi, withCachedModels } from '../utils/ai';
 import { COMMON_IMAGE_SIZES, FetchedImageModel, resolveDynamicImageParamSpecs } from '../utils/imageModels';
 import { DEFAULT_MINIMAX_VOICE_RULE } from '../utils/stDefaults';
 import { getModelCallStats } from '../utils/storage';
@@ -48,6 +48,10 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     authorNoteDepth: config.authorNoteDepth ?? 2,
     stripThoughtTags: config.stripThoughtTags ?? true,
     connectionProfiles: Array.isArray(config.connectionProfiles) ? config.connectionProfiles : [],
+    cachedModelsByEndpoint:
+      config.cachedModelsByEndpoint && typeof config.cachedModelsByEndpoint === 'object'
+        ? { ...config.cachedModelsByEndpoint }
+        : {},
     ttsProvider: config.ttsProvider || 'edge',
     edgeVoice: config.edgeVoice || 'zh-CN-YunxiNeural',
     edgeRate: config.edgeRate || '+0%',
@@ -105,7 +109,9 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
   const [testingAmap, setTestingAmap] = React.useState(false);
   const [amapTestResult, setAmapTestResult] = React.useState<{ ok: boolean; msg: string } | null>(null);
   const [fetchingModels, setFetchingModels] = React.useState(false);
-  const [availableModels, setAvailableModels] = React.useState<string[]>([]);
+  const [availableModels, setAvailableModels] = React.useState<string[]>(() =>
+    getCachedModelsForApi(config, config.chatEndpoint, config.apiType || 'openai')
+  );
   const [modelsError, setModelsError] = React.useState<string | null>(null);
   const [profileNameInput, setProfileNameInput] = React.useState('');
   const [profileSaveMsg, setProfileSaveMsg] = React.useState<string | null>(null);
@@ -154,6 +160,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
   const handleChange = (field: keyof ApiConfig, value: unknown) => {
     setFormData(prev => ({ ...prev, [field]: value }));
   };
+
+  // 切换连接地址或协议类型时，自动恢复该 API 已缓存的模型列表
+  React.useEffect(() => {
+    const cached = getCachedModelsForApi(formData, formData.chatEndpoint, formData.apiType || 'openai');
+    setAvailableModels(cached);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formData.chatEndpoint, formData.apiType, formData.cachedModelsByEndpoint]);
 
   const handleLoadEdgeVoices = React.useCallback(async () => {
     setLoadingEdgeVoices(true);
@@ -289,6 +302,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     const name = profileNameInput.trim() || `${formData.apiType || 'api'} · ${formData.modelName || '未命名'}`;
     const existingList = formData.connectionProfiles || [];
     const existingIndex = existingList.findIndex(p => p.name === name);
+    const cachedForCurrent = getCachedModelsForApi(formData, formData.chatEndpoint, formData.apiType || 'openai');
     const nextProfile: ConnectionProfile = {
       id: existingIndex >= 0 ? existingList[existingIndex].id : 'prof_' + Date.now(),
       name,
@@ -296,6 +310,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
       chatEndpoint: formData.chatEndpoint,
       modelName: formData.modelName,
       apiKey: formData.apiKey,
+      ...(cachedForCurrent.length > 0 ? { cachedModels: cachedForCurrent } : {}),
     };
     const nextProfiles =
       existingIndex >= 0
@@ -310,7 +325,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
   };
 
   const handleApplyConnectionProfile = (p: ConnectionProfile) => {
-    const nextFormData: ApiConfig = {
+    const baseNext: ApiConfig = {
       ...formData,
       mode: 'api',
       apiType: p.apiType,
@@ -318,8 +333,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
       modelName: p.modelName,
       apiKey: p.apiKey,
     };
+    const nextFormData: ApiConfig =
+      Array.isArray(p.cachedModels) && p.cachedModels.length > 0
+        ? withCachedModels(baseNext, p.chatEndpoint, p.apiType || 'openai', p.cachedModels)
+        : baseNext;
     setFormData(nextFormData);
     onSave(nextFormData);
+    setAvailableModels(getCachedModelsForApi(nextFormData, p.chatEndpoint, p.apiType || 'openai'));
     setProfileSaveMsg(`已切换并应用预设「${p.name}」`);
     window.setTimeout(() => setProfileSaveMsg(null), 2600);
   };
@@ -349,9 +369,20 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
     setFetchingModels(false);
     if (res.success) {
       setAvailableModels(res.models);
-      if (!formData.modelName && res.models.length > 0) {
-        handleChange('modelName', res.models[0]);
-      }
+      setFormData(prev => {
+        const nextWithModel: ApiConfig =
+          !prev.modelName && res.models.length > 0
+            ? { ...prev, modelName: res.models[0] }
+            : prev;
+        const persisted = withCachedModels(
+          nextWithModel,
+          nextWithModel.chatEndpoint,
+          nextWithModel.apiType || 'openai',
+          res.models
+        );
+        onSave(persisted);
+        return persisted;
+      });
     } else {
       setModelsError(res.error || '拉取失败');
     }

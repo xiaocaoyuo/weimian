@@ -293,6 +293,66 @@ export function normalizeApiUrl(rawUrl: string, apiType: ApiProviderType = 'open
 }
 
 /**
+ * 统一生成 API 模型列表缓存键（按 apiType + 规范化 endpoint）
+ */
+export function getApiModelCacheKey(rawUrl: string, apiType: ApiProviderType = 'openai'): string {
+  const norm = normalizeApiUrl(rawUrl || '', apiType);
+  if (!norm) return '';
+  return `${apiType}::${norm.toLowerCase()}`;
+}
+
+/**
+ * 读取指定 API 连接已缓存的模型列表（优先查 cachedModelsByEndpoint，其次查 matching connectionProfile）
+ */
+export function getCachedModelsForApi(
+  apiConfig: Pick<ApiConfig, 'cachedModelsByEndpoint' | 'connectionProfiles'>,
+  endpoint: string,
+  apiType: ApiProviderType = 'openai'
+): string[] {
+  const key = getApiModelCacheKey(endpoint, apiType);
+  if (!key) return [];
+  const byEndpoint = apiConfig.cachedModelsByEndpoint?.[key];
+  if (Array.isArray(byEndpoint) && byEndpoint.length > 0) {
+    return byEndpoint;
+  }
+  const profiles = Array.isArray(apiConfig.connectionProfiles) ? apiConfig.connectionProfiles : [];
+  const matched = profiles.find(
+    p => getApiModelCacheKey(p.chatEndpoint, p.apiType || 'openai') === key && Array.isArray(p.cachedModels) && p.cachedModels.length > 0
+  );
+  return matched?.cachedModels ? [...matched.cachedModels] : [];
+}
+
+/**
+ * 将拉取到的模型列表持久化写入 cachedModelsByEndpoint 和匹配的 connectionProfiles
+ */
+export function withCachedModels<T extends ApiConfig>(
+  apiConfig: T,
+  endpoint: string,
+  apiType: ApiProviderType = 'openai',
+  models: string[]
+): T {
+  const key = getApiModelCacheKey(endpoint, apiType);
+  if (!key) return apiConfig;
+  const cleaned = Array.from(new Set(models.map(m => String(m || '').trim()).filter(Boolean)));
+  const nextMap: Record<string, string[]> = {
+    ...(apiConfig.cachedModelsByEndpoint || {}),
+    [key]: cleaned,
+  };
+  const nextProfiles = Array.isArray(apiConfig.connectionProfiles)
+    ? apiConfig.connectionProfiles.map(p =>
+        getApiModelCacheKey(p.chatEndpoint, p.apiType || 'openai') === key
+          ? { ...p, cachedModels: cleaned }
+          : p
+      )
+    : apiConfig.connectionProfiles;
+  return {
+    ...apiConfig,
+    cachedModelsByEndpoint: nextMap,
+    connectionProfiles: nextProfiles,
+  };
+}
+
+/**
  * 推导拉取可用模型列表 (/v1/models) 的接口地址
  */
 export function deriveModelsUrl(rawUrl: string, apiType: ApiProviderType = 'openai'): string {
