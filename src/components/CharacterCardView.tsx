@@ -24,6 +24,7 @@ import { useBackHandler } from '../utils/backNav';
 interface Props {
   character: CharacterCard;
   apiConfig?: ApiConfig;
+  worldBook?: WorldBookEntry[];
   theme?: ThemeColors;
   musicPlaylist?: MusicTrack[];
   kugouAuth?: KugouAuthState;
@@ -127,6 +128,7 @@ function mergeLegacyPersona(char: CharacterCard): CharacterCard {
 export const CharacterCardView: React.FC<Props> = ({
   character,
   apiConfig,
+  worldBook = [],
   theme,
   musicPlaylist = [],
   kugouAuth,
@@ -277,11 +279,18 @@ export const CharacterCardView: React.FC<Props> = ({
     setTimeout(() => setSavedTip(false), 2000);
   };
 
-  // 导出角色卡 JSON (兼容 SillyTavern V2/V3 标准字段与内嵌世界书)
+  const currentCharWorldBookEntries = React.useMemo(
+    () => (worldBook || []).filter(w => w.characterId === formData.id),
+    [worldBook, formData.id]
+  );
+
+  // 导出角色卡 JSON (兼容 SillyTavern V2/V3 标准字段与完整角色专属世界书)
   const handleExportJson = async () => {
     setExportingFormat('json');
     try {
-      const exportPayload = buildSillyTavernV2Payload(formData);
+      const exportPayload = buildSillyTavernV2Payload(formData, {
+        extraWorldBookEntries: currentCharWorldBookEntries,
+      });
       const safeName = (formData.name || 'unnamed').replace(/[\\/:*?"<>|\r\n]/g, '_');
       const res = await saveExportFile({
         filename: `character_card_${safeName}.json`,
@@ -295,11 +304,11 @@ export const CharacterCardView: React.FC<Props> = ({
     }
   };
 
-  // 导出角色卡 PNG (与酒馆 SillyTavern 完全兼容，tEXt chara 块嵌入标准 V2 数据)
+  // 导出角色卡 PNG (与酒馆 SillyTavern 完全兼容，tEXt chara 块嵌入标准 V2 数据与完整角色专属世界书)
   const handleExportPng = async () => {
     setExportingFormat('png');
     try {
-      const pngBlob = await exportCharacterCardPngBlob(formData);
+      const pngBlob = await exportCharacterCardPngBlob(formData, currentCharWorldBookEntries);
       const safeName = (formData.name || 'unnamed').replace(/[\\/:*?"<>|\r\n]/g, '_');
       const res = await saveExportFile({
         filename: `character_card_${safeName}.png`,
@@ -396,11 +405,33 @@ export const CharacterCardView: React.FC<Props> = ({
               content: String(item.content),
               isConstant: Boolean(item.constant),
               enabled: item.enabled !== false && !item.disable,
-              modeScope: 'all',
+              modeScope:
+                item.extensions?.modeScope === 'wechat' || item.extensions?.modeScope === 'novel'
+                  ? item.extensions.modeScope
+                  : 'all',
               position: pos,
               depth: Number(item.extensions?.depth ?? item.depth ?? 4),
+              injectionRole:
+                item.extensions?.role === 1
+                  ? 'user'
+                  : item.extensions?.role === 2
+                    ? 'assistant'
+                    : 'system',
               order: Number(item.insertion_order ?? item.order ?? 100),
               probability: Number(item.extensions?.probability ?? item.probability ?? 100),
+              selectiveLogic: item.selectiveLogic,
+              caseSensitive: typeof item.case_sensitive === 'boolean' ? item.case_sensitive : undefined,
+              matchWholeWords: typeof item.match_whole_words === 'boolean' ? item.match_whole_words : undefined,
+              sticky: typeof item.extensions?.sticky === 'number' ? item.extensions.sticky : undefined,
+              cooldown: typeof item.extensions?.cooldown === 'number' ? item.extensions.cooldown : undefined,
+              delay: typeof item.extensions?.delay === 'number' ? item.extensions.delay : undefined,
+              recursive: typeof item.extensions?.recursive === 'boolean' ? item.extensions.recursive : undefined,
+              scanDepth:
+                typeof item.extensions?.scanDepth === 'number'
+                  ? item.extensions.scanDepth
+                  : typeof item.extensions?.scanDepthOverride === 'number'
+                    ? item.extensions.scanDepthOverride
+                    : undefined,
               characterId: targetCharId,
               updatedAt: Date.now(),
             });

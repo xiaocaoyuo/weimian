@@ -1362,12 +1362,27 @@ export default function App() {
     setState(prev => {
       const existing = prev.worldBook || [];
       const existingTitlesForChar = new Set(
-        existing.filter(w => w.characterId === charId).map(w => w.title)
+        existing.filter(w => w.characterId === charId).map(w => (w.title || '').trim().toLowerCase())
+      );
+      const existingContentsForChar = new Set(
+        existing
+          .filter(w => w.characterId === charId)
+          .map(w => (w.content || '').trim().replace(/\s+/g, ' '))
+          .filter(Boolean)
       );
       const existingIds = new Set(existing.map(w => w.id));
-      const toAdd = entries.filter(
-        e => !existingIds.has(e.id) && !existingTitlesForChar.has(e.title)
-      );
+      const toAdd: WorldBookEntry[] = [];
+      for (const e of entries) {
+        const tKey = (e.title || '').trim().toLowerCase();
+        const cKey = (e.content || '').trim().replace(/\s+/g, ' ');
+        if (existingIds.has(e.id)) continue;
+        if (tKey && existingTitlesForChar.has(tKey) && (!cKey || existingContentsForChar.has(cKey))) continue;
+        if (cKey && cKey.length >= 12 && existingContentsForChar.has(cKey)) continue;
+        existingIds.add(e.id);
+        if (tKey) existingTitlesForChar.add(tKey);
+        if (cKey) existingContentsForChar.add(cKey);
+        toAdd.push({ ...e, characterId: charId });
+      }
       if (toAdd.length === 0) return prev;
       return {
         ...prev,
@@ -1790,6 +1805,19 @@ export default function App() {
     }
   };
 
+  // 仅从“未眠”首页隐藏该群聊，保留群本体与聊天记录；通讯录仍可进入并自动恢复显示
+  const handleHideGroup = (groupId: string) => {
+    setState(prev => ({
+      ...prev,
+      groups: (prev.groups || []).map(g =>
+        g.id === groupId ? { ...g, hiddenOnHome: true } : g
+      ),
+    }));
+    if (stateRef.current.activeGroupId === groupId && activeChatView === 'group') {
+      setActiveChatView('list');
+    }
+  };
+
   const handleDepositLingqiantong = (amount: number, productId?: string, annualYieldPct?: number) => {
     const cleanAmt = Math.round(amount * 100) / 100;
     if (cleanAmt <= 0) return;
@@ -1895,6 +1923,7 @@ export default function App() {
         character: updated.find(c => c.id === nextActiveId) || visibleRemaining[0],
         messages: prev.messages.filter(m => m.groupId || m.characterId !== charId),
         memories: prev.memories.filter(m => m.characterId !== charId),
+        worldBook: (prev.worldBook || []).filter(w => w.characterId !== charId),
       };
     });
     if (state.activeCharacterId === charId) {
@@ -2020,7 +2049,7 @@ export default function App() {
     setState(prev => ({
       ...prev,
       groups: (prev.groups || []).map(g =>
-        g.id === groupId ? { ...g, lastMessage: lastMsg, lastMessageTime: Date.now() } : g
+        g.id === groupId ? { ...g, hiddenOnHome: false, lastMessage: lastMsg, lastMessageTime: Date.now() } : g
       ),
     }));
   };
@@ -3343,7 +3372,13 @@ export default function App() {
                   setActiveChatView('chat');
                 }}
                 onSelectGroup={groupId => {
-                  setState(prev => ({ ...prev, activeGroupId: groupId }));
+                  setState(prev => ({
+                    ...prev,
+                    activeGroupId: groupId,
+                    groups: (prev.groups || []).map(g =>
+                      g.id === groupId ? { ...g, hiddenOnHome: false } : g
+                    ),
+                  }));
                   setActiveChatView('group');
                 }}
                 onAddNewCharacter={handleOpenAddNewCharacter}
@@ -3360,6 +3395,7 @@ export default function App() {
                   setCreateGroupModalOpen(true);
                 }}
                 onHideCharacter={handleHideCharacter}
+                onHideGroup={handleHideGroup}
                 onDeleteCharacter={handleDeleteCharacter}
                 onDeleteGroup={handleDeleteGroup}
                 onClearChatHistory={handleClearChatHistory}
@@ -3505,7 +3541,13 @@ export default function App() {
                 setActiveChatView('chat');
               }}
               onSelectGroup={groupId => {
-                setState(prev => ({ ...prev, activeGroupId: groupId }));
+                setState(prev => ({
+                  ...prev,
+                  activeGroupId: groupId,
+                  groups: (prev.groups || []).map(g =>
+                    g.id === groupId ? { ...g, hiddenOnHome: false } : g
+                  ),
+                }));
                 setWechatTab('chat');
                 setActiveChatView('group');
               }}

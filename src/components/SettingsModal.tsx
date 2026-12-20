@@ -162,6 +162,7 @@ export const SettingsModal: React.FC<Props> = ({
               <CharacterCardView
                 character={activeChar}
                 apiConfig={state.apiConfig}
+                worldBook={state.worldBook}
                 musicPlaylist={state.musicPlaylist}
                 kugouAuth={state.kugouAuth}
                 theme={state.theme}

@@ -1,4 +1,4 @@
-import { CharacterCard } from '../types';
+import { CharacterCard, WorldBookEntry } from '../types';
 import {
   getSoftware2dContext,
   loadDecodedImageElement,
@@ -130,9 +130,24 @@ export function embedCharaIntoPng(pngBytes: Uint8Array, jsonString: string): Uin
 
 export function buildSillyTavernV2Payload(
   char: CharacterCard,
-  options?: { omitDataUrlAvatar?: boolean }
+  options?: { omitDataUrlAvatar?: boolean; extraWorldBookEntries?: WorldBookEntry[] }
 ): Record<string, unknown> {
-  const embeddedEntries = (char.embeddedWorldBook || []).map((e, idx) => ({
+  // 合并世界书页中的角色专属词条与角色卡内嵌词条（以最新编辑的词条优先，自动去重）
+  const mergedMap = new Map<string, WorldBookEntry>();
+  const addEntry = (entry: WorldBookEntry) => {
+    if (!entry || (!entry.content && !entry.title)) return;
+    const key = `${(entry.title || '').trim().toLowerCase()}::${(entry.content || '').trim().replace(/\s+/g, ' ')}`;
+    mergedMap.set(key, entry);
+  };
+  for (const e of char.embeddedWorldBook || []) {
+    addEntry(e);
+  }
+  for (const e of options?.extraWorldBookEntries || []) {
+    addEntry(e);
+  }
+  const mergedEntries = Array.from(mergedMap.values());
+
+  const embeddedEntries = mergedEntries.map((e, idx) => ({
     id: idx,
     keys: e.keywords || [],
     secondary_keys: e.secondaryKeys || [],
@@ -141,11 +156,21 @@ export function buildSillyTavernV2Payload(
     constant: Boolean(e.isConstant),
     enabled: e.enabled !== false,
     insertion_order: e.order ?? 100,
-    position: e.position === 'before_char' ? 'before_char' : 'after_char',
+    position: e.position || 'after_char',
+    selectiveLogic: e.selectiveLogic,
+    case_sensitive: e.caseSensitive,
+    match_whole_words: e.matchWholeWords,
     extensions: {
       depth: e.depth ?? 4,
       probability: e.probability ?? 100,
       role: e.injectionRole === 'user' ? 1 : e.injectionRole === 'assistant' ? 2 : 0,
+      position: e.position || 'after_char',
+      modeScope: e.modeScope || 'all',
+      sticky: e.sticky ?? 0,
+      cooldown: e.cooldown ?? 0,
+      delay: e.delay ?? 0,
+      recursive: e.recursive !== false,
+      scanDepth: e.scanDepth,
     },
   }));
 
@@ -448,11 +473,17 @@ export async function renderCharacterCardBaseCanvas(char: CharacterCard): Promis
   return canvas;
 }
 
-export async function exportCharacterCardPngBlob(char: CharacterCard): Promise<Blob> {
+export async function exportCharacterCardPngBlob(
+  char: CharacterCard,
+  extraWorldBookEntries?: WorldBookEntry[]
+): Promise<Blob> {
   const canvas = await renderCharacterCardBaseCanvas(char);
   const rawBlob = await canvasToPngBlob(canvas);
   const rawBytes = new Uint8Array(await rawBlob.arrayBuffer());
-  const payload = buildSillyTavernV2Payload(char, { omitDataUrlAvatar: true });
+  const payload = buildSillyTavernV2Payload(char, {
+    omitDataUrlAvatar: true,
+    extraWorldBookEntries,
+  });
   const finalBytes = embedCharaIntoPng(rawBytes, JSON.stringify(payload));
   const copyBuf = new ArrayBuffer(finalBytes.byteLength);
   new Uint8Array(copyBuf).set(finalBytes);

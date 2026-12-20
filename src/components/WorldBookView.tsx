@@ -29,6 +29,7 @@ import {
   dedupeWorldBookEntries,
   DEFAULT_WORLD_BOOK_ID,
   exportWorldBookJson,
+  pruneOrphanedAndDuplicateWorldBookEntries,
 } from '../utils/storage';
 import { getActiveWorldBookEntries } from '../utils/ai';
 import { resolveThemeBars } from '../utils/themeStyle';
@@ -56,6 +57,17 @@ export const WorldBookView: React.FC<Props> = ({
 }) => {
   const bars = resolveThemeBars(theme);
   const cleanWorldBook = React.useMemo(() => dedupeWorldBookEntries(worldBook), [worldBook]);
+  const wbAudit = React.useMemo(
+    () => pruneOrphanedAndDuplicateWorldBookEntries(worldBook, characters),
+    [worldBook, characters]
+  );
+  const orphanEntries = React.useMemo(() => {
+    const validCharIds = new Set(characters.map(c => c.id));
+    return cleanWorldBook.filter(w => {
+      const isGlobal = !w.characterId || w.characterId === 'global';
+      return !isGlobal && !validCharIds.has(w.characterId!);
+    });
+  }, [cleanWorldBook, characters]);
 
   const globalBooks = React.useMemo<WorldBookBook[]>(() => {
     const raw = apiConfig?.worldBooks;
@@ -113,10 +125,34 @@ export const WorldBookView: React.FC<Props> = ({
   const selectedCharName =
     selectedScopeCharId === 'global'
       ? activeGlobalBook.name
+      : selectedScopeCharId === '__orphans__'
+      ? '残留世界书'
       : characters.find(c => c.id === selectedScopeCharId)?.name || '当前角色';
 
   const commitWorldBookUpdate = (nextEntries: WorldBookEntry[]) => {
     onUpdate(dedupeWorldBookEntries(nextEntries));
+  };
+
+  React.useEffect(() => {
+    if (selectedScopeCharId === '__orphans__' && orphanEntries.length === 0) {
+      setSelectedScopeCharId(characters[0]?.id || 'global');
+    }
+  }, [selectedScopeCharId, orphanEntries.length, characters]);
+
+  const handleOneClickCleanup = () => {
+    onUpdate(wbAudit.cleaned);
+    if (selectedScopeCharId === '__orphans__') {
+      const fallbackScope = characters[0]?.id || 'global';
+      setSelectedScopeCharId(fallbackScope);
+      resetForm(fallbackScope);
+    }
+    const parts: string[] = [];
+    if (wbAudit.removedOrphanCount > 0) parts.push(`${wbAudit.removedOrphanCount} 条已删角色残留`);
+    if (wbAudit.removedDuplicateCount > 0) parts.push(`${wbAudit.removedDuplicateCount} 条重复条目`);
+    setImportFeedback(
+      parts.length > 0 ? `已一键清理：${parts.join('、')}` : '当前没有发现残留或重复的世界书条目。'
+    );
+    setTimeout(() => setImportFeedback(null), 3500);
   };
 
   const handleSelectGlobalBook = (bookId: string) => {
@@ -203,7 +239,7 @@ export const WorldBookView: React.FC<Props> = ({
     setCooldown(0);
     setDelay(0);
     setRecursive(true);
-    setCharacterId(scopeOverride ?? selectedScopeCharId);
+    setCharacterId(scopeOverride ?? (selectedScopeCharId === '__orphans__' ? 'global' : selectedScopeCharId));
     setCaseSensitive(false);
     setMatchWholeWords(false);
   };
@@ -223,7 +259,8 @@ export const WorldBookView: React.FC<Props> = ({
 
     const parsedScanDepth = scanDepthOverride.trim() ? Math.max(1, Number(scanDepthOverride)) : undefined;
 
-    const targetIsGlobal = !characterId || characterId === 'global';
+    const normalizedCharacterId = characterId === '__orphans__' ? 'global' : characterId;
+    const targetIsGlobal = !normalizedCharacterId || normalizedCharacterId === 'global';
     const targetBookId = targetIsGlobal ? activeGlobalBookId : undefined;
 
     if (editingId) {
@@ -249,7 +286,7 @@ export const WorldBookView: React.FC<Props> = ({
               cooldown: Math.max(0, cooldown),
               delay: Math.max(0, delay),
               recursive,
-              characterId: characterId || undefined,
+              characterId: targetIsGlobal ? undefined : normalizedCharacterId,
               caseSensitive,
               matchWholeWords,
               updatedAt: Date.now(),
@@ -280,7 +317,7 @@ export const WorldBookView: React.FC<Props> = ({
         cooldown: Math.max(0, cooldown),
         delay: Math.max(0, delay),
         recursive,
-        characterId: characterId || undefined,
+        characterId: targetIsGlobal ? undefined : normalizedCharacterId,
         caseSensitive,
         matchWholeWords,
         updatedAt: Date.now(),
@@ -481,8 +518,12 @@ export const WorldBookView: React.FC<Props> = ({
   };
 
   const scopedEntries = React.useMemo(() => {
+    const validCharIds = new Set(characters.map(c => c.id));
     return cleanWorldBook.filter(w => {
-      if (selectedScopeCharId === 'global') {
+      if (selectedScopeCharId === '__orphans__') {
+        const isGlobal = !w.characterId || w.characterId === 'global';
+        if (isGlobal || validCharIds.has(w.characterId!)) return false;
+      } else if (selectedScopeCharId === 'global') {
         const isGlobal = !w.characterId || w.characterId === 'global';
         if (!isGlobal) return false;
         const entryBookId = w.bookId || DEFAULT_WORLD_BOOK_ID;
@@ -494,10 +535,10 @@ export const WorldBookView: React.FC<Props> = ({
       const scope = w.modeScope || 'all';
       return scope === 'all' || scope === selectedModeFilter;
     });
-  }, [cleanWorldBook, selectedScopeCharId, activeGlobalBookId, selectedModeFilter]);
+  }, [cleanWorldBook, characters, selectedScopeCharId, activeGlobalBookId, selectedModeFilter]);
 
   const simulatedMatchedIds = React.useMemo(() => {
-    if (!testScanInput.trim()) return new Set<string>();
+    if (!testScanInput.trim() || selectedScopeCharId === '__orphans__') return new Set<string>();
     const active = getActiveWorldBookEntries(
       cleanWorldBook,
       testScanInput,
@@ -629,7 +670,43 @@ export const WorldBookView: React.FC<Props> = ({
         >
           全局世界书 ({cleanWorldBook.filter(w => (!w.characterId || w.characterId === 'global') && (w.bookId || DEFAULT_WORLD_BOOK_ID) === activeGlobalBookId).length})
         </button>
+        {orphanEntries.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedScopeCharId('__orphans__');
+              resetForm('global');
+            }}
+            className={`px-3 py-1.5 rounded-full text-xs font-semibold shrink-0 transition-all cursor-pointer border ${
+              selectedScopeCharId === '__orphans__'
+                ? 'bg-rose-600 text-white border-rose-500 shadow-sm'
+                : 'bg-rose-50/95 text-rose-700 border-rose-200 hover:bg-rose-100'
+            }`}
+          >
+            残留 ({orphanEntries.length})
+          </button>
+        )}
       </div>
+
+      {/* 残留 / 重复词条一键清理提示条 */}
+      {(wbAudit.removedOrphanCount > 0 || wbAudit.removedDuplicateCount > 0) && (
+        <div className="px-4 py-2 bg-rose-50/95 border-b border-rose-200 flex items-center justify-between gap-3 shrink-0">
+          <span className="text-[11px] font-medium text-rose-800 leading-snug">
+            检测到
+            {wbAudit.removedOrphanCount > 0 ? ` ${wbAudit.removedOrphanCount} 条已删角色残留` : ''}
+            {wbAudit.removedOrphanCount > 0 && wbAudit.removedDuplicateCount > 0 ? '、' : ''}
+            {wbAudit.removedDuplicateCount > 0 ? ` ${wbAudit.removedDuplicateCount} 条重复词条` : ''}
+            ，清理后可释放存储并避免重复注入。
+          </span>
+          <button
+            type="button"
+            onClick={handleOneClickCleanup}
+            className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold shrink-0 cursor-pointer active:scale-95 transition-all"
+          >
+            一键清理
+          </button>
+        </div>
+      )}
 
       {/* 全局世界书命名分册切换区：选中哪本即启用哪本，下方仅显示该书条目 */}
       {selectedScopeCharId === 'global' && (
@@ -947,6 +1024,12 @@ export const WorldBookView: React.FC<Props> = ({
                     仅: {c.name || '未命名'}
                   </option>
                 ))}
+                {characterId &&
+                  characterId !== 'global' &&
+                  characterId !== '__orphans__' &&
+                  !characters.some(c => c.id === characterId) && (
+                    <option value={characterId}>已删角色残留（建议改绑或删除）</option>
+                  )}
               </select>
             </div>
           </div>
@@ -1168,9 +1251,10 @@ export const WorldBookView: React.FC<Props> = ({
                 const isEnabled = entry.enabled !== false;
                 const isHit = simulatedMatchedIds.has(entry.id);
                 const isExpanded = Boolean(expandedIds[entry.id]);
-                const boundChar = entry.characterId
-                  ? characters.find(c => c.id === entry.characterId)?.name || '指定角色'
-                  : '全局';
+                const isGlobalEntry = !entry.characterId || entry.characterId === 'global';
+                const boundChar = isGlobalEntry
+                  ? '全局'
+                  : characters.find(c => c.id === entry.characterId)?.name || '已删角色残留';
 
                 return (
                   <div

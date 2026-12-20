@@ -809,6 +809,7 @@ function sanitizeGroupsList(rawGroups: unknown): GroupChat[] {
 export function dedupeWorldBookEntries(entries: WorldBookEntry[]): WorldBookEntry[] {
   const seenIds = new Set<string>();
   const seenFingerprints = new Set<string>();
+  const seenContentInScope = new Set<string>();
   const result: WorldBookEntry[] = [];
 
   for (const raw of entries) {
@@ -819,9 +820,12 @@ export function dedupeWorldBookEntries(entries: WorldBookEntry[]): WorldBookEntr
     const titleKey = (raw.title || '').trim().toLowerCase();
     const contentKey = (raw.content || '').trim().replace(/\s+/g, ' ');
     const fingerprint = `${scopeKey}::${titleKey}::${contentKey}`;
+    const contentScopeKey = contentKey.length >= 12 ? `${scopeKey}::content::${contentKey}` : '';
 
     if (seenFingerprints.has(fingerprint)) continue;
+    if (contentScopeKey && seenContentInScope.has(contentScopeKey)) continue;
     seenFingerprints.add(fingerprint);
+    if (contentScopeKey) seenContentInScope.add(contentScopeKey);
 
     let entryId = raw.id;
     if (!entryId || seenIds.has(entryId)) {
@@ -838,6 +842,32 @@ export function dedupeWorldBookEntries(entries: WorldBookEntry[]): WorldBookEntr
   }
 
   return result;
+}
+
+/**
+ * 清理已删除角色遗留的孤儿世界书词条与重复词条
+ */
+export function pruneOrphanedAndDuplicateWorldBookEntries(
+  entries: WorldBookEntry[],
+  characters: Pick<CharacterCard, 'id'>[]
+): { cleaned: WorldBookEntry[]; removedOrphanCount: number; removedDuplicateCount: number } {
+  const validCharIds = new Set(characters.map(c => c.id));
+  let removedOrphanCount = 0;
+  const nonOrphans: WorldBookEntry[] = [];
+
+  for (const w of entries) {
+    if (!w || typeof w !== 'object') continue;
+    const isGlobal = !w.characterId || w.characterId === 'global';
+    if (!isGlobal && !validCharIds.has(w.characterId!)) {
+      removedOrphanCount += 1;
+      continue;
+    }
+    nonOrphans.push(w);
+  }
+
+  const cleaned = dedupeWorldBookEntries(nonOrphans);
+  const removedDuplicateCount = Math.max(0, nonOrphans.length - cleaned.length);
+  return { cleaned, removedOrphanCount, removedDuplicateCount };
 }
 
 function sanitizeWorldBookList(rawWorldBook: unknown): WorldBookEntry[] {
@@ -964,6 +994,9 @@ function normalizeLoadedState(parsed: Record<string, unknown>): AppState {
       p => p.id !== 'post_1' && !removedLegacyIds.has(p.characterId || '')
     );
   }
+
+  // 自动清理已删除角色残留的不可见世界书词条与重复条目
+  worldBook = pruneOrphanedAndDuplicateWorldBookEntries(worldBook, characters).cleaned;
 
   // 严格隔离 1v1 私聊归属，避免历史无 characterId 消息在多个角色间串台
   if (fallbackOwnerId && fallbackOwnerId !== 'global') {

@@ -23,6 +23,7 @@ interface Props {
   onEditGroup?: (group: GroupChat) => void;
   onDeleteCharacter: (id: string) => void;
   onHideCharacter?: (id: string) => void;
+  onHideGroup?: (id: string) => void;
   onDeleteGroup?: (id: string) => void;
   onClearChatHistory: (id: string) => void;
   onClearGroupHistory?: (id: string) => void;
@@ -88,6 +89,7 @@ export const CharacterListView: React.FC<Props> = ({
   onEditGroup,
   onDeleteCharacter,
   onHideCharacter,
+  onHideGroup,
   onDeleteGroup,
   onClearChatHistory,
   onClearGroupHistory,
@@ -113,6 +115,11 @@ export const CharacterListView: React.FC<Props> = ({
     [characters]
   );
 
+  const homeVisibleGroups = React.useMemo(
+    () => groups.filter(g => !g.hiddenOnHome),
+    [groups]
+  );
+
   const lastDialogByKey = React.useMemo(() => {
     const map = new Map<string, { text: string; timestamp: number }>();
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -129,7 +136,7 @@ export const CharacterListView: React.FC<Props> = ({
 
   const sortedItems = React.useMemo<UnifiedChatItem[]>(() => {
     const combined: UnifiedChatItem[] = [
-      ...groups.map(g => ({ kind: 'group' as const, data: g })),
+      ...homeVisibleGroups.map(g => ({ kind: 'group' as const, data: g })),
       ...homeVisibleCharacters.map(c => ({ kind: 'char' as const, data: c })),
     ];
     return combined.sort((a, b) => {
@@ -147,7 +154,7 @@ export const CharacterListView: React.FC<Props> = ({
         (b.kind === 'group' ? b.data.createdAt : 0);
       return timeB - timeA;
     });
-  }, [homeVisibleCharacters, groups, lastDialogByKey]);
+  }, [homeVisibleCharacters, homeVisibleGroups, lastDialogByKey]);
 
   const filteredItems = React.useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -618,6 +625,21 @@ export const CharacterListView: React.FC<Props> = ({
                     <MessageSquareOff className="w-4 h-4" />
                     <span>清空群聊天记录</span>
                   </button>
+
+                  {onHideGroup && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onHideGroup(actionSheetItem.data.id);
+                        closeSheet();
+                      }}
+                      className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                      style={{ color: longPressMenuStyle.textColor }}
+                    >
+                      <EyeOff className="w-4 h-4 opacity-75" />
+                      <span>不显示该群聊</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

@@ -78,6 +78,7 @@ export interface GroupChat {
   notice?: string;
   chatDisplayMode?: 'wechat' | 'novel';
   isPinned?: boolean;
+  hiddenOnHome?: boolean;
   lastMessage?: string;
   lastMessageTime?: number;
   createdAt: number;
