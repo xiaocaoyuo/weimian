@@ -248,6 +248,15 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
   const pendingPrependHeightRef = React.useRef<number | null>(null);
   const scrollSaveTimerRef = React.useRef<number | null>(null);
+  const tocListRef = React.useRef<HTMLDivElement | null>(null);
+  const tocTrackRef = React.useRef<HTMLDivElement | null>(null);
+  const activeTocItemRef = React.useRef<HTMLButtonElement | null>(null);
+  const tocScrubPointerRef = React.useRef<number | null>(null);
+  const [tocThumbMetrics, setTocThumbMetrics] = React.useState<{ topPct: number; heightPct: number }>({
+    topPct: 0,
+    heightPct: 100,
+  });
+  const [tocScrubLabel, setTocScrubLabel] = React.useState<string | null>(null);
 
   // 左右仿真翻页模式（番茄小说风格：真实折角 + 纸张背面透字 + 随手指实时 2D 翻卷）
   const [curlSectionStart, setCurlSectionStart] = React.useState(0);
@@ -468,6 +477,67 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
       pageTotal: Math.max(1, curlPages.length),
     };
   }, [curlPages, safeCurlPageIdx, curlBounds.title, currentAnchorIdx]);
+
+  // 当前正在阅读的章节在 chapters 中的索引（比标题匹配更准确，避免重名章节定位错位）
+  const activeChapterPos = React.useMemo(() => {
+    const readingParaIdx = turnMode === 'curl' ? currentCurlMeta.page.firstAbsIdx : currentAnchorIdx;
+    let found = chapters.length > 0 ? 0 : -1;
+    for (let i = 0; i < chapters.length; i++) {
+      if (chapters[i].index <= readingParaIdx) {
+        found = i;
+      } else {
+        break;
+      }
+    }
+    return found;
+  }, [chapters, turnMode, currentCurlMeta.page.firstAbsIdx, currentAnchorIdx]);
+
+  const syncTocThumb = React.useCallback(() => {
+    const el = tocListRef.current;
+    if (!el) return;
+    const { scrollTop, scrollHeight, clientHeight } = el;
+    if (scrollHeight <= clientHeight + 1) {
+      setTocThumbMetrics({ topPct: 0, heightPct: 100 });
+      return;
+    }
+    const heightPct = Math.max(12, Math.min(100, (clientHeight / scrollHeight) * 100));
+    const maxScroll = Math.max(1, scrollHeight - clientHeight);
+    const maxTopPct = Math.max(0, 100 - heightPct);
+    const topPct = Math.max(0, Math.min(maxTopPct, (scrollTop / maxScroll) * maxTopPct));
+    setTocThumbMetrics({ topPct, heightPct });
+  }, []);
+
+  // 打开目录时，直接定位到当前正在阅读的章节（如第1章显示第1章，第50章显示第50章）
+  React.useEffect(() => {
+    if (panel !== 'toc') {
+      setTocScrubLabel(null);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      const container = tocListRef.current;
+      const target = activeTocItemRef.current;
+      if (container && target) {
+        const targetTop = target.offsetTop - Math.max(0, (container.clientHeight - target.offsetHeight) * 0.35);
+        const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+        container.scrollTop = Math.max(0, Math.min(maxScroll, targetTop));
+      }
+      syncTocThumb();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [panel, activeChapterPos, chapters.length, syncTocThumb]);
+
+  const scrubTocToClientY = (clientY: number) => {
+    const track = tocTrackRef.current;
+    const list = tocListRef.current;
+    if (!track || !list || chapters.length === 0) return;
+    const rect = track.getBoundingClientRect();
+    const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+    const maxScroll = Math.max(0, list.scrollHeight - list.clientHeight);
+    list.scrollTop = ratio * maxScroll;
+    syncTocThumb();
+    const estIdx = Math.max(0, Math.min(chapters.length - 1, Math.round(ratio * (chapters.length - 1))));
+    setTocScrubLabel(chapters[estIdx]?.title || null);
+  };
 
   const nextCurlMeta = React.useMemo(() => {
     if (turnMode !== 'curl' || paragraphs.length === 0) return null;
@@ -1866,10 +1936,12 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="mb-[54px] px-4 py-3 max-h-[58%] overflow-y-auto space-y-3 backdrop-blur-xl rounded-t-2xl shadow-2xl"
+            className={`mb-[54px] max-h-[60%] flex flex-col backdrop-blur-xl rounded-t-2xl shadow-2xl overflow-hidden ${
+              panel === 'toc' ? 'px-4 pt-3 pb-2' : 'px-4 py-3 overflow-y-auto space-y-3'
+            }`}
             style={{ backgroundColor: surfaceBg, borderTop: `1px solid ${borderColor}` }}
           >
-            <div className="flex items-center justify-between">
+            <div className={`flex items-center justify-between shrink-0 ${panel === 'toc' ? 'pb-2' : ''}`}>
               <span className="text-xs font-bold">
                 {panel === 'toc'
                   ? `目录 (${chapters.length})`
@@ -1889,33 +1961,116 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
             </div>
 
             {panel === 'toc' && (
-              <div className="space-y-1">
+              <div className="relative flex flex-1 min-h-0 overflow-hidden">
                 {chapters.length === 0 ? (
-                  <div className="text-xs py-6 text-center" style={{ color: mutedColor }}>
+                  <div className="flex-1 text-xs py-6 text-center" style={{ color: mutedColor }}>
                     未识别到章节标题
                   </div>
                 ) : (
-                  chapters.map(ch => {
-                    const isCurrent = ch.title === activeChapterTitle;
-                    return (
-                      <button
-                        key={ch.index}
-                        type="button"
-                        onClick={() => {
-                          void jumpToParagraph(ch.index);
-                          setPanel('none');
+                  <>
+                    {/* 章节列表（右侧预留宽拖动轨空间，自带隐藏细滚动条） */}
+                    <div
+                      ref={tocListRef}
+                      onScroll={syncTocThumb}
+                      className="flex-1 min-w-0 overflow-y-auto pr-1 space-y-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                    >
+                      {chapters.map((ch, idx) => {
+                        const isCurrent = idx === activeChapterPos;
+                        return (
+                          <button
+                            key={`${ch.index}_${idx}`}
+                            ref={isCurrent ? activeTocItemRef : undefined}
+                            type="button"
+                            onClick={() => {
+                              void jumpToParagraph(ch.index);
+                              setPanel('none');
+                            }}
+                            className={`w-full text-left px-3 py-2.5 rounded-xl text-xs truncate cursor-pointer flex items-center justify-between ${
+                              isCurrent ? 'font-semibold text-amber-600 bg-amber-500/12' : 'hover:bg-black/5'
+                            }`}
+                          >
+                            <span className="truncate">{ch.title}</span>
+                            <span className="text-[10px] font-mono shrink-0 ml-2" style={{ color: mutedColor }}>
+                              #{ch.index + 1}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 加宽可拖动进度条（36px 触摸热区，手指轻松按住拖动直达任意章） */}
+                    {tocThumbMetrics.heightPct < 99.5 && (
+                      <div
+                        ref={tocTrackRef}
+                        onPointerDown={e => {
+                          e.stopPropagation();
+                          tocScrubPointerRef.current = e.pointerId;
+                          try {
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                          } catch {
+                            // ignore
+                          }
+                          scrubTocToClientY(e.clientY);
                         }}
-                        className={`w-full text-left px-3 py-2 rounded-xl text-xs truncate cursor-pointer flex items-center justify-between ${
-                          isCurrent ? 'font-semibold text-amber-600 bg-amber-500/10' : 'hover:bg-black/5'
-                        }`}
+                        onPointerMove={e => {
+                          if (tocScrubPointerRef.current !== e.pointerId) return;
+                          e.stopPropagation();
+                          scrubTocToClientY(e.clientY);
+                        }}
+                        onPointerUp={e => {
+                          if (tocScrubPointerRef.current !== e.pointerId) return;
+                          tocScrubPointerRef.current = null;
+                          try {
+                            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                              e.currentTarget.releasePointerCapture(e.pointerId);
+                            }
+                          } catch {
+                            // ignore
+                          }
+                          setTocScrubLabel(null);
+                        }}
+                        onPointerCancel={() => {
+                          tocScrubPointerRef.current = null;
+                          setTocScrubLabel(null);
+                        }}
+                        onLostPointerCapture={() => {
+                          tocScrubPointerRef.current = null;
+                          setTocScrubLabel(null);
+                        }}
+                        className="relative w-9 -mr-2.5 shrink-0 touch-none select-none flex justify-center cursor-pointer"
+                        aria-label="拖动快速定位目录"
                       >
-                        <span className="truncate">{ch.title}</span>
-                        <span className="text-[10px] font-mono shrink-0 ml-2" style={{ color: mutedColor }}>
-                          #{ch.index + 1}
-                        </span>
-                      </button>
-                    );
-                  })
+                        {/* 轨道底线 */}
+                        <div
+                          className="w-2.5 h-full rounded-full"
+                          style={{
+                            backgroundColor: dark ? 'rgba(255,255,255,0.10)' : 'rgba(15,23,42,0.08)',
+                          }}
+                        />
+                        {/* 可拖动滑块 */}
+                        <div
+                          className="absolute left-1/2 -translate-x-1/2 w-3.5 rounded-full shadow-sm transition-colors"
+                          style={{
+                            top: `${tocThumbMetrics.topPct}%`,
+                            height: `${Math.max(12, tocThumbMetrics.heightPct)}%`,
+                            minHeight: '36px',
+                            backgroundColor: tocScrubLabel
+                              ? '#d97706'
+                              : dark
+                                ? 'rgba(226,232,240,0.58)'
+                                : 'rgba(71,85,105,0.45)',
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {/* 拖动时浮现当前滑到的章节名 */}
+                    {tocScrubLabel && (
+                      <div className="pointer-events-none absolute right-10 top-1/2 -translate-y-1/2 max-w-[70%] px-3 py-1.5 rounded-xl bg-slate-900/90 text-white text-[11px] font-medium shadow-lg truncate">
+                        {tocScrubLabel}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}

@@ -264,6 +264,7 @@ export const defaultApiConfig: ApiConfig = {
   regexScripts: [],
   connectionProfiles: [],
   cachedModelsByEndpoint: {},
+  streamOutput: true,
   savedSamplingPresets: [],
   ttsProvider: 'edge',
   edgeVoice: 'zh-CN-YunxiNeural',
@@ -1802,6 +1803,7 @@ export function buildSelectiveBackupPayload(
       partialApi.apiKey = state.apiConfig.apiKey;
       partialApi.connectionProfiles = state.apiConfig.connectionProfiles;
       partialApi.cachedModelsByEndpoint = state.apiConfig.cachedModelsByEndpoint;
+      partialApi.streamOutput = state.apiConfig.streamOutput;
       partialApi.amapKey = state.apiConfig.amapKey;
       partialApi.ttsProvider = state.apiConfig.ttsProvider;
       partialApi.edgeVoice = state.apiConfig.edgeVoice;

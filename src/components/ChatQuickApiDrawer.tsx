@@ -398,6 +398,35 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
             </button>
           </div>
 
+          {/* 流式 / 非流式输出快捷切换 */}
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl" style={subCardStyle}>
+            <span className="text-[11px] font-semibold opacity-90 shrink-0">输出模式</span>
+            <div className="grid grid-cols-2 gap-1 p-0.5 rounded-lg" style={inputSurfaceStyle}>
+              <button
+                type="button"
+                onClick={() => onUpdateApiConfig({ ...apiConfig, streamOutput: true })}
+                className={`px-2.5 py-1 rounded-md text-[10.5px] font-medium transition-all cursor-pointer ${
+                  apiConfig.streamOutput !== false
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'opacity-70 hover:opacity-100'
+                }`}
+              >
+                流式输出
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdateApiConfig({ ...apiConfig, streamOutput: false })}
+                className={`px-2.5 py-1 rounded-md text-[10.5px] font-medium transition-all cursor-pointer ${
+                  apiConfig.streamOutput === false
+                    ? 'bg-slate-900 text-white shadow-sm'
+                    : 'opacity-70 hover:opacity-100'
+                }`}
+              >
+                非流式
+              </button>
+            </div>
+          </div>
+
           {/* 连接切换区 */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">

@@ -391,6 +391,7 @@ export interface ApiConfig {
   chatEndpoint: string;
   modelName: string;
   apiKey: string;
+  streamOutput?: boolean;
   temperature: number;
   // SillyTavern 采样与提示词参数（兼容微信模式主字段）
   topP?: number;

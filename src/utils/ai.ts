@@ -2124,6 +2124,7 @@ async function performLlmRequestOnce(
     maxTokens?: number;
     stripThoughtTags?: boolean;
     allowThoughtOnly?: boolean;
+    streamOutput?: boolean;
   },
   timeoutMs: number,
   overrideOpts?: { forceNonStream?: boolean; stripOptionalParams?: boolean }
@@ -2143,12 +2144,17 @@ async function performLlmRequestOnce(
       apiType === 'gemini' &&
       normalizedUrl.includes('generativelanguage.googleapis.com') &&
       !normalizedUrl.includes('/chat/completions');
+    const preferStream = params.streamOutput !== false && !overrideOpts?.forceNonStream;
     const useOpenAiCompatStream =
-      apiType !== 'claude' && !isNativeGemini && !overrideOpts?.forceNonStream;
+      apiType !== 'claude' && !isNativeGemini && preferStream;
+    const useClaudeStream = apiType === 'claude' && preferStream;
 
     if (apiType === 'claude') {
       if (cleanKey) headers['x-api-key'] = cleanKey;
       headers['anthropic-version'] = '2023-06-01';
+      if (useClaudeStream) {
+        headers['Accept'] = 'text/event-stream, application/json';
+      }
       const systemContent = messages
         .filter(m => m.role === 'system')
         .map(m => getMessageText(m.content))
@@ -2175,6 +2181,7 @@ async function performLlmRequestOnce(
         model: cleanModel || 'claude-3-5-sonnet-20241022',
         max_tokens: params.maxTokens || 2048,
         temperature: params.temperature ?? 0.75,
+        stream: useClaudeStream,
         system: systemContent || undefined,
         messages: convMessages.length > 0 ? convMessages : [{ role: 'user', content: '你好' }],
       };
@@ -2279,7 +2286,7 @@ async function performLlmRequestOnce(
       ) {
         addLog('warn', 'LLM', `接口不支持部分可选参数，自动精简参数重试 (${cleanModel || apiType})`, parsedErr.slice(0, 140));
         return performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs, {
-          forceNonStream: /stream/i.test(parsedErr) || Boolean(overrideOpts?.forceNonStream),
+          forceNonStream: /stream/i.test(parsedErr) || Boolean(overrideOpts?.forceNonStream) || params.streamOutput === false,
           stripOptionalParams: true,
         });
       }
@@ -2345,6 +2352,7 @@ async function performLlmRequestDetailed(
     maxTokens?: number;
     stripThoughtTags?: boolean;
     allowThoughtOnly?: boolean;
+    streamOutput?: boolean;
   },
   timeoutMs: number,
   options?: { allowRetry?: boolean; retryOnTransient5xx?: boolean }
@@ -2391,6 +2399,7 @@ async function performLlmRequest(
     presencePenalty?: number;
     maxTokens?: number;
     stripThoughtTags?: boolean;
+    streamOutput?: boolean;
   },
   timeoutMs: number
 ): Promise<string> {
@@ -2484,6 +2493,7 @@ export async function sendChatMessage(
     maxTokens: resolvedMaxTokens,
     stripThoughtTags: resolvedPreset.stripThoughtTags,
     allowThoughtOnly: purpose === 'chat' && includeThoughtChain,
+    streamOutput: apiConfig.streamOutput !== false,
   };
 
   const allowCodeBlocks =

@@ -37,6 +37,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
   const [formData, setFormData] = React.useState<ApiConfig>({
     ...config,
     apiType: config.apiType || 'openai',
+    streamOutput: config.streamOutput !== false,
     topP: config.topP ?? 0.9,
     topK: config.topK ?? 0,
     repetitionPenalty: config.repetitionPenalty ?? 1.0,
@@ -834,6 +835,40 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   {modelsError}
                 </div>
               )}
+            </div>
+
+            {/* 流式输出 / 非流式输出 开关 */}
+            <div className="pt-1 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-slate-700">输出模式</div>
+                <div className="text-[10.5px] text-slate-500">
+                  {formData.streamOutput !== false ? '流式输出（实时分段接收）' : '非流式输出（整段完成后返回）'}
+                </div>
+              </div>
+              <div className="flex items-center gap-1 p-0.5 rounded-xl bg-slate-100/90 border border-slate-200/80 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleChange('streamOutput', true)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    formData.streamOutput !== false
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  流式
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleChange('streamOutput', false)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+                    formData.streamOutput === false
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  非流式
+                </button>
+              </div>
             </div>
 
             <div className="pt-1">
