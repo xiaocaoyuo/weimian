@@ -59,6 +59,7 @@ import { MusicPlayerBar } from './components/MusicPlayerBar';
 import { sounds } from './utils/audio';
 import { findMemeSticker } from './utils/memes';
 import { BootSplashOverlay } from './components/BootSplashOverlay';
+import { WorkbenchView } from './components/WorkbenchView';
 import { dispatchBackStepOnly, installAppBackBridge, useBackHandler } from './utils/backNav';
 
 export default function App() {
@@ -83,6 +84,16 @@ export default function App() {
   const [groupSendRedPacketOpen, setGroupSendRedPacketOpen] = React.useState(false);
   const [transferModalOpen, setTransferModalOpen] = React.useState(false);
   const [isBezelMode, setIsBezelMode] = React.useState(true);
+  const [homeLibraryOpen, setHomeLibraryOpen] = React.useState(false);
+  const [homeLibraryDragProgress, setHomeLibraryDragProgress] = React.useState<number | null>(null);
+  const homeLibrarySwipeRef = React.useRef<{
+    startX: number;
+    startY: number;
+    mode: 'open' | 'close';
+    decided: 'none' | 'horizontal' | 'vertical';
+    startTime: number;
+    width: number;
+  } | null>(null);
   const [quotedWorkbenchItem, setQuotedWorkbenchItem] = React.useState<WorkbenchItem | null>(null);
   const [storageWarning, setStorageWarning] = React.useState(false);
   const [appToast, setAppToast] = React.useState<string | null>(null);
@@ -3268,6 +3279,7 @@ export default function App() {
   useBackHandler(Boolean(activeCall && !activeCall.isMinimized), () => {
     setActiveCall(prev => (prev ? { ...prev, isMinimized: true } : null));
   }, 60);
+  useBackHandler(homeLibraryOpen, () => setHomeLibraryOpen(false), 55);
   useBackHandler(Boolean(activeSettingsTab), () => {
     setActiveSettingsTab(null);
     setCharacterToEdit(null);
@@ -3280,6 +3292,7 @@ export default function App() {
   }, 10);
 
   const canPhoneSwipeBack =
+    homeLibraryOpen ||
     (wechatTab === 'chat' && activeChatView !== 'list') ||
     wechatTab !== 'chat' ||
     Boolean(
@@ -3292,6 +3305,73 @@ export default function App() {
       viewingRedPacketMsg ||
       (activeCall && !activeCall.isMinimized)
     );
+
+  const handleHomeLibraryTouchStart = (e: React.TouchEvent, mode: 'open' | 'close') => {
+    if (e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (target && target.closest('input, textarea, select, [data-no-lib-swipe]')) return;
+    const touch = e.touches[0];
+    const width = Math.min(window.innerWidth || 390, 420);
+    homeLibrarySwipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      mode,
+      decided: 'none',
+      startTime: Date.now(),
+      width,
+    };
+  };
+
+  const handleHomeLibraryTouchMove = (e: React.TouchEvent) => {
+    const s = homeLibrarySwipeRef.current;
+    if (!s || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - s.startX;
+    const dy = touch.clientY - s.startY;
+    if (s.decided === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dy) > Math.abs(dx) * 1.1) {
+        s.decided = 'vertical';
+        return;
+      }
+      if ((s.mode === 'open' && dx <= 0) || (s.mode === 'close' && dx >= 0)) {
+        s.decided = 'vertical';
+        return;
+      }
+      s.decided = 'horizontal';
+    }
+    if (s.decided !== 'horizontal') return;
+    if (s.mode === 'open') {
+      const progress = Math.max(0, Math.min(1, dx / Math.max(240, s.width * 0.9)));
+      setHomeLibraryDragProgress(progress);
+    } else {
+      const progress = Math.max(0, Math.min(1, 1 + dx / Math.max(240, s.width * 0.9)));
+      setHomeLibraryDragProgress(progress);
+    }
+  };
+
+  const handleHomeLibraryTouchEnd = (e: React.TouchEvent) => {
+    const s = homeLibrarySwipeRef.current;
+    homeLibrarySwipeRef.current = null;
+    if (!s || s.decided !== 'horizontal') {
+      setHomeLibraryDragProgress(null);
+      return;
+    }
+    const touch = e.changedTouches[0];
+    const dx = touch ? touch.clientX - s.startX : 0;
+    const elapsed = Math.max(1, Date.now() - s.startTime);
+    const velocity = dx / elapsed;
+    setHomeLibraryDragProgress(null);
+    if (s.mode === 'open') {
+      if (dx > 68 || velocity > 0.35) {
+        setHomeLibraryOpen(true);
+      }
+    } else {
+      if (dx < -68 || velocity < -0.35) {
+        setHomeLibraryOpen(false);
+      }
+    }
+  };
 
   const handlePhoneSwipeBack = () => {
     if (dispatchBackStepOnly()) return;
@@ -3409,57 +3489,68 @@ export default function App() {
         >
           {wechatTab === 'chat' && (
             activeChatView === 'list' ? (
-              <CharacterListView
-                characters={visibleCharacters}
-                groups={state.groups || []}
-                messages={state.messages || []}
-                activeCharacterId={state.activeCharacterId}
-                activeGroupId={state.activeGroupId}
-                activeView={activeChatView}
-                theme={state.theme}
-                pendingRepliesByCharId={pendingRepliesByCharId}
-                onSelectCharacter={id => {
-                  setState(prev => ({
-                    ...prev,
-                    activeCharacterId: id,
-                    characters: prev.characters.map(c =>
-                      c.id === id ? { ...c, hiddenOnHome: false } : c
-                    ),
-                  }));
-                  setActiveChatView('chat');
+              <div
+                className="flex-1 flex flex-col overflow-hidden h-full"
+                onTouchStart={e => handleHomeLibraryTouchStart(e, 'open')}
+                onTouchMove={handleHomeLibraryTouchMove}
+                onTouchEnd={handleHomeLibraryTouchEnd}
+                onTouchCancel={() => {
+                  homeLibrarySwipeRef.current = null;
+                  setHomeLibraryDragProgress(null);
                 }}
-                onSelectGroup={groupId => {
-                  setState(prev => ({
-                    ...prev,
-                    activeGroupId: groupId,
-                    groups: (prev.groups || []).map(g =>
-                      g.id === groupId ? { ...g, hiddenOnHome: false } : g
-                    ),
-                  }));
-                  setActiveChatView('group');
-                }}
-                onAddNewCharacter={handleOpenAddNewCharacter}
-                onCreateGroup={() => {
-                  setEditingGroup(null);
-                  setCreateGroupModalOpen(true);
-                }}
-                onEditCharacter={char => {
-                  setCharacterToEdit(char);
-                  setActiveSettingsTab('character');
-                }}
-                onEditGroup={grp => {
-                  setEditingGroup(grp);
-                  setCreateGroupModalOpen(true);
-                }}
-                onHideCharacter={handleHideCharacter}
-                onHideGroup={handleHideGroup}
-                onDeleteCharacter={handleDeleteCharacter}
-                onDeleteGroup={handleDeleteGroup}
-                onClearChatHistory={handleClearChatHistory}
-                onClearGroupHistory={handleClearGroupHistory}
-                onTogglePin={handleTogglePin}
-                onToggleGroupPin={handleToggleGroupPin}
-              />
+              >
+                <CharacterListView
+                  characters={visibleCharacters}
+                  groups={state.groups || []}
+                  messages={state.messages || []}
+                  activeCharacterId={state.activeCharacterId}
+                  activeGroupId={state.activeGroupId}
+                  activeView={activeChatView}
+                  theme={state.theme}
+                  pendingRepliesByCharId={pendingRepliesByCharId}
+                  onSelectCharacter={id => {
+                    setState(prev => ({
+                      ...prev,
+                      activeCharacterId: id,
+                      characters: prev.characters.map(c =>
+                        c.id === id ? { ...c, hiddenOnHome: false } : c
+                      ),
+                    }));
+                    setActiveChatView('chat');
+                  }}
+                  onSelectGroup={groupId => {
+                    setState(prev => ({
+                      ...prev,
+                      activeGroupId: groupId,
+                      groups: (prev.groups || []).map(g =>
+                        g.id === groupId ? { ...g, hiddenOnHome: false } : g
+                      ),
+                    }));
+                    setActiveChatView('group');
+                  }}
+                  onAddNewCharacter={handleOpenAddNewCharacter}
+                  onCreateGroup={() => {
+                    setEditingGroup(null);
+                    setCreateGroupModalOpen(true);
+                  }}
+                  onEditCharacter={char => {
+                    setCharacterToEdit(char);
+                    setActiveSettingsTab('character');
+                  }}
+                  onEditGroup={grp => {
+                    setEditingGroup(grp);
+                    setCreateGroupModalOpen(true);
+                  }}
+                  onHideCharacter={handleHideCharacter}
+                  onHideGroup={handleHideGroup}
+                  onDeleteCharacter={handleDeleteCharacter}
+                  onDeleteGroup={handleDeleteGroup}
+                  onClearChatHistory={handleClearChatHistory}
+                  onClearGroupHistory={handleClearGroupHistory}
+                  onTogglePin={handleTogglePin}
+                  onToggleGroupPin={handleToggleGroupPin}
+                />
+              </div>
             ) : activeChatView === 'group' && activeGroup ? (
               <GroupChatScreen
                 state={visibleState}
@@ -3497,7 +3588,7 @@ export default function App() {
                   });
                 }}
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}
-                onOpenWorkbench={() => setActiveSettingsTab('workbench')}
+                onOpenWorkbench={() => setHomeLibraryOpen(true)}
                 onOpenMusic={() => setMusicModalOpen(true)}
                 onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
                 onRejectCharacterTransfer={handleRejectCharacterTransfer}
@@ -3555,7 +3646,7 @@ export default function App() {
                 }}
                 onUpdateCharacterSnippet={(lastMsg, charId) => handleUpdateCharacterSnippet(lastMsg, charId || activeChar.id)}
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}
-                onOpenWorkbench={() => setActiveSettingsTab('workbench')}
+                onOpenWorkbench={() => setHomeLibraryOpen(true)}
                 onOpenMusic={() => setMusicModalOpen(true)}
                 onReinforceMemoryIds={handleReinforceMemories}
                 onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
@@ -3819,6 +3910,118 @@ export default function App() {
           }}
         />
       )}
+
+      {/* 未眠首页左向右滑出的「库」抽屉（fixed inset-0 与 API 快捷抽屉一致，左/上/下 0 缝隙贴边延伸） */}
+      {(homeLibraryOpen || homeLibraryDragProgress !== null) && (() => {
+        const progress = homeLibraryDragProgress !== null ? homeLibraryDragProgress : homeLibraryOpen ? 1 : 0;
+        const isDragging = homeLibraryDragProgress !== null;
+        const libDrawerRadius = state.theme.components?.homeLibraryDrawer?.radiusPx ?? 24;
+        return (
+          <div className="fixed inset-0 z-[75] flex justify-start overflow-hidden">
+            {/* 右侧半透遮罩，点击收起 */}
+            <div
+              className="absolute inset-0 bg-slate-900/35 backdrop-blur-[2px]"
+              style={{
+                opacity: progress,
+                transition: isDragging ? 'none' : 'opacity 220ms ease',
+              }}
+              onClick={() => setHomeLibraryOpen(false)}
+            />
+            {/* 左侧延伸滑出的库面板（左/上/下边缘完全零缝隙） */}
+            <div
+              className="relative z-10 h-full w-[88vw] max-w-[360px] m-0 p-0 shadow-2xl overflow-hidden flex flex-col"
+              style={{
+                top: 0,
+                left: 0,
+                bottom: 0,
+                borderTopLeftRadius: '0px',
+                borderBottomLeftRadius: '0px',
+                borderTopRightRadius: `${libDrawerRadius}px`,
+                borderBottomRightRadius: `${libDrawerRadius}px`,
+                transform: `translate3d(${(progress - 1) * 100}%, 0, 0)`,
+                transition: isDragging ? 'none' : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }}
+              onTouchStart={e => handleHomeLibraryTouchStart(e, 'close')}
+              onTouchMove={handleHomeLibraryTouchMove}
+              onTouchEnd={handleHomeLibraryTouchEnd}
+              onTouchCancel={() => {
+                homeLibrarySwipeRef.current = null;
+                setHomeLibraryDragProgress(null);
+              }}
+            >
+              <WorkbenchView
+                state={state}
+                onApplyTheme={th => {
+                  const stamped: ThemeColors = {
+                    ...materializeThemeComponents(th),
+                    updatedAt: Date.now(),
+                  };
+                  syncThemeFastCache(stamped);
+                  setState(prev => {
+                    const next = { ...prev, theme: stamped };
+                    stateRef.current = next;
+                    void saveAppStateAsync(next);
+                    return next;
+                  });
+                }}
+                onApplyCustomCss={css =>
+                  setState(prev => ({ ...prev, appliedWorkbenchCss: css }))
+                }
+                onResetThemeAndCss={() => {
+                  const stamped: ThemeColors = {
+                    ...materializeThemeComponents(defaultTheme),
+                    updatedAt: Date.now(),
+                  };
+                  syncThemeFastCache(stamped);
+                  setState(prev => {
+                    const next = { ...prev, theme: stamped, appliedWorkbenchCss: '' };
+                    stateRef.current = next;
+                    void saveAppStateAsync(next);
+                    return next;
+                  });
+                }}
+                onAddItem={item =>
+                  setState(prev => ({
+                    ...prev,
+                    workbenchItems: [item, ...(prev.workbenchItems || [])],
+                  }))
+                }
+                onRenameItem={(id, nextTitle) =>
+                  setState(prev => ({
+                    ...prev,
+                    workbenchItems: (prev.workbenchItems || []).map(it =>
+                      it.id === id ? { ...it, title: nextTitle } : it
+                    ),
+                  }))
+                }
+                onToggleItemApplied={(id, applied) =>
+                  setState(prev => ({
+                    ...prev,
+                    workbenchItems: (prev.workbenchItems || []).map(it =>
+                      it.id === id ? { ...it, applied } : it
+                    ),
+                  }))
+                }
+                onDeleteItem={id =>
+                  setState(prev => ({
+                    ...prev,
+                    pinnedWidgetId: prev.pinnedWidgetId === id ? undefined : prev.pinnedWidgetId,
+                    workbenchItems: (prev.workbenchItems || []).filter(it => it.id !== id),
+                  }))
+                }
+                onTogglePinWidget={handleTogglePinWidget}
+                onReferenceToChat={item => {
+                  setQuotedWorkbenchItem(item);
+                  setHomeLibraryOpen(false);
+                  setWechatTab('chat');
+                  setActiveChatView('chat');
+                }}
+                onClose={() => setHomeLibraryOpen(false)}
+              />
+            </div>
+          </div>
+        );
+      })()}
 
       {viewingRedPacketMsg && (() => {
         const rpOwnerId = viewingRedPacketMsg.senderCharacterId || viewingRedPacketMsg.characterId;

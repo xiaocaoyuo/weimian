@@ -153,6 +153,32 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
+  {
+    id: 'homeLibraryDrawer',
+    group: 'home',
+    label: '首页 · 库抽屉底板',
+    desc: '未眠首页从左往右滑出的「库」整体底板',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: false,
+    maxPaddingX: 0,
+    maxPaddingY: 0,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'homeLibraryCard',
+    group: 'home',
+    label: '首页 · 库条目框',
+    desc: '「库」界面底下的各条资源与方案卡片',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 22,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
   // 第2张：通讯录页
   {
     id: 'contactsTopBar',
@@ -343,19 +369,6 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     group: 'me',
     label: '我的 · 开机动画条目框',
     desc: '“开机动画设置”条目框',
-    supportsRadius: true,
-    maxRadius: 36,
-    supportsPadding: true,
-    maxPaddingX: 24,
-    maxPaddingY: 18,
-    defaultBgColor: '#ffffff',
-    defaultBorderColor: '#ffffff',
-  },
-  {
-    id: 'meLibraryItem',
-    group: 'me',
-    label: '我的 · 库条目框',
-    desc: '“库”条目框',
     supportsRadius: true,
     maxRadius: 36,
     supportsPadding: true,
@@ -791,6 +804,30 @@ export function getComponentSeed(
         radiusPx: 18,
         paddingX: 8,
         paddingY: 8,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'homeLibraryDrawer':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.24,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.45,
+        radiusPx: 24,
+        paddingX: 0,
+        paddingY: 0,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'homeLibraryCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.28,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.55,
+        radiusPx: 22,
+        paddingX: 16,
+        paddingY: 14,
         textColor: t.titleColor || '#1e293b',
       };
     case 'contactsGroupCard':
@@ -1230,6 +1267,26 @@ export function applyPresetToAllComponents(
         bgOpacity: preset === 'pure_transparent' ? 0.12 : preset === 'frosted_light' ? 0.24 : 0.42,
         blurPx: 32,
         borderOpacity: preset === 'pure_transparent' ? 0.25 : 0.45,
+      };
+      continue;
+    }
+    if (meta.id === 'homeLibraryDrawer') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#ffffff',
+        bgOpacity: preset === 'pure_transparent' ? 0.14 : preset === 'frosted_light' ? 0.24 : 0.38,
+        blurPx: 32,
+        borderOpacity: preset === 'pure_transparent' ? 0.25 : 0.45,
+      };
+      continue;
+    }
+    if (meta.id === 'homeLibraryCard') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#ffffff',
+        bgOpacity: preset === 'pure_transparent' ? 0.16 : preset === 'frosted_light' ? 0.28 : 0.44,
+        blurPx: 32,
+        borderOpacity: preset === 'pure_transparent' ? 0.3 : 0.55,
       };
       continue;
     }

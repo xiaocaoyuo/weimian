@@ -1,12 +1,12 @@
 import React from 'react';
-import { ComponentBoxStyle, ThemeColors, ThemeComponentId, WorkbenchItem } from '../types';
+import { ComponentBoxStyle, ThemeColors, ThemeComponentId } from '../types';
 import {
   ArrowLeft, Palette, Image as ImageIcon, RotateCcw, Sliders, Eye,
   Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart,
   Search, Camera, Phone, Video, MoreVertical, Mic, Smile, Plus, Volume2,
   MessageSquarePlus, MoreHorizontal, ChevronLeft, ChevronRight, CreditCard, Star,
-  BookOpen, Brain, Wrench, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2,
-  MapPin, CloudSun, BookmarkPlus, ReceiptText, X
+  BookOpen, Brain, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2,
+  MapPin, CloudSun, ReceiptText, Bookmark
 } from 'lucide-react';
 import { defaultTheme, compressImageFile } from '../utils/storage';
 import {
@@ -28,7 +28,6 @@ import { MemeStickerCard } from '../utils/memes';
 interface Props {
   theme: ThemeColors;
   onUpdateTheme: (theme: ThemeColors) => void;
-  onSaveToLibrary?: (item: WorkbenchItem) => void;
   onClose: () => void;
 }
 
@@ -50,7 +49,6 @@ const ME_ITEM_IDS: ThemeComponentId[] = [
   'meFavoritesItem',
   'meThemeItem',
   'meBootSplashItem',
-  'meLibraryItem',
   'meMemoryItem',
   'meWorldBookItem',
   'meApiVoiceItem',
@@ -184,7 +182,7 @@ function isThemeDraftDirty(a: ThemeColors, b: ThemeColors): boolean {
   return false;
 }
 
-export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSaveToLibrary, onClose }) => {
+export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
   const committed = React.useMemo(
     () => materializeThemeComponents({ ...defaultTheme, ...theme }),
     [theme]
@@ -193,6 +191,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
   const lastCommittedUpdatedAtRef = React.useRef<number | undefined>(committed.updatedAt);
 
   const [previewTab, setPreviewTab] = React.useState<PreviewScreenTab>('list');
+  const [homePreviewSubTab, setHomePreviewSubTab] = React.useState<'home' | 'library'>('home');
   const [activeGroup, setActiveGroup] = React.useState<ThemeComponentGroup>('home');
   const [selectedId, setSelectedId] = React.useState<ThemeComponentId>('homeSessionCard');
   const [specialCardTab, setSpecialCardTab] = React.useState<'red_packet' | 'transfer'>('red_packet');
@@ -200,9 +199,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
   const [walletPreviewSubTab, setWalletPreviewSubTab] = React.useState<'overview' | 'lingqian' | 'lingqiantong'>('overview');
   const [applyToast, setApplyToast] = React.useState(false);
   const [copyToast, setCopyToast] = React.useState<string | null>(null);
-  const [saveLibraryOpen, setSaveLibraryOpen] = React.useState(false);
-  const [saveLibraryTitle, setSaveLibraryTitle] = React.useState('');
-  const [saveLibraryToast, setSaveLibraryToast] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (committed.updatedAt !== lastCommittedUpdatedAtRef.current) {
@@ -219,6 +215,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
   const selectComponent = (id: ThemeComponentId, switchPreview?: PreviewScreenTab) => {
     const meta = THEME_COMPONENT_META_MAP[id];
     setSelectedId(id);
+    if (id === 'homeLibraryDrawer' || id === 'homeLibraryCard') setHomePreviewSubTab('library');
+    else if (id === 'homeTopBar' || id === 'homeSearchBox' || id === 'homeSessionCard' || id === 'homeLongPressMenu') setHomePreviewSubTab('home');
     if (id === 'walletOverviewCard') setWalletPreviewSubTab('overview');
     else if (id === 'walletLingqianPage') setWalletPreviewSubTab('lingqian');
     else if (id === 'walletLqtHeader' || id === 'walletLqtCard') setWalletPreviewSubTab('lingqiantong');
@@ -286,33 +284,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
     window.setTimeout(() => setApplyToast(false), 2000);
   };
 
-  const handleSaveCurrentToLibrary = (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!onSaveToLibrary) return;
-    const title = saveLibraryTitle.trim() || `我的美化方案 ${new Date().toLocaleDateString()}`;
-    const fullTheme = materializeThemeComponents({
-      ...current,
-      updatedAt: Date.now(),
-    });
-    const item: WorkbenchItem = {
-      id: `wb_theme_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      characterName: '当前美化',
-      title,
-      kind: 'beautify',
-      language: 'theme',
-      content: JSON.stringify(fullTheme, null, 2),
-      themePatch: fullTheme,
-      applied: true,
-      pinned: false,
-      createdAt: Date.now(),
-    };
-    onSaveToLibrary(item);
-    setSaveLibraryTitle('');
-    setSaveLibraryOpen(false);
-    setSaveLibraryToast(`已保存到库「${title}」`);
-    window.setTimeout(() => setSaveLibraryToast(null), 2400);
-  };
-
   const handleDiscardDraft = () => {
     setCurrent(committed);
   };
@@ -369,6 +340,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
   const homeTopStyle = resolveComponentStyle(current, 'homeTopBar');
   const homeSearchStyle = resolveComponentStyle(current, 'homeSearchBox');
   const homeSessionStyle = resolveComponentStyle(current, 'homeSessionCard');
+  const homeLibraryDrawerStyle = resolveComponentStyle(current, 'homeLibraryDrawer');
+  const homeLibraryCardStyle = resolveComponentStyle(current, 'homeLibraryCard');
 
   const contactsTopStyle = resolveComponentStyle(current, 'contactsTopBar');
   const contactsSearchStyle = resolveComponentStyle(current, 'contactsSearchBox');
@@ -386,7 +359,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
   const meFavoritesStyle = resolveComponentStyle(current, 'meFavoritesItem');
   const meThemeStyle = resolveComponentStyle(current, 'meThemeItem');
   const meBootSplashStyle = resolveComponentStyle(current, 'meBootSplashItem');
-  const meLibraryStyle = resolveComponentStyle(current, 'meLibraryItem');
   const meMemoryStyle = resolveComponentStyle(current, 'meMemoryItem');
   const meWorldBookStyle = resolveComponentStyle(current, 'meWorldBookItem');
   const meApiVoiceStyle = resolveComponentStyle(current, 'meApiVoiceItem');
@@ -602,9 +574,36 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
             ))}
           </div>
 
+          {/* 未眠首页 / 库 切换胶囊（放在预览框外，确保库预览左/上/下完全贴边无缝隙） */}
+          {previewTab === 'list' && (
+            <div className="flex items-center justify-center gap-1.5">
+              {([
+                { id: 'home' as const, label: '未眠首页' },
+                { id: 'library' as const, label: '库（左向右滑）' },
+              ]).map(sub => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => {
+                    setHomePreviewSubTab(sub.id);
+                    if (sub.id === 'home') selectComponent('homeSessionCard', 'list');
+                    else selectComponent('homeLibraryDrawer', 'list');
+                  }}
+                  className={`px-2.5 py-1 rounded-full text-[10.5px] font-semibold cursor-pointer transition-all border ${
+                    homePreviewSubTab === sub.id
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* 真实壁纸预览画布 */}
           <div
-            className="rounded-2xl border border-black/15 relative overflow-hidden min-h-[240px]"
+            className="rounded-2xl border border-black/15 relative overflow-hidden min-h-[240px] flex flex-col"
             style={{ isolation: 'isolate', backgroundColor: '#e2e8f0' }}
           >
             <div
@@ -625,86 +624,165 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
               />
             )}
 
-            {/* 第1张：未眠首页 */}
+            {/* 第1张：未眠首页 / 左向右滑出的库 */}
             {previewTab === 'list' && (
-              <div className="relative z-10 flex flex-col">
-                <div
-                  onClick={() => selectComponent('homeTopBar')}
-                  className={`flex items-center justify-between cursor-pointer ${selectRing('homeTopBar')}`}
-                  style={{ ...homeTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
-                >
-                  <span className="font-bold text-sm" style={{ color: homeTopStyle.textColor }}>
-                    未眠 <span className="text-[11px] font-normal opacity-75">(2)</span>
-                  </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={homeTopStyle.pillButtonStyle}>
-                      群聊
-                    </span>
-                    <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500 text-white">
-                      + 新建
-                    </span>
-                  </div>
-                </div>
-
-                <div className="px-3 pt-2 pb-1">
-                  <div
-                    onClick={() => selectComponent('homeSearchBox')}
-                    className={`flex items-center gap-1.5 text-[11px] cursor-pointer ${selectRing('homeSearchBox')}`}
-                    style={homeSearchStyle.boxStyle}
-                  >
-                    <Search className="w-3.5 h-3.5 opacity-60" style={{ color: homeSearchStyle.textColor }} />
-                    <span className="opacity-70" style={{ color: current.placeholderColor || homeSearchStyle.textColor }}>
-                      搜索角色、群聊或聊天记录
-                    </span>
-                  </div>
-                </div>
-
-                <div className="px-3 py-1.5 space-y-2">
-                  {[
-                    { name: '顾晴舟', msg: '点击进入聊天...', color: '#4f46e5' },
-                    { name: '黎栖庭', msg: '点击进入聊天...', color: '#0ea5e9' },
-                  ].map(row => (
+              <div className="relative z-10 flex-1 flex flex-col min-h-[240px]">
+                {homePreviewSubTab === 'home' ? (
+                  <>
                     <div
-                      key={row.name}
-                      onClick={() => selectComponent('homeSessionCard')}
-                      className={`flex items-center gap-2.5 cursor-pointer ${selectRing('homeSessionCard')}`}
-                      style={homeSessionStyle.boxStyle}
+                      onClick={() => selectComponent('homeTopBar')}
+                      className={`flex items-center justify-between cursor-pointer ${selectRing('homeTopBar')}`}
+                      style={{ ...homeTopStyle.boxStyle, borderTopLeftRadius: 0, borderTopRightRadius: 0 }}
                     >
+                      <span className="font-bold text-sm" style={{ color: homeTopStyle.textColor }}>
+                        未眠 <span className="text-[11px] font-normal opacity-75">(2)</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={homeTopStyle.pillButtonStyle}>
+                          群聊
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500 text-white">
+                          + 新建
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="px-3 pt-2 pb-1">
                       <div
-                        className="w-9 h-9 rounded-full text-white font-bold text-xs flex items-center justify-center shrink-0"
-                        style={{ backgroundColor: row.color }}
+                        onClick={() => selectComponent('homeSearchBox')}
+                        className={`flex items-center gap-1.5 text-[11px] cursor-pointer ${selectRing('homeSearchBox')}`}
+                        style={homeSearchStyle.boxStyle}
                       >
-                        {row.name[0]}
+                        <Search className="w-3.5 h-3.5 opacity-60" style={{ color: homeSearchStyle.textColor }} />
+                        <span className="opacity-70" style={{ color: current.placeholderColor || homeSearchStyle.textColor }}>
+                          搜索角色、群聊或聊天记录
+                        </span>
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="font-bold text-xs truncate" style={{ color: current.titleColor }}>
-                          {row.name}
+                    </div>
+
+                    <div className="px-3 py-1.5 space-y-2">
+                      {[
+                        { name: '顾晴舟', msg: '点击进入聊天...', color: '#4f46e5' },
+                        { name: '黎栖庭', msg: '点击进入聊天...', color: '#0ea5e9' },
+                      ].map(row => (
+                        <div
+                          key={row.name}
+                          onClick={() => selectComponent('homeSessionCard')}
+                          className={`flex items-center gap-2.5 cursor-pointer ${selectRing('homeSessionCard')}`}
+                          style={homeSessionStyle.boxStyle}
+                        >
+                          <div
+                            className="w-9 h-9 rounded-full text-white font-bold text-xs flex items-center justify-center shrink-0"
+                            style={{ backgroundColor: row.color }}
+                          >
+                            {row.name[0]}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <div className="font-bold text-xs truncate" style={{ color: current.titleColor }}>
+                              {row.name}
+                            </div>
+                            <div className="text-[10.5px] truncate opacity-85" style={{ color: current.subtitleColor }}>
+                              {row.msg}
+                            </div>
+                          </div>
                         </div>
-                        <div className="text-[10.5px] truncate opacity-85" style={{ color: current.subtitleColor }}>
-                          {row.msg}
+                      ))}
+                      {/* 首页长按弹窗预览 homeLongPressMenu */}
+                      <div className="flex justify-end pr-1 pt-0.5">
+                        <div
+                          onClick={() => selectComponent('homeLongPressMenu')}
+                          className={`inline-flex items-center gap-2 text-[9.5px] font-medium cursor-pointer shadow-md ${selectRing('homeLongPressMenu')}`}
+                          style={{
+                            ...homeLongPressStyle.boxStyle,
+                            color: homeLongPressStyle.textColor,
+                          }}
+                          title="点击调节未眠首页长按弹出框样式"
+                        >
+                          <span>置顶聊天</span>
+                          <span className="opacity-30">|</span>
+                          <span>不显示该角色</span>
                         </div>
                       </div>
                     </div>
-                  ))}
-                  {/* 首页长按弹窗预览 homeLongPressMenu */}
-                  <div className="flex justify-end pr-1 pt-0.5">
+
+                    {renderPreviewBottomNav('list')}
+                  </>
+                ) : (
+                  <div className="relative flex-1 flex justify-start overflow-hidden">
+                    <div className="absolute inset-0 bg-slate-900/25 pointer-events-none" />
                     <div
-                      onClick={() => selectComponent('homeLongPressMenu')}
-                      className={`inline-flex items-center gap-2 text-[9.5px] font-medium cursor-pointer shadow-md ${selectRing('homeLongPressMenu')}`}
+                      onClick={() => selectComponent('homeLibraryDrawer', 'list')}
+                      className={`relative z-10 w-[86%] self-stretch shrink-0 overflow-hidden shadow-2xl flex flex-col cursor-pointer transition-all ${selectRing('homeLibraryDrawer')}`}
                       style={{
-                        ...homeLongPressStyle.boxStyle,
-                        color: homeLongPressStyle.textColor,
+                        ...homeLibraryDrawerStyle.surfaceStyle,
+                        borderLeft: 'none',
+                        borderTop: 'none',
+                        borderBottom: 'none',
+                        borderTopLeftRadius: '0px',
+                        borderBottomLeftRadius: '0px',
+                        borderTopRightRadius: `${homeLibraryDrawerStyle.config.radiusPx ?? 24}px`,
+                        borderBottomRightRadius: `${homeLibraryDrawerStyle.config.radiusPx ?? 24}px`,
+                        color: homeLibraryDrawerStyle.textColor,
                       }}
-                      title="点击调节未眠首页长按弹出框样式"
                     >
-                      <span>置顶聊天</span>
-                      <span className="opacity-30">|</span>
-                      <span>不显示该角色</span>
+                      <div className="px-3 py-2 flex items-center justify-between border-b border-white/30 text-[10.5px] font-semibold">
+                        <span className="opacity-75">‹ 返回</span>
+                        <span>库</span>
+                        <span className="px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[9.5px]">+ 新建</span>
+                      </div>
+                      <div className="px-3 py-1.5 flex items-center justify-between gap-1 border-b border-white/25 text-[9px]">
+                        <div className="flex items-center gap-1">
+                          <span className="px-1.5 py-0.5 rounded bg-white/80 text-slate-900 font-semibold">全部</span>
+                          <span className="opacity-70">样式</span>
+                          <span className="opacity-70">组件</span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-lg bg-rose-500 text-white font-medium flex items-center gap-0.5">
+                          <Bookmark className="w-2.5 h-2.5" />
+                          <span>保存当前美化</span>
+                        </span>
+                      </div>
+                      <div className="p-2.5 space-y-2">
+                        <div
+                          onClick={e => {
+                            e.stopPropagation();
+                            selectComponent('homeLibraryCard', 'list');
+                          }}
+                          className={`flex items-center justify-between gap-2 cursor-pointer shadow-xs ${selectRing('homeLibraryCard')}`}
+                          style={{
+                            ...homeLibraryCardStyle.boxStyle,
+                            color: homeLibraryCardStyle.textColor,
+                          }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <BookOpen className="w-4 h-4 shrink-0 opacity-80" />
+                            <div className="min-w-0">
+                              <div className="text-[10.5px] font-semibold truncate">TXT 小说阅读器</div>
+                              <div className="text-[8.5px] opacity-65 truncate">导入TXT · 书签 · 听书</div>
+                            </div>
+                          </div>
+                          <span className="px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[9px] shrink-0">打开</span>
+                        </div>
+                        <div
+                          onClick={e => {
+                            e.stopPropagation();
+                            selectComponent('homeLibraryCard', 'list');
+                          }}
+                          className={`space-y-1 cursor-pointer shadow-xs ${selectRing('homeLibraryCard')}`}
+                          style={{
+                            ...homeLibraryCardStyle.boxStyle,
+                            color: homeLibraryCardStyle.textColor,
+                          }}
+                        >
+                          <div className="flex items-center justify-between text-[10.5px] font-semibold">
+                            <span>磨砂半透方案</span>
+                            <span className="text-[8.5px] opacity-65">THEME</span>
+                          </div>
+                          <div className="text-[8.5px] opacity-65">应用到应用 · 引用到聊天</div>
+                        </div>
+                      </div>
                     </div>
                   </div>
-                </div>
-
-                {renderPreviewBottomNav('list')}
+                )}
               </div>
             )}
 
@@ -934,7 +1012,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
                   { id: 'meFavoritesItem' as const, label: '我的未眠收藏', sub: '3条', styleObj: meFavoritesStyle, Icon: Star, iconColor: 'text-amber-500' },
                   { id: 'meThemeItem' as const, label: '外观与纯透明美化', sub: '自定义', styleObj: meThemeStyle, Icon: Palette, iconColor: 'text-sky-600' },
                   { id: 'meBootSplashItem' as const, label: '开机动画设置', sub: '定制动画', styleObj: meBootSplashStyle, Icon: Layers, iconColor: 'text-fuchsia-600' },
-                  { id: 'meLibraryItem' as const, label: '库', sub: '2份资源', styleObj: meLibraryStyle, Icon: Wrench, iconColor: 'text-violet-600' },
                   { id: 'meMemoryItem' as const, label: '长期记忆系统', sub: '5条', styleObj: meMemoryStyle, Icon: Brain, iconColor: 'text-indigo-600' },
                   { id: 'meWorldBookItem' as const, label: '世界书', sub: '2条', styleObj: meWorldBookStyle, Icon: BookOpen, iconColor: 'text-cyan-600' },
                   { id: 'meApiVoiceItem' as const, label: '接口与语音配置', sub: 'MiniMax · gemini', styleObj: meApiVoiceStyle, Icon: Activity, iconColor: 'text-blue-600' },
@@ -1329,7 +1406,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
                     { label: '红包', text: '🧧' },
                     { label: '转账', text: '¥' },
                     { label: '一起听音乐', Icon: Music },
-                    { label: '库', Icon: Wrench },
                     { label: '小说模式', Icon: BookOpen },
                     { label: '打开思考链', Icon: Brain },
                   ].map(btn => {
@@ -1487,7 +1563,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
                         </div>
                         <div className="min-w-0">
                           <div className="text-[11px] font-bold leading-tight">账单</div>
-                          <div className="text-[8.5px] opacity-65">零钱与零钱通汇总</div>
                         </div>
                       </div>
                       <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
@@ -2660,49 +2735,34 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
       </div>
 
       {/* 底部确认应用栏（独立系统栏，不与 bottomNav 胶囊联动） */}
-      <div className="sticky bottom-0 z-20 px-3.5 py-3 border-t border-slate-200/80 bg-white/92 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 transition-all">
-        <div className="min-w-0 flex-1">
-          {saveLibraryToast ? (
-            <span className="text-[11px] font-semibold text-sky-600 flex items-center gap-1 truncate">
-              <Check className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{saveLibraryToast}</span>
-            </span>
-          ) : applyToast ? (
-            <span className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
-              <Check className="w-3.5 h-3.5 shrink-0" />
+      <div className="sticky bottom-0 z-20 px-4 py-3 border-t border-slate-200/80 bg-white/92 backdrop-blur-xl flex items-center justify-between gap-2.5 shrink-0 transition-all">
+        <div className="min-w-0">
+          {applyToast ? (
+            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1">
+              <Check className="w-3.5 h-3.5" />
               <span>已应用到全部页面</span>
             </span>
           ) : isDirty ? (
-            <span className="text-[11px] font-medium text-slate-700">
+            <span className="text-xs font-medium text-slate-700">
               有未应用修改
             </span>
           ) : null}
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
-          {onSaveToLibrary && (
-            <button
-              type="button"
-              onClick={() => setSaveLibraryOpen(true)}
-              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer transition-all"
-            >
-              <BookmarkPlus className="w-3.5 h-3.5" />
-              <span>保存到库</span>
-            </button>
-          )}
+        <div className="flex items-center gap-2 shrink-0">
           {isDirty && (
             <button
               type="button"
               onClick={handleDiscardDraft}
-              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-all"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-all"
             >
-              放弃
+              放弃修改
             </button>
           )}
           <button
             type="button"
             onClick={handleConfirmApply}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+            className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
             style={{
               backgroundColor: confirmAccentHex,
               color: confirmBtnTextColor,
@@ -2713,64 +2773,6 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSav
           </button>
         </div>
       </div>
-
-      {/* 保存美化到库弹窗 */}
-      {saveLibraryOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
-          onClick={() => setSaveLibraryOpen(false)}
-        >
-          <form
-            onSubmit={handleSaveCurrentToLibrary}
-            onClick={e => e.stopPropagation()}
-            className="w-full max-w-xs rounded-3xl bg-white/95 backdrop-blur-xl border border-white shadow-2xl p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900">
-                <BookmarkPlus className="w-4 h-4 text-sky-600" />
-                <span>保存全部美化到库</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSaveLibraryOpen(false)}
-                className="p-1 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <p className="text-[11px] text-slate-500 leading-relaxed">
-              将完整保存当前全部页面与独立组件样式（含钱包、红包转账、快捷 API 抽屉、壁纸与字体设置），之后可在「库」中随时一键切换。
-            </p>
-            <input
-              type="text"
-              autoFocus
-              value={saveLibraryTitle}
-              onChange={e => setSaveLibraryTitle(e.target.value)}
-              placeholder={`例如：磨砂半透主题`}
-              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 outline-none focus:border-sky-400 focus:bg-white"
-            />
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setSaveLibraryOpen(false)}
-                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-xl text-xs font-semibold shadow-sm cursor-pointer active:scale-95 transition-all"
-                style={{
-                  backgroundColor: confirmAccentHex,
-                  color: confirmBtnTextColor,
-                }}
-              >
-                确认保存
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
     </div>
   );
 };

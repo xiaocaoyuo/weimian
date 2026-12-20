@@ -202,7 +202,9 @@ export function buildThemeFromPatch(
     ...patch,
   };
 
-  if (
+  if (patch.backgroundMode === 'image' && next.backgroundImage) {
+    next.backgroundMode = 'image';
+  } else if (
     patch.gradientStart ||
     patch.gradientMid ||
     patch.gradientEnd ||
@@ -235,6 +237,7 @@ export function buildThemeFromPatch(
       ...patch.components,
     };
   }
+  next.updatedAt = Date.now();
 
   return next;
 }

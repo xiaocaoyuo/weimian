@@ -12,7 +12,7 @@ import {
   tryParseThemePatch,
   wrapWorkbenchWidgetHtml,
 } from '../utils/workbench';
-import { materializeThemeComponents, resolveThemeBars } from '../utils/themeStyle';
+import { materializeThemeComponents, resolveComponentStyle, resolveThemeBars } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { NovelReaderView } from './NovelReaderView';
 import { ExpandableTextarea } from './ExpandableTextarea';
@@ -215,6 +215,8 @@ export const WorkbenchView: React.FC<Props> = ({
   };
 
   const bars = resolveThemeBars(state.theme);
+  const drawerStyle = resolveComponentStyle(state.theme, 'homeLibraryDrawer');
+  const cardStyle = resolveComponentStyle(state.theme, 'homeLibraryCard');
 
   if (novelReaderOpen) {
     return (
@@ -225,42 +227,60 @@ export const WorkbenchView: React.FC<Props> = ({
     );
   }
 
+  const drawerRadius = drawerStyle.config.radiusPx ?? 24;
+
   return (
-    <div className="flex flex-col h-full bg-transparent relative">
+    <div
+      data-ui-component="homeLibraryDrawer"
+      className="flex flex-col h-full w-full m-0 relative overflow-hidden transition-colors"
+      style={{
+        ...drawerStyle.surfaceStyle,
+        borderLeft: 'none',
+        borderTop: 'none',
+        borderBottom: 'none',
+        borderTopLeftRadius: '0px',
+        borderBottomLeftRadius: '0px',
+        borderTopRightRadius: `${drawerRadius}px`,
+        borderBottomRightRadius: `${drawerRadius}px`,
+        color: drawerStyle.textColor,
+      }}
+    >
       {/* 头部 */}
       <header
-        className="px-3 py-3 flex items-center justify-between shrink-0 transition-colors"
-        style={bars.topNavStyle}
+        className="px-3 py-3 flex items-center justify-between shrink-0 transition-colors border-b border-white/30"
+        style={{
+          color: drawerStyle.textColor,
+        }}
       >
         <button
           type="button"
           onClick={onClose}
           className="min-w-[44px] min-h-[44px] -ml-1 px-2 flex items-center gap-1 hover:opacity-80 cursor-pointer"
-          style={{ color: bars.navTextColor }}
+          style={{ color: drawerStyle.textColor }}
         >
           <ChevronLeft className="w-5 h-5" />
           <span className="text-sm font-medium">返回</span>
         </button>
-        <div className="text-[15px] font-semibold" style={{ color: bars.navTextColor }}>库</div>
+        <div className="text-[15px] font-semibold" style={{ color: drawerStyle.textColor }}>库</div>
         <button
           type="button"
           onClick={() => setShowCreate(!showCreate)}
-          className="min-h-[36px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+          className="min-h-[36px] px-3 rounded-xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1 cursor-pointer backdrop-blur-md"
         >
           <Plus className="w-3.5 h-3.5" /> 新建
         </button>
       </header>
 
       {toast && (
-        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-xl bg-slate-900 text-white text-xs text-center shadow-md">
+        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-xl bg-slate-900/90 text-white text-xs text-center shadow-md">
           {toast}
         </div>
       )}
 
       {/* 筛选与全局重置栏 */}
       <div
-        className="px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0 transition-colors"
-        style={bars.subBarStyle}
+        className="px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0 transition-colors border-b border-white/25"
+        style={{ color: drawerStyle.textColor }}
       >
         <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900/[0.05]">
           {([
@@ -422,22 +442,29 @@ export const WorkbenchView: React.FC<Props> = ({
       )}
 
       {/* 材料列表 */}
-      <div className="flex-1 overflow-y-auto px-5 py-4 space-y-3.5">
+      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3">
         {(filter === 'widget' || filter === 'all') && (
-          <div className="w-[94%] mx-auto rounded-3xl border border-amber-200/80 bg-gradient-to-r from-amber-50/90 to-orange-50/80 backdrop-blur-md p-4 shadow-xs flex items-center justify-between gap-3">
+          <div
+            data-ui-component="homeLibraryCard"
+            className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
+            style={{
+              ...cardStyle.boxStyle,
+              color: cardStyle.textColor,
+            }}
+          >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-amber-500/15 text-amber-600 flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
                 <BookOpen className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <div className="text-[13px] font-semibold text-slate-900 truncate">TXT 小说阅读器</div>
-                <div className="text-[11px] text-slate-500 truncate mt-0.5">导入TXT · 书签 · 背景 · 听书</div>
+                <div className="text-[13px] font-semibold truncate">TXT 小说阅读器</div>
+                <div className="text-[11px] opacity-65 truncate mt-0.5">导入TXT · 书签 · 背景 · 听书</div>
               </div>
             </div>
             <button
               type="button"
               onClick={() => setNovelReaderOpen(true)}
-              className="px-3.5 py-2 rounded-2xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-medium cursor-pointer shrink-0"
+              className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
             >
               打开
             </button>
@@ -446,10 +473,10 @@ export const WorkbenchView: React.FC<Props> = ({
 
         {filteredItems.length === 0 ? (
           <div className="py-12 text-center space-y-2.5 px-6">
-            <div className="w-12 h-12 rounded-2xl bg-slate-900/5 mx-auto flex items-center justify-center text-slate-400">
+            <div className="w-12 h-12 rounded-2xl bg-white/30 mx-auto flex items-center justify-center opacity-60">
               <Code2 className="w-6 h-6" />
             </div>
-            <div className="text-sm font-medium text-slate-700">库中暂无材料</div>
+            <div className="text-sm font-medium opacity-75">库中暂无材料</div>
           </div>
         ) : (
           filteredItems.map(item => {
@@ -460,7 +487,12 @@ export const WorkbenchView: React.FC<Props> = ({
             return (
               <div
                 key={item.id}
-                className="w-[94%] mx-auto rounded-3xl border border-white/80 bg-white/78 backdrop-blur-md p-4 shadow-xs space-y-3"
+                data-ui-component="homeLibraryCard"
+                className="w-full shadow-xs space-y-3 transition-all"
+                style={{
+                  ...cardStyle.boxStyle,
+                  color: cardStyle.textColor,
+                }}
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="flex items-start gap-2.5 min-w-0">

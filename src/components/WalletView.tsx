@@ -287,10 +287,9 @@ export const WalletView: React.FC<Props> = ({
   const billStats = React.useMemo(() => {
     let totalIncome = 0;
     let totalExpense = 0;
-    let internalCount = 0;
     for (const tx of transactions) {
       if (isInternalTransferTx(tx)) {
-        internalCount += 1;
+        continue;
       } else if (tx.amount > 0) {
         totalIncome += tx.amount;
       } else if (tx.amount < 0) {
@@ -300,7 +299,6 @@ export const WalletView: React.FC<Props> = ({
     return {
       totalIncome: Math.round(totalIncome * 100) / 100,
       totalExpense: Math.round(totalExpense * 100) / 100,
-      internalCount,
     };
   }, [transactions]);
 
@@ -363,7 +361,7 @@ export const WalletView: React.FC<Props> = ({
       onDepositLingqiantong?.(amt, lqtState.selectedProductId, lqtState.annualYieldPct);
       setLqtAmountInput('');
       setLqtActionModal(null);
-      showToast(`已转入零钱通 ¥${amt.toFixed(2)}（账单不加不减）`);
+      showToast(`已转入零钱通 ¥${amt.toFixed(2)}`);
     } else if (lqtActionModal === 'withdraw') {
       if (amt > lqtState.balance) {
         showToast('零钱通可用余额不足');
@@ -373,7 +371,7 @@ export const WalletView: React.FC<Props> = ({
       onWithdrawLingqiantong?.(amt);
       setLqtAmountInput('');
       setLqtActionModal(null);
-      showToast(`已转出到零钱 ¥${amt.toFixed(2)}（账单不加不减）`);
+      showToast(`已转出到零钱 ¥${amt.toFixed(2)}`);
     }
   };
 
@@ -481,9 +479,6 @@ export const WalletView: React.FC<Props> = ({
                 </div>
                 <div className="min-w-0">
                   <div className="text-[15px] font-bold leading-tight">账单</div>
-                  <div className="text-[11px] opacity-65 mt-0.5">
-                    汇总零钱与零钱通全部资金往来
-                  </div>
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
@@ -652,7 +647,6 @@ export const WalletView: React.FC<Props> = ({
                   <div className="text-[20px] font-bold tabular-nums leading-tight">
                     {lqtState.annualYieldPct.toFixed(4)}%
                   </div>
-                  <div className="text-[10.5px] opacity-55">点击修改利率</div>
                 </button>
 
                 <button
@@ -787,9 +781,6 @@ export const WalletView: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
-              <div className="text-[10.5px] opacity-60 text-center">
-                已包含零钱与零钱通的全部收支 · 零钱与零钱通互转 {billStats.internalCount} 笔（不加不减）
-              </div>
             </div>
 
             {/* 筛选标签 */}
@@ -853,9 +844,8 @@ export const WalletView: React.FC<Props> = ({
                         </div>
                         <div className="min-w-0">
                           <div className="font-semibold truncate">{tx.title}</div>
-                          <div className="text-[10px] opacity-55 mt-0.5 flex items-center gap-1.5 flex-wrap">
-                            <span>{new Date(tx.timestamp).toLocaleString()}</span>
-                            {isInternal && <span>· 内部划转（不加不减）</span>}
+                          <div className="text-[10px] opacity-55 mt-0.5">
+                            {new Date(tx.timestamp).toLocaleString()}
                           </div>
                         </div>
                       </div>
@@ -966,10 +956,7 @@ export const WalletView: React.FC<Props> = ({
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5 shrink-0">
-              <div>
-                <h3 className="text-sm font-bold">零钱明细</h3>
-                <div className="text-[10.5px] text-slate-500">仅记录零钱本身的加减变动</div>
-              </div>
+              <h3 className="text-sm font-bold">零钱明细</h3>
               <button
                 type="button"
                 onClick={() => setWalletTxOpen(false)}
@@ -1075,10 +1062,6 @@ export const WalletView: React.FC<Props> = ({
               </div>
             )}
 
-            <div className="text-[10.5px] text-slate-500">
-              零钱与零钱通之间划转仅记录于各自明细，账单中不加不减。
-            </div>
-
             <button
               type="submit"
               disabled={!lqtAmountInput || parseFloat(lqtAmountInput) <= 0}
@@ -1102,10 +1085,7 @@ export const WalletView: React.FC<Props> = ({
             onClick={e => e.stopPropagation()}
           >
             <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5 shrink-0">
-              <div>
-                <h3 className="text-sm font-bold">资金明细</h3>
-                <div className="text-[10.5px] text-slate-500">仅记录零钱通自身的资金加减</div>
-              </div>
+              <h3 className="text-sm font-bold">资金明细</h3>
               <button
                 type="button"
                 onClick={() => setLqtTxOpen(false)}
@@ -1169,8 +1149,8 @@ export const WalletView: React.FC<Props> = ({
             <div className="flex items-center justify-between border-b border-slate-200/70 pb-2.5 shrink-0">
               <div>
                 <h3 className="text-sm font-bold">累计收益</h3>
-                <div className="text-[10.5px] text-slate-500">
-                  仅记录每日收益 · 累计 ¥{lqtState.totalEarnings.toFixed(2)}
+                <div className="text-[10.5px] text-slate-500 tabular-nums">
+                  累计 ¥{lqtState.totalEarnings.toFixed(2)}
                 </div>
               </div>
               <button

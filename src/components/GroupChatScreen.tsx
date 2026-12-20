@@ -3440,20 +3440,6 @@ export const GroupChatScreen: React.FC<Props> = ({
             <button
               type="button"
               onClick={() => {
-                setToolboxOpen(false);
-                onOpenWorkbench?.();
-              }}
-              className="flex flex-col items-center gap-1.5 group cursor-pointer"
-            >
-              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
-                <Wrench className="w-5 h-5" />
-              </div>
-              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>库</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
                 onUpdateGroup?.({
                   ...group,
                   chatDisplayMode: isNovelMode ? 'wechat' : 'novel',

@@ -1,6 +1,6 @@
 import React from 'react';
 import { ApiConfig, AppState, UserProfile } from '../types';
-import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Wrench, Sliders, Terminal, Bot, BellRing, Layers } from 'lucide-react';
+import { ChevronRight, CreditCard, Star, BookOpen, Bookmark, Cpu, Database, Palette, Activity, X, Save, Upload, Sliders, Terminal, Bot, BellRing, Layers } from 'lucide-react';
 import { compressImageFile, dedupeWorldBookEntries } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
 import { resolveComponentStyle } from '../utils/themeStyle';
@@ -65,7 +65,6 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
   const favoritesItemStyle = resolveComponentStyle(theme, 'meFavoritesItem');
   const themeItemStyle = resolveComponentStyle(theme, 'meThemeItem');
   const bootSplashItemStyle = resolveComponentStyle(theme, 'meBootSplashItem');
-  const libraryItemStyle = resolveComponentStyle(theme, 'meLibraryItem');
   const memoryItemStyle = resolveComponentStyle(theme, 'meMemoryItem');
   const worldBookItemStyle = resolveComponentStyle(theme, 'meWorldBookItem');
   const apiVoiceItemStyle = resolveComponentStyle(theme, 'meApiVoiceItem');
@@ -189,27 +188,6 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               <span className="opacity-75">
                 {state.bootSplash?.enabled === false ? '已关闭' : '已开启'}
               </span>
-              <ChevronRight className="w-4 h-4 opacity-50" />
-            </div>
-          </button>
-
-          <button
-            type="button"
-            data-ui-component="meLibraryItem"
-            onClick={() => onOpenSettingsTab('workbench')}
-            className="w-full min-h-[50px] flex items-center justify-between hover:bg-white/25 transition-colors text-left cursor-pointer"
-            style={libraryItemStyle.boxStyle}
-          >
-            <div className="flex items-center gap-3">
-              <div className="w-7 h-7 rounded-xl bg-violet-500/12 text-violet-600 flex items-center justify-center">
-                <Wrench className="w-4 h-4" />
-              </div>
-              <span className="text-[13px] font-medium" style={{ color: libraryItemStyle.textColor }}>
-                库
-              </span>
-            </div>
-            <div className="flex items-center gap-1 text-xs" style={{ color: theme.subtitleColor }}>
-              <span className="opacity-75">{state.workbenchItems?.length || 0}</span>
               <ChevronRight className="w-4 h-4 opacity-50" />
             </div>
           </button>

@@ -601,6 +601,8 @@ export type ThemeComponentId =
   | 'homeSearchBox'
   | 'homeSessionCard'
   | 'homeLongPressMenu'
+  | 'homeLibraryDrawer'
+  | 'homeLibraryCard'
   // 第2张：通讯录页
   | 'contactsTopBar'
   | 'contactsSearchBox'
