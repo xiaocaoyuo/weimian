@@ -624,6 +624,19 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#ffffff',
   },
+  {
+    id: 'chatQuickApiDrawer',
+    group: 'chat_panels',
+    label: '抽屉 · API与模型快捷页',
+    desc: '聊天空白处从右往左滑出的 API 连接切换与已拉取模型选择界面',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#e2e8f0',
+  },
 ];
 
 export const THEME_COMPONENT_META_MAP: Record<ThemeComponentId, ThemeComponentMeta> = THEME_COMPONENT_META.reduce(
@@ -968,6 +981,18 @@ export function getComponentSeed(
         paddingY: 18,
         textColor: t.titleColor || '#1e293b',
       };
+    case 'chatQuickApiDrawer':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: t.pureTransparent ? 0.22 : Math.max(0.92, glassOpacity),
+        blurPx: t.pureTransparent ? 12 : Math.max(18, glassBlur),
+        borderColor: '#e2e8f0',
+        borderOpacity: t.pureTransparent ? 0.45 : Math.max(0.65, bubbleBorder.alpha),
+        radiusPx: 20,
+        paddingX: 14,
+        paddingY: 12,
+        textColor: t.titleColor || '#1e293b',
+      };
   }
 }
 
@@ -1075,7 +1100,8 @@ export function applyPresetToAllComponents(
       meta.id === 'chatLocationModal' ||
       meta.id === 'chatWeatherModal' ||
       meta.id === 'chatMusicModal' ||
-      meta.id === 'chatCallLogModal'
+      meta.id === 'chatCallLogModal' ||
+      meta.id === 'chatQuickApiDrawer'
     ) {
       nextComponents[meta.id] = {
         ...prev,
@@ -1289,8 +1315,8 @@ export function resolveComponentStyle(
       : t.titleColor || '#1e293b');
 
   const btnBgOpacity =
-    id === 'chatToolboxPanel'
-      ? Math.min(0.85, config.bgOpacity > 0.02 ? config.bgOpacity + 0.14 : 0.12)
+    id === 'chatToolboxPanel' || id === 'chatQuickApiDrawer'
+      ? Math.min(0.85, config.bgOpacity > 0.02 ? config.bgOpacity + 0.12 : 0.08)
       : config.bgOpacity;
   const btnBorderOpacity = Math.max(0.28, config.borderOpacity || 0.42);
   const pillButtonStyle: React.CSSProperties = {

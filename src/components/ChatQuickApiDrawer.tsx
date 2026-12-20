@@ -13,7 +13,7 @@ import {
   Cpu,
   AlertCircle,
 } from 'lucide-react';
-import { ApiConfig, ApiProviderType, ConnectionProfile } from '../types';
+import { ApiConfig, ApiProviderType, ConnectionProfile, ThemeColors } from '../types';
 import {
   fetchAvailableModels,
   getApiModelCacheKey,
@@ -23,6 +23,7 @@ import {
 } from '../utils/ai';
 import { getModelCallStats } from '../utils/storage';
 import { useBackHandler } from '../utils/backNav';
+import { colorWithAlpha, resolveComponentStyle } from '../utils/themeStyle';
 
 interface Props {
   open: boolean;
@@ -30,6 +31,7 @@ interface Props {
   dragOffsetX: number;
   isDraggingOpen: boolean;
   apiConfig: ApiConfig;
+  theme?: ThemeColors;
   onUpdateApiConfig: (next: ApiConfig | Partial<ApiConfig>) => void;
   onClose: () => void;
   onOpenApiSettings?: () => void;
@@ -51,10 +53,40 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
   dragOffsetX,
   isDraggingOpen,
   apiConfig,
+  theme,
   onUpdateApiConfig,
   onClose,
   onOpenApiSettings,
 }) => {
+  const drawerTheme = resolveComponentStyle(theme, 'chatQuickApiDrawer');
+  const cardBgBase = drawerTheme.config.bgColor || '#ffffff';
+  const cardBorderBase = drawerTheme.config.borderColor || '#e2e8f0';
+  const isPureLowAlpha = drawerTheme.config.bgOpacity < 0.35;
+  const subCardStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(
+      cardBgBase,
+      Math.min(0.9, isPureLowAlpha ? Math.max(0.08, drawerTheme.config.bgOpacity + 0.06) : Math.min(0.96, drawerTheme.config.bgOpacity + 0.04))
+    ),
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: colorWithAlpha(cardBorderBase, Math.max(0.22, drawerTheme.config.borderOpacity * 0.85)),
+    color: drawerTheme.textColor,
+  };
+  const softDividerColor = colorWithAlpha(cardBorderBase, Math.max(0.22, drawerTheme.config.borderOpacity * 0.7));
+  const inputSurfaceStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(cardBgBase, Math.max(0.18, Math.min(0.92, drawerTheme.config.bgOpacity + 0.08))),
+    borderWidth: '1px',
+    borderStyle: 'solid',
+    borderColor: colorWithAlpha(cardBorderBase, Math.max(0.28, drawerTheme.config.borderOpacity)),
+    color: drawerTheme.textColor,
+  };
+  const pillBtnStyle: React.CSSProperties = {
+    ...drawerTheme.pillButtonStyle,
+    color: drawerTheme.textColor,
+  };
+  const drawerRadius = drawerTheme.config.radiusPx ?? 20;
+  const drawerPadX = drawerTheme.config.paddingX ?? 14;
+  const drawerPadY = drawerTheme.config.paddingY ?? 12;
   const [modelSearch, setModelSearch] = React.useState('');
   const [fetchingKey, setFetchingKey] = React.useState<string | null>(null);
   const [fetchMsg, setFetchMsg] = React.useState<{ key: string; ok: boolean; text: string } | null>(null);
@@ -273,27 +305,46 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
         }}
       />
 
-      {/* 右侧滑出面板 */}
+      {/* 右侧滑出面板（受 chatQuickApiDrawer 自定义美化控制） */}
       <div
+        data-ui-component="chatQuickApiDrawer"
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
         onTouchCancel={handleTouchEnd}
-        className="relative z-10 h-full w-[88vw] max-w-[360px] bg-white/95 backdrop-blur-xl text-slate-800 shadow-2xl flex flex-col border-l border-slate-200/80"
+        className="relative z-10 h-full w-[88vw] max-w-[360px] shadow-2xl flex flex-col overflow-hidden"
         style={{
+          ...drawerTheme.surfaceStyle,
+          borderRightWidth: '0px',
+          borderTopWidth: '0px',
+          borderBottomWidth: '0px',
+          borderTopLeftRadius: `${drawerRadius}px`,
+          borderBottomLeftRadius: `${drawerRadius}px`,
+          borderTopRightRadius: '0px',
+          borderBottomRightRadius: '0px',
+          color: drawerTheme.textColor,
           transform: `translate3d(${translateX}px, 0, 0)`,
           transition: isDraggingOpen || closingDragX > 0 ? 'none' : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
         {/* 顶栏 */}
-        <div className="px-4 py-3 border-b border-slate-200/80 flex items-center justify-between shrink-0">
+        <div
+          className="flex items-center justify-between shrink-0"
+          style={{
+            paddingLeft: `${drawerPadX}px`,
+            paddingRight: `${drawerPadX}px`,
+            paddingTop: `${drawerPadY}px`,
+            paddingBottom: `${drawerPadY}px`,
+            borderBottom: `1px solid ${softDividerColor}`,
+          }}
+        >
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
               <Cpu className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <div className="text-sm font-semibold text-slate-900 leading-tight">API 与模型</div>
-              <div className="text-[10.5px] text-slate-500 font-mono truncate">
+              <div className="text-sm font-semibold leading-tight" style={{ color: drawerTheme.textColor }}>API 与模型</div>
+              <div className="text-[10.5px] opacity-70 font-mono truncate">
                 {apiConfig.mode === 'api'
                   ? `${activeType} · ${apiConfig.modelName || '未选模型'}`
                   : '本地模式'}
@@ -303,7 +354,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer shrink-0"
+            className="w-8 h-8 rounded-full flex items-center justify-center cursor-pointer shrink-0 hover:opacity-80"
+            style={pillBtnStyle}
             title="关闭"
           >
             <X className="w-4 h-4" />
@@ -311,16 +363,24 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
         </div>
 
         {/* 内容滚动区 */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-4">
+        <div
+          className="flex-1 overflow-y-auto space-y-4"
+          style={{
+            paddingLeft: `${drawerPadX}px`,
+            paddingRight: `${drawerPadX}px`,
+            paddingTop: `${drawerPadY}px`,
+            paddingBottom: `${drawerPadY}px`,
+          }}
+        >
           {/* 模式切换 */}
-          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-slate-100/90 border border-slate-200/60">
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl" style={subCardStyle}>
             <button
               type="button"
               onClick={() => onUpdateApiConfig({ ...apiConfig, mode: 'api' })}
               className={`py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
                 apiConfig.mode === 'api'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-700'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'opacity-70 hover:opacity-100'
               }`}
             >
               外部 API
@@ -330,8 +390,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
               onClick={() => onUpdateApiConfig({ ...apiConfig, mode: 'local' })}
               className={`py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer ${
                 apiConfig.mode !== 'api'
-                  ? 'bg-white text-slate-900 shadow-sm'
-                  : 'text-slate-500 hover:text-slate-700'
+                  ? 'bg-slate-900 text-white shadow-sm'
+                  : 'opacity-70 hover:opacity-100'
               }`}
             >
               本地模拟
@@ -341,13 +401,13 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
           {/* 连接切换区 */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-700">
+              <span className="text-xs font-semibold opacity-90">
                 已保存连接 ({profiles.length})
               </span>
               <button
                 type="button"
                 onClick={() => setShowEditor(v => !v)}
-                className="text-[11px] text-sky-600 hover:text-sky-700 font-medium flex items-center gap-0.5 cursor-pointer"
+                className="text-[11px] text-sky-600 hover:text-sky-500 font-medium flex items-center gap-0.5 cursor-pointer"
               >
                 <span>{showEditor ? '收起编辑' : '编辑当前'}</span>
                 {showEditor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
@@ -356,12 +416,13 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
 
             {/* 折叠编辑框：直接修改当前 API 地址/Key/模型并存为预设 */}
             {showEditor && (
-              <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+              <div className="p-2.5 rounded-xl space-y-2" style={subCardStyle}>
                 <div className="grid grid-cols-3 gap-1.5">
                   <select
                     value={activeType}
                     onChange={e => onUpdateApiConfig({ ...apiConfig, apiType: e.target.value as ApiProviderType })}
-                    className="col-span-1 px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 outline-none focus:border-sky-500"
+                    className="col-span-1 px-2 py-1.5 rounded-lg text-[11px] outline-none"
+                    style={inputSurfaceStyle}
                   >
                     <option value="openai">OpenAI</option>
                     <option value="claude">Claude</option>
@@ -383,7 +444,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                       }
                     }}
                     placeholder="API 地址 (https://...)"
-                    className="col-span-2 min-w-0 select-text px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                    className="col-span-2 min-w-0 select-text px-2 py-1.5 rounded-lg text-[11px] font-mono outline-none"
+                    style={inputSurfaceStyle}
                   />
                 </div>
                 <input
@@ -391,14 +453,16 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                   value={apiConfig.apiKey || ''}
                   onChange={e => onUpdateApiConfig({ ...apiConfig, apiKey: e.target.value })}
                   placeholder="API Key (sk-...)"
-                  className="w-full min-w-0 select-text px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                  className="w-full min-w-0 select-text px-2.5 py-1.5 rounded-lg text-[11px] font-mono outline-none"
+                  style={inputSurfaceStyle}
                 />
                 <input
                   type="text"
                   value={apiConfig.modelName || ''}
                   onChange={e => onUpdateApiConfig({ ...apiConfig, modelName: e.target.value })}
                   placeholder="手动输入模型名"
-                  className="w-full min-w-0 select-text px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-mono text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                  className="w-full min-w-0 select-text px-2.5 py-1.5 rounded-lg text-[11px] font-mono outline-none"
+                  style={inputSurfaceStyle}
                 />
                 <div className="flex items-center gap-1.5 pt-0.5">
                   <input
@@ -406,7 +470,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                     value={presetNameInput}
                     onChange={e => setPresetNameInput(e.target.value)}
                     placeholder="预设名称（选填）"
-                    className="flex-1 min-w-0 select-text px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] text-slate-800 placeholder:text-slate-400 outline-none focus:border-sky-500"
+                    className="flex-1 min-w-0 select-text px-2.5 py-1.5 rounded-lg text-[11px] outline-none"
+                    style={inputSurfaceStyle}
                   />
                   <button
                     type="button"
@@ -422,21 +487,27 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
 
             {/* 若当前连接尚未保存在预设中，也单独显示卡片 */}
             {!activeProfileMatch && apiConfig.chatEndpoint && (
-              <div className="p-2.5 rounded-xl border border-sky-300 bg-sky-50/75 space-y-1.5">
+              <div
+                className="p-2.5 rounded-xl space-y-1.5"
+                style={{
+                  ...subCardStyle,
+                  borderColor: 'rgba(2, 132, 199, 0.55)',
+                }}
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-semibold text-slate-900 truncate">
+                      <span className="text-xs font-semibold truncate">
                         当前连接
                       </span>
                       <span className="text-[9.5px] px-1.5 py-0.5 rounded bg-sky-600 text-white font-medium shrink-0">
                         当前使用
                       </span>
                     </div>
-                    <div className="text-[10.5px] text-slate-600 font-mono truncate mt-0.5">
+                    <div className="text-[10.5px] opacity-75 font-mono truncate mt-0.5">
                       {activeType} · {getEndpointHost(apiConfig.chatEndpoint)}
                     </div>
-                    <div className="text-[10.5px] text-slate-500 truncate mt-0.5">
+                    <div className="text-[10.5px] opacity-70 truncate mt-0.5">
                       模型：{apiConfig.modelName || '未选择'} · 已存 {activeModels.length} 个
                     </div>
                   </div>
@@ -446,7 +517,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                     onClick={() =>
                       handleFetchForTarget(apiConfig.chatEndpoint, apiConfig.apiKey, activeType, '__current__')
                     }
-                    className="px-2 py-1 rounded-lg bg-white border border-sky-200 text-sky-700 text-[10.5px] font-medium flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    className="px-2 py-1 rounded-lg text-[10.5px] font-medium flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                    style={pillBtnStyle}
                   >
                     {fetchingKey === '__current__' ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
@@ -462,7 +534,7 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
             {/* 已保存的连接预设卡片列表 */}
             {profiles.length === 0 ? (
               !apiConfig.chatEndpoint && (
-                <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-[11px] text-slate-500">
+                <div className="p-3 rounded-xl border-dashed text-center text-[11px] opacity-70" style={subCardStyle}>
                   暂无保存的连接预设，可点右上「编辑当前」添加或前往完整设置。
                 </div>
               )
@@ -478,11 +550,11 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                   return (
                     <div
                       key={prof.id}
-                      className={`p-2.5 rounded-xl border transition-all ${
-                        isCurrent
-                          ? 'bg-sky-50/85 border-sky-300 shadow-sm'
-                          : 'bg-white border-slate-200/80 hover:border-slate-300'
-                      }`}
+                      className={`p-2.5 rounded-xl transition-all ${isCurrent ? 'shadow-sm' : ''}`}
+                      style={{
+                        ...subCardStyle,
+                        ...(isCurrent ? { borderColor: 'rgba(2, 132, 199, 0.65)' } : {}),
+                      }}
                     >
                       <div className="flex items-start gap-2">
                         <button
@@ -491,7 +563,7 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                           className="flex-1 min-w-0 text-left cursor-pointer"
                         >
                           <div className="flex items-center gap-1.5">
-                            <span className="text-xs font-semibold text-slate-900 truncate">
+                            <span className="text-xs font-semibold truncate">
                               {prof.name}
                             </span>
                             {isCurrent && (
@@ -500,12 +572,12 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-slate-500 font-mono truncate mt-0.5">
+                          <div className="text-[10px] opacity-70 font-mono truncate mt-0.5">
                             {profType} · {getEndpointHost(prof.chatEndpoint)}
                           </div>
-                          <div className="text-[10px] text-slate-600 truncate mt-0.5">
+                          <div className="text-[10px] opacity-80 truncate mt-0.5">
                             {prof.modelName || '未选模型'} ·{' '}
-                            <span className={cachedCount > 0 ? 'text-emerald-700 font-medium' : 'text-slate-400'}>
+                            <span className={cachedCount > 0 ? 'text-emerald-600 font-medium' : 'opacity-65'}>
                               {cachedCount > 0 ? `已存 ${cachedCount} 个模型` : '未拉取模型'}
                             </span>
                           </div>
@@ -518,7 +590,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                               e.stopPropagation();
                               void handleFetchForTarget(prof.chatEndpoint, prof.apiKey, profType, prof.id);
                             }}
-                            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            className="px-2 py-1 rounded-lg text-[10px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 hover:opacity-85"
+                            style={pillBtnStyle}
                           >
                             {isFetchingThis ? (
                               <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -533,7 +606,7 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                               e.stopPropagation();
                               handleDeleteProfile(prof.id);
                             }}
-                            className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                            className="p-1 opacity-55 hover:opacity-100 hover:text-rose-500 cursor-pointer"
                             title="删除连接预设"
                           >
                             <Trash2 className="w-3 h-3" />
@@ -550,8 +623,8 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
               <div
                 className={`px-2.5 py-1.5 rounded-lg text-[11px] flex items-center gap-1.5 ${
                   fetchMsg.ok
-                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                    : 'bg-rose-50 text-rose-700 border border-rose-200'
+                    ? 'bg-emerald-50/90 text-emerald-700 border border-emerald-200'
+                    : 'bg-rose-50/90 text-rose-700 border border-rose-200'
                 }`}
               >
                 {fetchMsg.ok ? (
@@ -565,9 +638,9 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
           </div>
 
           {/* 当前连接已拉取模型列表（持久化显示，切换回来无需重拉） */}
-          <div className="space-y-2 pt-2 border-t border-slate-200/75">
+          <div className="space-y-2 pt-2.5" style={{ borderTop: `1px solid ${softDividerColor}` }}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-slate-700">
+              <span className="text-xs font-semibold opacity-90">
                 可选模型 ({activeModels.length})
               </span>
               <button
@@ -576,7 +649,7 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                 onClick={() =>
                   handleFetchForTarget(apiConfig.chatEndpoint, apiConfig.apiKey, activeType, '__active_bar__')
                 }
-                className="text-[11px] text-sky-600 hover:text-sky-700 font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                className="text-[11px] text-sky-600 hover:text-sky-500 font-medium flex items-center gap-1 cursor-pointer disabled:opacity-45"
               >
                 {fetchingKey === '__active_bar__' ? (
                   <Loader2 className="w-3 h-3 animate-spin" />
@@ -589,23 +662,24 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
 
             {activeModels.length > 6 && (
               <div className="relative">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Search className="w-3.5 h-3.5 opacity-50 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={modelSearch}
                   onChange={e => setModelSearch(e.target.value)}
                   placeholder="搜索模型名..."
-                  className="w-full min-w-0 select-text pl-8 pr-3 py-1.5 rounded-lg bg-slate-100/90 border border-slate-200/80 text-[11px] font-mono text-slate-800 placeholder:text-slate-400 outline-none focus:bg-white focus:border-sky-500"
+                  className="w-full min-w-0 select-text pl-8 pr-3 py-1.5 rounded-lg text-[11px] font-mono outline-none"
+                  style={inputSurfaceStyle}
                 />
               </div>
             )}
 
             {activeModels.length === 0 ? (
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/70 text-[11px] text-slate-500 text-center">
+              <div className="p-3 rounded-xl text-[11px] opacity-70 text-center" style={subCardStyle}>
                 当前 API 尚未拉取模型。点击右上「拉取模型」，拉取后会永久保存在这里。
               </div>
             ) : filteredModels.length === 0 ? (
-              <div className="p-3 rounded-xl bg-slate-50 text-[11px] text-slate-500 text-center">
+              <div className="p-3 rounded-xl text-[11px] opacity-70 text-center" style={subCardStyle}>
                 没有匹配「{modelSearch}」的模型
               </div>
             ) : (
@@ -622,11 +696,10 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
                       key={m}
                       type="button"
                       onClick={() => handleSelectModel(m)}
-                      className={`w-full px-2.5 py-2 rounded-xl border text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
-                        selected
-                          ? 'bg-slate-900 text-white border-slate-900 shadow-sm'
-                          : 'bg-white text-slate-800 border-slate-200/80 hover:border-sky-300 hover:bg-sky-50/40'
+                      className={`w-full px-2.5 py-2 rounded-xl text-left flex items-center justify-between gap-2 transition-all cursor-pointer ${
+                        selected ? 'bg-slate-900 text-white shadow-sm' : 'hover:opacity-90'
                       }`}
+                      style={selected ? undefined : subCardStyle}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-[11.5px] font-mono font-medium truncate">{m}</div>
@@ -657,14 +730,24 @@ export const ChatQuickApiDrawer: React.FC<Props> = ({
 
         {/* 底栏 */}
         {onOpenApiSettings && (
-          <div className="px-3.5 py-2.5 border-t border-slate-200/80 bg-white/90 shrink-0">
+          <div
+            className="shrink-0"
+            style={{
+              paddingLeft: `${drawerPadX}px`,
+              paddingRight: `${drawerPadX}px`,
+              paddingTop: `${Math.max(8, drawerPadY - 2)}px`,
+              paddingBottom: `${Math.max(10, drawerPadY)}px`,
+              borderTop: `1px solid ${softDividerColor}`,
+            }}
+          >
             <button
               type="button"
               onClick={() => {
                 onClose();
                 onOpenApiSettings();
               }}
-              className="w-full py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full py-2 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer hover:opacity-85"
+              style={pillBtnStyle}
             >
               <Settings className="w-3.5 h-3.5" />
               <span>打开完整 API 设置</span>

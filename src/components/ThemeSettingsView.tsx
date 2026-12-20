@@ -373,6 +373,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const chatWeatherModalStyle = resolveComponentStyle(current, 'chatWeatherModal');
   const chatMusicModalStyle = resolveComponentStyle(current, 'chatMusicModal');
   const chatCallLogModalStyle = resolveComponentStyle(current, 'chatCallLogModal');
+  const chatQuickApiStyle = resolveComponentStyle(current, 'chatQuickApiDrawer');
   const chatPreviewRedPacket = resolveRedPacketCardStyle(
     current,
     specialPreviewStatus === 'done' ? 'opened' : specialPreviewStatus === 'rejected' ? 'rejected' : 'unread'
@@ -1186,6 +1187,63 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                       <div className="text-[9px] opacity-75 truncate">{m.sub}</div>
                     </div>
                   ))}
+                </div>
+
+                {/* API 与模型快捷抽屉 chatQuickApiDrawer 实时缩略预览 */}
+                <div className="flex justify-end">
+                  <div
+                    onClick={e => {
+                      e.stopPropagation();
+                      selectComponent('chatQuickApiDrawer', 'chat_panels');
+                    }}
+                    className={`w-[82%] cursor-pointer space-y-2 transition-all shadow-lg ${selectRing('chatQuickApiDrawer')}`}
+                    style={{
+                      ...chatQuickApiStyle.surfaceStyle,
+                      borderTopLeftRadius: `${chatQuickApiStyle.config.radiusPx ?? 20}px`,
+                      borderBottomLeftRadius: `${chatQuickApiStyle.config.radiusPx ?? 20}px`,
+                      borderTopRightRadius: '10px',
+                      borderBottomRightRadius: '10px',
+                      paddingLeft: `${Math.max(8, Math.min(20, chatQuickApiStyle.config.paddingX ?? 14))}px`,
+                      paddingRight: `${Math.max(8, Math.min(20, chatQuickApiStyle.config.paddingX ?? 14))}px`,
+                      paddingTop: `${Math.max(8, Math.min(18, chatQuickApiStyle.config.paddingY ?? 12))}px`,
+                      paddingBottom: `${Math.max(8, Math.min(18, chatQuickApiStyle.config.paddingY ?? 12))}px`,
+                      color: chatQuickApiStyle.textColor,
+                    }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-[11px] font-bold leading-tight truncate">API 与模型（快捷页）</div>
+                        <div className="text-[9px] opacity-70 font-mono truncate">openai · 已存 24 个模型</div>
+                      </div>
+                      <span
+                        className="px-1.5 py-0.5 rounded-md text-[9px] font-medium shrink-0"
+                        style={previewPillStyle(chatQuickApiStyle.pillButtonStyle)}
+                      >
+                        刷新
+                      </span>
+                    </div>
+                    <div
+                      className="px-2 py-1.5 rounded-xl flex items-center justify-between gap-2"
+                      style={previewPillStyle(chatQuickApiStyle.pillButtonStyle)}
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[9.5px] font-semibold truncate">主连接预设 · 当前</div>
+                        <div className="text-[8.5px] opacity-70 font-mono truncate">gpt-4o / claude-3-5</div>
+                      </div>
+                      <span className="text-[8.5px] px-1.5 py-0.5 rounded bg-sky-600 text-white shrink-0">切换</span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className="flex-1 px-2 py-1 rounded-lg text-[9px] font-mono truncate"
+                        style={previewPillStyle(chatQuickApiStyle.pillButtonStyle)}
+                      >
+                        deepseek-chat
+                      </span>
+                      <span className="flex-1 px-2 py-1 rounded-lg text-[9px] font-mono truncate bg-slate-900/90 text-white">
+                        ✓ gpt-4o
+                      </span>
+                    </div>
+                  </div>
                 </div>
 
                 {/* 展开功能面板 chatToolboxPanel */}

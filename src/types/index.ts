@@ -638,7 +638,8 @@ export type ThemeComponentId =
   | 'chatLocationModal'
   | 'chatWeatherModal'
   | 'chatMusicModal'
-  | 'chatCallLogModal';
+  | 'chatCallLogModal'
+  | 'chatQuickApiDrawer';
 
 export interface ComponentBoxStyle {
   bgColor?: string;

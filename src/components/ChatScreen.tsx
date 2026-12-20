@@ -5817,6 +5817,7 @@ export const ChatScreen: React.FC<Props> = ({
           dragOffsetX={quickApiDragX}
           isDraggingOpen={quickApiDragging}
           apiConfig={state.apiConfig}
+          theme={theme}
           onUpdateApiConfig={onUpdateApiConfig}
           onClose={() => {
             setQuickApiDrawerOpen(false);
