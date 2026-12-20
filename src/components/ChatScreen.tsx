@@ -130,6 +130,10 @@ interface Props {
   onUpdateLastUserLocation?: (loc: NonNullable<AppState['lastUserLocation']>) => void;
   onUpdateApiConfig?: (next: ApiConfig | Partial<ApiConfig>) => void;
   onOpenApiSettings?: () => void;
+  onLibraryTouchStart?: (e: React.TouchEvent) => void;
+  onLibraryTouchMove?: (e: React.TouchEvent) => void;
+  onLibraryTouchEnd?: (e: React.TouchEvent) => void;
+  onLibraryTouchCancel?: () => void;
 }
 
 function formatChatDividerTime(ts: number): string {
@@ -188,6 +192,10 @@ export const ChatScreen: React.FC<Props> = ({
   onUpdateLastUserLocation,
   onUpdateApiConfig,
   onOpenApiSettings,
+  onLibraryTouchStart,
+  onLibraryTouchMove,
+  onLibraryTouchEnd,
+  onLibraryTouchCancel,
 }) => {
   const { characters, activeCharacterId, messages, theme, userProfile } = state;
   const userName = userProfile?.name || '我';
@@ -2677,7 +2685,7 @@ export const ChatScreen: React.FC<Props> = ({
           setToolboxOpen(false);
         }}
         onTouchStart={e => {
-          if (!onUpdateApiConfig || quickApiDrawerOpen || multiSelectMode || activeMenuMsgId) return;
+          if (quickApiDrawerOpen || multiSelectMode || activeMenuMsgId) return;
           if (e.touches.length !== 1) return;
           const target = e.target as HTMLElement | null;
           if (target?.closest?.('input, textarea, select, button, a, audio, video, pre, [contenteditable="true"], [data-ui-component="chatToolboxPanel"]')) {
@@ -2685,6 +2693,9 @@ export const ChatScreen: React.FC<Props> = ({
           }
           const t = e.touches[0];
           const drawerW = Math.min(360, Math.round(window.innerWidth * 0.88));
+          if (onLibraryTouchStart) {
+            onLibraryTouchStart(e);
+          }
           quickApiSwipeRef.current = {
             startX: t.clientX,
             startY: t.clientY,
@@ -2698,17 +2709,32 @@ export const ChatScreen: React.FC<Props> = ({
         }}
         onTouchMove={e => {
           const st = quickApiSwipeRef.current;
-          if (!st || st.locked || e.touches.length !== 1) return;
+          if (e.touches.length !== 1) return;
           const t = e.touches[0];
+          if (!st || st.locked) {
+            onLibraryTouchMove?.(e);
+            return;
+          }
           const dx = t.clientX - st.startX;
           const dy = t.clientY - st.startY;
           if (!st.active) {
             if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.15) {
               st.locked = true;
+              onLibraryTouchCancel?.();
               return;
             }
-            if (dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+            if (dx > 16 && Math.abs(dx) > Math.abs(dy) * 1.3 && onLibraryTouchMove) {
+              st.locked = true;
+              if (longPressTimerRef.current) {
+                clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              onLibraryTouchMove(e);
+              return;
+            }
+            if (onUpdateApiConfig && dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
               st.active = true;
+              onLibraryTouchCancel?.();
               if (longPressTimerRef.current) {
                 clearTimeout(longPressTimerRef.current);
                 longPressTimerRef.current = null;
@@ -2729,7 +2755,11 @@ export const ChatScreen: React.FC<Props> = ({
         onTouchEnd={e => {
           const st = quickApiSwipeRef.current;
           quickApiSwipeRef.current = null;
-          if (!st?.active) return;
+          if (!st?.active) {
+            onLibraryTouchEnd?.(e);
+            return;
+          }
+          onLibraryTouchCancel?.();
           const endX = e.changedTouches[0]?.clientX ?? st.lastX;
           const dx = endX - st.startX;
           setQuickApiDragging(false);
@@ -2745,6 +2775,7 @@ export const ChatScreen: React.FC<Props> = ({
         onTouchCancel={() => {
           const st = quickApiSwipeRef.current;
           quickApiSwipeRef.current = null;
+          onLibraryTouchCancel?.();
           if (!st?.active) return;
           setQuickApiDragging(false);
           setQuickApiDragX(st.drawerW);

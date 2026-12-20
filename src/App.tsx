@@ -85,6 +85,38 @@ export default function App() {
   const [transferModalOpen, setTransferModalOpen] = React.useState(false);
   const [isBezelMode, setIsBezelMode] = React.useState(true);
   const [homeLibraryOpen, setHomeLibraryOpen] = React.useState(false);
+  const [novelReaderLocked, setNovelReaderLocked] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_novel_reader_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [novelReaderOpen, setNovelReaderOpen] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_novel_reader_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleNovelReaderLocked = React.useCallback(() => {
+    setNovelReaderLocked(prev => {
+      const next = !prev;
+      try {
+        if (next) localStorage.setItem('weimian_novel_reader_locked', '1');
+        else localStorage.removeItem('weimian_novel_reader_locked');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const closeHomeLibrary = React.useCallback(() => {
+    setHomeLibraryOpen(false);
+    if (!novelReaderLocked) {
+      setNovelReaderOpen(false);
+    }
+  }, [novelReaderLocked]);
   const [homeLibraryDragProgress, setHomeLibraryDragProgress] = React.useState<number | null>(null);
   const homeLibrarySwipeRef = React.useRef<{
     startX: number;
@@ -3279,7 +3311,7 @@ export default function App() {
   useBackHandler(Boolean(activeCall && !activeCall.isMinimized), () => {
     setActiveCall(prev => (prev ? { ...prev, isMinimized: true } : null));
   }, 60);
-  useBackHandler(homeLibraryOpen, () => setHomeLibraryOpen(false), 55);
+  useBackHandler(homeLibraryOpen, closeHomeLibrary, 55);
   useBackHandler(Boolean(activeSettingsTab), () => {
     setActiveSettingsTab(null);
     setCharacterToEdit(null);
@@ -3368,7 +3400,7 @@ export default function App() {
       }
     } else {
       if (dx < -68 || velocity < -0.35) {
-        setHomeLibraryOpen(false);
+        closeHomeLibrary();
       }
     }
   };
@@ -3663,6 +3695,13 @@ export default function App() {
                 onUpdateLastUserLocation={handleUpdateLastUserLocation}
                 onUpdateApiConfig={handleUpdateApiConfig}
                 onOpenApiSettings={() => setActiveSettingsTab('api')}
+                onLibraryTouchStart={e => handleHomeLibraryTouchStart(e, 'open')}
+                onLibraryTouchMove={handleHomeLibraryTouchMove}
+                onLibraryTouchEnd={handleHomeLibraryTouchEnd}
+                onLibraryTouchCancel={() => {
+                  homeLibrarySwipeRef.current = null;
+                  setHomeLibraryDragProgress(null);
+                }}
               />
             )
           )}
@@ -3925,7 +3964,7 @@ export default function App() {
                 opacity: progress,
                 transition: isDragging ? 'none' : 'opacity 220ms ease',
               }}
-              onClick={() => setHomeLibraryOpen(false)}
+              onClick={closeHomeLibrary}
             />
             {/* 左侧延伸滑出的库面板（左/上/下边缘完全零缝隙） */}
             <div
@@ -4016,7 +4055,11 @@ export default function App() {
                   setWechatTab('chat');
                   setActiveChatView('chat');
                 }}
-                onClose={() => setHomeLibraryOpen(false)}
+                onClose={closeHomeLibrary}
+                novelReaderOpen={novelReaderOpen}
+                onSetNovelReaderOpen={setNovelReaderOpen}
+                novelReaderLocked={novelReaderLocked}
+                onToggleNovelReaderLocked={toggleNovelReaderLocked}
               />
             </div>
           </div>

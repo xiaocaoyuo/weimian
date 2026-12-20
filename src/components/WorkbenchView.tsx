@@ -29,6 +29,10 @@ interface Props {
   onTogglePinWidget: (id: string) => void;
   onReferenceToChat: (item: WorkbenchItem) => void;
   onClose: () => void;
+  novelReaderOpen?: boolean;
+  onSetNovelReaderOpen?: (open: boolean) => void;
+  novelReaderLocked?: boolean;
+  onToggleNovelReaderLocked?: () => void;
 }
 
 export const WorkbenchView: React.FC<Props> = ({
@@ -43,6 +47,10 @@ export const WorkbenchView: React.FC<Props> = ({
   onTogglePinWidget,
   onReferenceToChat,
   onClose,
+  novelReaderOpen: controlledNovelReaderOpen,
+  onSetNovelReaderOpen,
+  novelReaderLocked: controlledNovelReaderLocked,
+  onToggleNovelReaderLocked,
 }) => {
   const items = state.workbenchItems || [];
   const pinnedWidgetId = state.pinnedWidgetId || '';
@@ -55,7 +63,13 @@ export const WorkbenchView: React.FC<Props> = ({
   const [renameDraft, setRenameDraft] = React.useState('');
   const [saveThemeOpen, setSaveThemeOpen] = React.useState(false);
   const [saveThemeName, setSaveThemeName] = React.useState('');
-  const [novelReaderOpen, setNovelReaderOpen] = React.useState(false);
+  const [localNovelReaderOpen, setLocalNovelReaderOpen] = React.useState(false);
+  const [localNovelReaderLocked, setLocalNovelReaderLocked] = React.useState(false);
+  const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
+  const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
+  const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
+  const handleToggleNovelReaderLocked =
+    onToggleNovelReaderLocked ?? (() => setLocalNovelReaderLocked(prev => !prev));
 
   const [newTitle, setNewTitle] = React.useState('');
   const [newKind, setNewKind] = React.useState<'beautify' | 'widget'>('beautify');
@@ -222,7 +236,16 @@ export const WorkbenchView: React.FC<Props> = ({
     return (
       <NovelReaderView
         apiConfig={state.apiConfig}
-        onClose={() => setNovelReaderOpen(false)}
+        locked={novelReaderLocked}
+        onToggleLock={handleToggleNovelReaderLocked}
+        onExitDrawer={onClose}
+        onClose={() => {
+          if (novelReaderLocked) {
+            onClose();
+          } else {
+            setNovelReaderOpen(false);
+          }
+        }}
       />
     );
   }

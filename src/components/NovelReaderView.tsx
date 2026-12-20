@@ -4,7 +4,7 @@ import {
   ChevronLeft, BookOpen, Upload, Trash2, Bookmark, BookmarkPlus, BookmarkMinus,
   Play, Pause, Square, SkipBack, SkipForward, Palette, Headphones,
   List, X, Pencil, Check, Loader2, RefreshCw, Plus, Minus,
-  ScrollText, BookOpenText
+  ScrollText, BookOpenText, Lock, Unlock
 } from 'lucide-react';
 import {
   decodeTxtFile,
@@ -28,7 +28,12 @@ import {
 interface Props {
   apiConfig: ApiConfig;
   onClose: () => void;
+  locked?: boolean;
+  onToggleLock?: () => void;
+  onExitDrawer?: () => void;
 }
+
+const LAST_BOOK_STORAGE_KEY = 'weimian_novel_reader_last_book_id';
 
 const BG_PRESETS = [
   { label: '纯白', value: '#ffffff' },
@@ -224,9 +229,16 @@ function paginateParagraphRange(
     : [{ blocks: [], firstAbsIdx: startIdx, lastAbsIdx: startIdx }];
 }
 
-export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
+export const NovelReaderView: React.FC<Props> = ({
+  apiConfig,
+  onClose,
+  locked = false,
+  onToggleLock,
+  onExitDrawer,
+}) => {
   const [books, setBooks] = React.useState<NovelBook[]>([]);
   const [activeBook, setActiveBook] = React.useState<NovelBook | null>(null);
+  const restoredLockedBookRef = React.useRef(false);
   const [settings, setSettings] = React.useState<NovelReaderSettings>(() => loadNovelReaderSettings());
   const [importing, setImporting] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
@@ -345,7 +357,16 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     stopReadingAloud();
     setPanel('none');
     setLongPressParaIdx(null);
-    setActiveBook(null);
+    if (locked && onExitDrawer) {
+      onExitDrawer();
+    } else {
+      try {
+        localStorage.removeItem(LAST_BOOK_STORAGE_KEY);
+      } catch {
+        // ignore storage errors
+      }
+      setActiveBook(null);
+    }
   }, 94);
   useBackHandler(!activeBook, () => {
     onClose();
@@ -355,7 +376,37 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     let alive = true;
     loadNovelBooks()
       .then(list => {
-        if (alive) setBooks(list);
+        if (!alive) return;
+        setBooks(list);
+        if (locked && !restoredLockedBookRef.current) {
+          restoredLockedBookRef.current = true;
+          try {
+            const lastBookId = localStorage.getItem(LAST_BOOK_STORAGE_KEY);
+            if (lastBookId) {
+              const target = list.find(b => b.id === lastBookId);
+              if (target) {
+                setActiveBook(target);
+                const start = Math.max(0, Math.min(Math.max(0, (target.totalParagraphs || 1) - 1), target.lastParagraphIndex || 0));
+                setCurrentAnchorIdx(start);
+                setSelectedStartIdx(start);
+                setScrollStartIdx(Math.max(0, start - 6));
+                setScrollEndIdx(Math.min(Math.max(SCROLL_CHUNK, target.totalParagraphs || SCROLL_CHUNK), start + SCROLL_CHUNK));
+                setCurlSectionStart(start);
+                setCurlPendingAnchor(start);
+                setPanel('none');
+                setLongPressParaIdx(null);
+                setChromeVisible(settingsRef.current.turnMode !== 'curl');
+                if (settingsRef.current.turnMode !== 'curl') {
+                  window.setTimeout(() => {
+                    paraRefs.current[start]?.scrollIntoView({ behavior: 'auto', block: 'start' });
+                  }, 120);
+                }
+              }
+            }
+          } catch {
+            // ignore storage errors
+          }
+        }
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -817,9 +868,33 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
     }
   };
 
+  const handleToggleLockClick = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!onToggleLock) return;
+    const nextLocked = !locked;
+    try {
+      if (nextLocked && activeBook) {
+        localStorage.setItem(LAST_BOOK_STORAGE_KEY, activeBook.id);
+      } else if (!nextLocked) {
+        localStorage.removeItem(LAST_BOOK_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    onToggleLock();
+    showToast(nextLocked ? '已锁定，下次滑入库直接打开阅读器' : '已解锁');
+  };
+
   const handleOpenBook = (book: NovelBook) => {
     stopReadingAloud();
     setActiveBook(book);
+    if (locked) {
+      try {
+        localStorage.setItem(LAST_BOOK_STORAGE_KEY, book.id);
+      } catch {
+        // ignore storage errors
+      }
+    }
     const start = Math.max(0, Math.min(Math.max(0, (book.totalParagraphs || 1) - 1), book.lastParagraphIndex || 0));
     setCurrentAnchorIdx(start);
     setSelectedStartIdx(start);
@@ -1332,15 +1407,32 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
             <BookOpen className="w-4 h-4 text-amber-600" />
             <span>TXT 小说阅读器</span>
           </div>
-          <button
-            type="button"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={importing}
-            className="min-h-[34px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
-          >
-            {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
-            <span>导入TXT</span>
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleLock && (
+              <button
+                type="button"
+                onClick={handleToggleLockClick}
+                className={`min-w-[34px] min-h-[34px] rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                  locked
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                }`}
+                aria-label={locked ? '解锁阅读器' : '锁定阅读器'}
+                title={locked ? '已锁定' : '锁定'}
+              >
+                {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={importing}
+              className="min-h-[34px] px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              <span>导入TXT</span>
+            </button>
+          </div>
           <input
             ref={fileInputRef}
             type="file"
@@ -1656,6 +1748,7 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
       ) : (
         <div
           ref={curlBoxRef}
+          data-no-lib-swipe
           onClick={handleCurlAreaClick}
           onContextMenu={e => {
             e.preventDefault();
@@ -1896,6 +1989,11 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
             e.stopPropagation();
             stopReadingAloud();
             setPanel('none');
+            try {
+              localStorage.removeItem(LAST_BOOK_STORAGE_KEY);
+            } catch {
+              // ignore storage errors
+            }
             setActiveBook(null);
           }}
           className="px-1.5 py-1 flex items-center gap-0.5 cursor-pointer shrink-0"
@@ -1909,17 +2007,32 @@ export const NovelReaderView: React.FC<Props> = ({ apiConfig, onClose }) => {
           {activeBook.title}
         </div>
 
-        <button
-          type="button"
-          onClick={e => {
-            e.stopPropagation();
-            void handleAddBookmarkAt(speakingIdx ?? currentAnchorIdx ?? selectedStartIdx);
-          }}
-          className="p-2 rounded-xl hover:bg-black/5 cursor-pointer shrink-0"
-          aria-label="添加书签"
-        >
-          <BookmarkPlus className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onToggleLock && (
+            <button
+              type="button"
+              onClick={handleToggleLockClick}
+              className={`p-2 rounded-xl cursor-pointer shrink-0 transition-colors ${
+                locked ? 'bg-slate-900 text-white' : 'hover:bg-black/5'
+              }`}
+              aria-label={locked ? '解锁阅读器' : '锁定阅读器'}
+              title={locked ? '已锁定' : '锁定'}
+            >
+              {locked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={e => {
+              e.stopPropagation();
+              void handleAddBookmarkAt(speakingIdx ?? currentAnchorIdx ?? selectedStartIdx);
+            }}
+            className="p-2 rounded-xl hover:bg-black/5 cursor-pointer shrink-0"
+            aria-label="添加书签"
+          >
+            <BookmarkPlus className="w-4 h-4" />
+          </button>
+        </div>
       </header>
 
       {toast && (
