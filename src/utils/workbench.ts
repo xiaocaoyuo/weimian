@@ -66,8 +66,21 @@ const THEME_PATCH_KEYS: (keyof ThemeColors)[] = [
   'redPacketBgColor',
   'redPacketAccentColor',
   'redPacketTextColor',
+  'redPacketBorderColor',
+  'redPacketBorderOpacity',
   'redPacketGlassOpacity',
   'redPacketBlurPx',
+  'redPacketRadiusPx',
+  'transferMode',
+  'transferBgColor',
+  'transferAccentColor',
+  'transferTextColor',
+  'transferBorderColor',
+  'transferBorderOpacity',
+  'transferGlassOpacity',
+  'transferBlurPx',
+  'transferRadiusPx',
+  'components',
 ];
 
 export function tryParseThemePatch(rawCode: string): Partial<ThemeColors> | undefined {
@@ -215,6 +228,12 @@ export function buildThemeFromPatch(
     next.wallpaperOverlayOpacity = patch.wallpaperOverlayOpacity ?? 0;
     next.glassBlurPx = patch.glassBlurPx ?? 0;
     next.bubbleBlurPx = patch.bubbleBlurPx ?? 0;
+  }
+  if (patch.components && typeof patch.components === 'object') {
+    next.components = {
+      ...(current.components || {}),
+      ...patch.components,
+    };
   }
 
   return next;

@@ -16,6 +16,24 @@ import {
 import { buildPromptContext, resolveModePreset } from '../utils/ai';
 import { DEFAULT_WECHAT_PROMPT_BLOCKS, DEFAULT_NOVEL_PROMPT_BLOCKS } from '../utils/stDefaults';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { ExpandableTextarea } from './ExpandableTextarea';
+
+const BLOCK_HINT_MAP: Record<string, string> = {
+  main: '决定角色说话方式、格式与回复底线',
+  thought_chain: '开启后允许模型先输出内心推演再回复',
+  world_before: '插入在角色卡之前的基础世界观设定',
+  char_card: '当前角色的人设、性格、背景与开场白',
+  user_persona: '你在「我」页面填写的个人设定',
+  world_after: '插入在角色卡之后的补充词条设定',
+  memory: '自动检索高权重的长期记忆与约定',
+  moments: '近期朋友圈动态与互动背景',
+  workbench: '已固定到上下文中的库挂件内容',
+  minimax_rule: '控制何时发语音、唱歌及断句规则',
+  chat_history: '最近的聊天上下文与对话示例',
+  author_note: '按深度插入的作者注释与氛围提示',
+  jailbreak: '末尾追加的风格强化与破限指令',
+  custom: '可自由编辑并拖动排序的自定义提示词',
+};
 
 interface Props {
   config: ApiConfig;
@@ -393,14 +411,15 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
                       : 'bg-slate-50/75 border-slate-200/60 opacity-60'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                <div className="space-y-2 min-w-0">
+                  {/* 第一行：拖动手柄 + 开关 + 完整名称（绝不截断） */}
+                  <div className="flex items-start gap-2 min-w-0">
                     <span
                       onPointerDown={e => {
                         e.stopPropagation();
                         startLongPress(block.id, e.clientX, e.clientY);
                       }}
-                      className={`p-0.5 -ml-1 rounded text-slate-400 hover:text-indigo-600 cursor-grab active:cursor-grabbing shrink-0 touch-none ${
+                      className={`p-0.5 -ml-1 mt-0.5 rounded text-slate-400 hover:text-indigo-600 cursor-grab active:cursor-grabbing shrink-0 touch-none ${
                         isBeingDragged ? 'text-indigo-600' : ''
                       }`}
                       title="长按拖动调整顺序"
@@ -415,85 +434,105 @@ export const PromptOrganizerView: React.FC<Props> = ({ config, state, onSave, on
                         next[idx] = { ...block, enabled: e.target.checked };
                         updateModeBlocks(activeMode, next, true);
                       }}
-                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer shrink-0"
+                      className="w-4 h-4 mt-0.5 accent-blue-600 cursor-pointer shrink-0"
                     />
-                    {block.kind === 'custom' ? (
-                      <input
-                        type="text"
-                        value={block.name}
-                        onChange={e => {
-                          const next = [...blocks];
-                          next[idx] = { ...block, name: e.target.value };
-                          updateModeBlocks(activeMode, next, false);
-                        }}
-                        onBlur={() => commitConfig(formData)}
-                        placeholder="指令名称"
-                        className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-200 text-xs font-medium text-slate-800 outline-none focus:border-blue-500"
-                      />
-                    ) : (
-                      <span className="flex-1 min-w-0 truncate font-semibold text-slate-800">
-                        {block.name}
-                      </span>
-                    )}
+                    <div className="flex-1 min-w-0">
+                      {block.kind === 'custom' ? (
+                        <input
+                          type="text"
+                          value={block.name}
+                          onChange={e => {
+                            const next = [...blocks];
+                            next[idx] = { ...block, name: e.target.value };
+                            updateModeBlocks(activeMode, next, false);
+                          }}
+                          onBlur={() => commitConfig(formData)}
+                          placeholder="指令名称"
+                          className="w-full px-2.5 py-1 rounded-lg border border-slate-200 text-xs font-semibold text-slate-800 outline-none focus:border-blue-500"
+                        />
+                      ) : (
+                        <div className="text-[12.5px] font-semibold text-slate-800 leading-snug whitespace-normal break-words">
+                          {block.name}
+                        </div>
+                      )}
+                      {BLOCK_HINT_MAP[block.kind] && (
+                        <div className="text-[10.5px] text-slate-500 leading-snug mt-0.5 whitespace-normal break-words">
+                          {BLOCK_HINT_MAP[block.kind]}
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <select
-                      value={block.role}
-                      onChange={e => {
-                        const next = [...blocks];
-                        next[idx] = { ...block, role: e.target.value as 'system' | 'user' | 'assistant' };
-                        updateModeBlocks(activeMode, next, true);
-                      }}
-                      className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-700 outline-none"
-                    >
-                      <option value="system">system</option>
-                      <option value="user">user</option>
-                      <option value="assistant">assistant</option>
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleMoveBlock(activeMode, idx, -1)}
-                      disabled={idx === 0}
-                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                      title="上移"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleMoveBlock(activeMode, idx, 1)}
-                      disabled={idx === blocks.length - 1}
-                      className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-30 cursor-pointer"
-                      title="下移"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                    {block.kind === 'custom' && (
+                  {/* 第二行：角色身份选择 + 上下移动 + 删除 */}
+                  <div className="flex items-center justify-between gap-2 pl-6 pt-1 border-t border-slate-100">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-[10px] text-slate-400 shrink-0">#{idx + 1}</span>
+                      <select
+                        value={block.role}
+                        onChange={e => {
+                          const next = [...blocks];
+                          next[idx] = { ...block, role: e.target.value as 'system' | 'user' | 'assistant' };
+                          updateModeBlocks(activeMode, next, true);
+                        }}
+                        className="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-mono text-slate-700 outline-none"
+                      >
+                        <option value="system">system</option>
+                        <option value="user">user</option>
+                        <option value="assistant">assistant</option>
+                      </select>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => updateModeBlocks(activeMode, blocks.filter((_, i) => i !== idx), true)}
-                        className="p-1 text-rose-400 hover:text-rose-600 cursor-pointer"
-                        title="删除"
+                        onClick={() => handleMoveBlock(activeMode, idx, -1)}
+                        disabled={idx === 0}
+                        className="px-2 py-1 rounded-lg bg-slate-100/90 hover:bg-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer flex items-center gap-0.5 text-[10px]"
+                        title="上移"
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <ArrowUp className="w-3.5 h-3.5" />
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => handleMoveBlock(activeMode, idx, 1)}
+                        disabled={idx === blocks.length - 1}
+                        className="px-2 py-1 rounded-lg bg-slate-100/90 hover:bg-slate-200 text-slate-600 disabled:opacity-30 cursor-pointer flex items-center gap-0.5 text-[10px]"
+                        title="下移"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      {block.kind === 'custom' && (
+                        <button
+                          type="button"
+                          onClick={() => updateModeBlocks(activeMode, blocks.filter((_, i) => i !== idx), true)}
+                          className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-500 cursor-pointer"
+                          title="删除"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 {block.kind === 'custom' && (
-                  <textarea
+                  <ExpandableTextarea
+                    modalTitle={block.name || '自定义指令内容'}
                     value={block.content || ''}
                     onChange={e => {
                       const next = [...blocks];
                       next[idx] = { ...block, content: e.target.value };
                       updateModeBlocks(activeMode, next, false);
                     }}
+                    onModalSave={val => {
+                      const next = [...blocks];
+                      next[idx] = { ...block, content: val };
+                      updateModeBlocks(activeMode, next, true);
+                    }}
                     onBlur={() => commitConfig(formData)}
                     rows={3}
                     placeholder="输入自定义指令内容"
-                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-blue-500 resize-y"
+                    className="w-full p-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-800 outline-none focus:border-blue-500"
                   />
                 )}
               </div>

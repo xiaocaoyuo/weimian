@@ -229,7 +229,29 @@ export default function App() {
       setState(prev => {
         const res = settleLingqiantongYield(prev.lingqiantong);
         if (res.daysSettled <= 0) return prev;
-        return { ...prev, lingqiantong: res.next };
+        const yieldWalletTxs: WalletTransaction[] = res.creditedAmount > 0
+          ? res.next.transactions
+              .filter(t => t.type === 'yield' && !prev.walletTransactions.some(wt => wt.id === `tx_${t.id}`))
+              .slice(0, res.daysSettled)
+              .map(t => ({
+                id: `tx_${t.id}`,
+                title: `零钱通收益入账`,
+                amount: t.amount,
+                timestamp: t.timestamp,
+                type: 'lingqiantong_yield' as const,
+                paymentSource: 'lingqiantong' as const,
+                paidFromWallet: 0,
+                paidFromLqt: t.amount,
+              }))
+          : [];
+        return {
+          ...prev,
+          lingqiantong: res.next,
+          walletTransactions:
+            yieldWalletTxs.length > 0
+              ? [...yieldWalletTxs, ...prev.walletTransactions]
+              : prev.walletTransactions,
+        };
       });
     };
     const timer = window.setInterval(checkSettle, 60_000);
@@ -1835,9 +1857,12 @@ export default function App() {
       const walletTx: WalletTransaction = {
         id: 'tx_lqt_in_' + now,
         title: '转入零钱通',
-        amount: -cleanAmt,
+        amount: cleanAmt,
         timestamp: now,
-        type: 'transfer_out',
+        type: 'lingqiantong_in',
+        paymentSource: 'wallet',
+        paidFromWallet: cleanAmt,
+        paidFromLqt: 0,
       };
       return {
         ...prev,
@@ -1864,17 +1889,20 @@ export default function App() {
       if (actualAmt <= 0) return prev;
       const lqtTx: LingqiantongTransaction = {
         id: 'lqt_out_' + now,
-        title: '转出至零钱',
+        title: '转出到零钱',
         amount: -actualAmt,
         timestamp: now,
         type: 'withdraw',
       };
       const walletTx: WalletTransaction = {
         id: 'tx_lqt_out_' + now,
-        title: '零钱通转出至零钱',
+        title: '转出到零钱',
         amount: actualAmt,
         timestamp: now,
-        type: 'transfer_in',
+        type: 'lingqiantong_out',
+        paymentSource: 'lingqiantong',
+        paidFromWallet: actualAmt,
+        paidFromLqt: actualAmt,
       };
       return {
         ...prev,
@@ -2099,9 +2127,26 @@ export default function App() {
     paidFromLqt: number;
     paymentSource: 'wallet' | 'lingqiantong' | 'mixed';
   } | null => {
-    const settledLqt = settleLingqiantongYield(
+    const settleRes = settleLingqiantongYield(
       prev.lingqiantong || createDefaultLingqiantongState()
-    ).next;
+    );
+    const settledLqt = settleRes.next;
+    const settledYieldWalletTxs: WalletTransaction[] =
+      settleRes.daysSettled > 0 && settleRes.creditedAmount > 0
+        ? settledLqt.transactions
+            .filter(t => t.type === 'yield' && !prev.walletTransactions.some(wt => wt.id === `tx_${t.id}`))
+            .slice(0, settleRes.daysSettled)
+            .map(t => ({
+              id: `tx_${t.id}`,
+              title: '零钱通收益入账',
+              amount: t.amount,
+              timestamp: t.timestamp,
+              type: 'lingqiantong_yield' as const,
+              paymentSource: 'lingqiantong' as const,
+              paidFromWallet: 0,
+              paidFromLqt: t.amount,
+            }))
+        : [];
     const availWallet = Math.max(0, roundCurrency(prev.walletBalance || 0));
     const availLqt = Math.max(0, roundCurrency(settledLqt.balance || 0));
     const need = roundCurrency(amount);
@@ -2142,6 +2187,9 @@ export default function App() {
       amount: -need,
       timestamp: now,
       type: txType,
+      paymentSource,
+      paidFromWallet,
+      paidFromLqt,
     };
 
     const nextLqtTxs: LingqiantongTransaction[] =
@@ -2165,7 +2213,7 @@ export default function App() {
         balance: roundCurrency(availLqt - paidFromLqt),
         transactions: nextLqtTxs,
       },
-      walletTransactions: [walletTx, ...prev.walletTransactions],
+      walletTransactions: [walletTx, ...settledYieldWalletTxs, ...prev.walletTransactions],
       paidFromWallet,
       paidFromLqt,
       paymentSource,
@@ -2182,12 +2230,21 @@ export default function App() {
     const now = Date.now();
     const total = roundCurrency(paidFromWallet + paidFromLqt);
     const lqtCur = prev.lingqiantong || createDefaultLingqiantongState();
+    const refundSource: 'wallet' | 'lingqiantong' | 'mixed' =
+      paidFromWallet > 0 && paidFromLqt > 0
+        ? 'mixed'
+        : paidFromLqt > 0
+          ? 'lingqiantong'
+          : 'wallet';
     const refundWalletTx: WalletTransaction = {
       id: 'tx_ref_' + now,
       title,
       amount: total,
       timestamp: now,
       type: txType,
+      paymentSource: refundSource,
+      paidFromWallet,
+      paidFromLqt,
     };
     const nextLqtTxs: LingqiantongTransaction[] =
       paidFromLqt > 0

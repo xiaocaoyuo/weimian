@@ -8,6 +8,7 @@ import { compressImageFile, TEST_ASSISTANT_ID } from '../utils/storage';
 import { resolveComponentStyle } from '../utils/themeStyle';
 import { saveExportFile } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   state: AppState;
@@ -669,12 +670,13 @@ export const MomentsScreen: React.FC<Props> = ({
               </button>
             </div>
 
-            <textarea
+            <ExpandableTextarea
+              modalTitle="发表新动态"
               value={myPostText}
               onChange={e => setMyPostText(e.target.value)}
               placeholder="这一刻的想法..."
               rows={4}
-              className="w-full p-3 rounded-2xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+              className="w-full p-3 rounded-2xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 leading-relaxed"
             />
 
             <div>

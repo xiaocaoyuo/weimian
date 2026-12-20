@@ -12,6 +12,7 @@ import {
   Download, LocateFixed
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
+import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese,
@@ -4848,7 +4849,8 @@ export const ChatScreen: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
-              <textarea
+              <ExpandableTextarea
+                modalTitle="生图画面提示词"
                 rows={4}
                 value={imagePromptModal.prompt}
                 disabled={Boolean(imagePromptModal.isGenerating)}
@@ -4857,7 +4859,7 @@ export const ChatScreen: React.FC<Props> = ({
                   setImagePromptModal(prev => (prev ? { ...prev, prompt: e.target.value, error: null } : null));
                 }}
                 placeholder="输入希望生成的英文画面提示词..."
-                className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2.5 text-xs text-slate-900 leading-relaxed outline-none resize-none transition-colors"
+                className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2.5 text-xs text-slate-900 leading-relaxed outline-none transition-colors"
               />
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {(isNaiConfigured(state.apiConfig)
@@ -4926,7 +4928,8 @@ export const ChatScreen: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="生图负面提示词"
                   rows={2}
                   value={imagePromptModal.negativePrompt}
                   disabled={Boolean(imagePromptModal.isGenerating)}
@@ -4934,7 +4937,7 @@ export const ChatScreen: React.FC<Props> = ({
                     setImagePromptModal(prev => (prev ? { ...prev, negativePrompt: e.target.value } : null))
                   }
                   placeholder="填写不希望出现在画面中的元素（留空则使用模型默认负面词）"
-                  className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2 text-[11px] font-mono text-slate-800 leading-relaxed outline-none resize-none transition-colors"
+                  className="w-full rounded-2xl border border-slate-200 bg-slate-50/80 focus:bg-white focus:border-slate-400 px-3.5 py-2 text-[11px] font-mono text-slate-800 leading-relaxed outline-none transition-colors"
                 />
               </div>
             </div>

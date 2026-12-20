@@ -33,6 +33,7 @@ import {
 } from '../utils/storage';
 import { getActiveWorldBookEntries } from '../utils/ai';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   worldBook: WorldBookEntry[];
@@ -1115,12 +1116,13 @@ export const WorldBookView: React.FC<Props> = ({
 
           <div>
             <label className="text-[11px] font-medium text-slate-600 block mb-1">设定详细内容 (Content)</label>
-            <textarea
+            <ExpandableTextarea
+              modalTitle="设定详细内容 (Content)"
               value={content}
               onChange={e => setContent(e.target.value)}
               placeholder="详细描述该地点、物品、人物或世界规则..."
               rows={3}
-              className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500 resize-none"
+              className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-amber-500 leading-relaxed"
             />
           </div>
 

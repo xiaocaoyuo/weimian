@@ -58,7 +58,7 @@ export function parseColorAndAlpha(
   return { hex: fallbackHex, alpha: fallbackAlpha };
 }
 
-export type ThemeComponentGroup = 'global' | 'home' | 'contacts' | 'moments' | 'me' | 'chat' | 'chat_panels';
+export type ThemeComponentGroup = 'global' | 'home' | 'contacts' | 'moments' | 'me' | 'chat' | 'chat_panels' | 'wallet';
 
 export interface ThemeComponentMeta {
   id: ThemeComponentId;
@@ -74,7 +74,7 @@ export interface ThemeComponentMeta {
   defaultBorderColor: string;
 }
 
-export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; previewTab: 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels' }[] = [
+export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; previewTab: 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels' | 'wallet' }[] = [
   { id: 'global', label: '全局导航', previewTab: 'list' },
   { id: 'home', label: '未眠首页', previewTab: 'list' },
   { id: 'contacts', label: '通讯录页', previewTab: 'contacts' },
@@ -82,6 +82,7 @@ export const THEME_COMPONENT_GROUPS: { id: ThemeComponentGroup; label: string; p
   { id: 'me', label: '我的页面', previewTab: 'me' },
   { id: 'chat', label: '聊天详情页', previewTab: 'chat' },
   { id: 'chat_panels', label: '面板与弹框', previewTab: 'chat_panels' },
+  { id: 'wallet', label: '服务钱包', previewTab: 'wallet' },
 ];
 
 export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
@@ -637,6 +638,59 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBgColor: '#ffffff',
     defaultBorderColor: '#e2e8f0',
   },
+  // 第8张：服务钱包（总览 / 零钱 / 零钱通 / 账单）
+  {
+    id: 'walletOverviewCard',
+    group: 'wallet',
+    label: '钱包 · 条目框（零钱/零钱通/账单）',
+    desc: '服务钱包页上“零钱”、“零钱通”与“账单”三个入口卡片',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'walletLingqianPage',
+    group: 'wallet',
+    label: '零钱页 · 背景面板',
+    desc: '“我的零钱”详情页面的主体背景、透明度与模糊度',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'walletLqtHeader',
+    group: 'wallet',
+    label: '零钱通 · 顶部背景区',
+    desc: '零钱通页面顶部的毛玻璃底色、透明度与模糊度',
+    supportsRadius: true,
+    maxRadius: 32,
+    supportsPadding: true,
+    maxPaddingX: 24,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
+    id: 'walletLqtCard',
+    group: 'wallet',
+    label: '零钱通 · 余额主卡片',
+    desc: '零钱通页面的账户余额卡片透明度、模糊度与圆角',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 24,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
 ];
 
 export const THEME_COMPONENT_META_MAP: Record<ThemeComponentId, ThemeComponentMeta> = THEME_COMPONENT_META.reduce(
@@ -993,6 +1047,54 @@ export function getComponentSeed(
         paddingY: 12,
         textColor: t.titleColor || '#1e293b',
       };
+    case 'walletOverviewCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.28,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.55,
+        radiusPx: 22,
+        paddingX: 18,
+        paddingY: 16,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'walletLingqianPage':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.24,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.45,
+        radiusPx: 0,
+        paddingX: 20,
+        paddingY: 20,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'walletLqtHeader':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.22,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.35,
+        radiusPx: 0,
+        paddingX: 16,
+        paddingY: 16,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'walletLqtCard':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.32,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.58,
+        radiusPx: 22,
+        paddingX: 20,
+        paddingY: 22,
+        textColor: t.titleColor || '#1e293b',
+      };
   }
 }
 
@@ -1105,9 +1207,39 @@ export function applyPresetToAllComponents(
     ) {
       nextComponents[meta.id] = {
         ...prev,
-        bgOpacity: preset === 'pure_transparent' ? 0.22 : preset === 'frosted_light' ? 0.56 : 0.9,
+        bgOpacity: preset === 'pure_transparent' ? 0.22 : preset === 'frosted_light' ? 0.56 : 0.92,
         blurPx: preset === 'pure_transparent' ? 8 : 18,
         borderOpacity: 0.58,
+      };
+      continue;
+    }
+    if (meta.id === 'walletOverviewCard' || meta.id === 'walletLqtCard') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#ffffff',
+        bgOpacity: preset === 'pure_transparent' ? 0.14 : preset === 'frosted_light' ? 0.28 : 0.44,
+        blurPx: 32,
+        borderOpacity: preset === 'pure_transparent' ? 0.3 : 0.56,
+      };
+      continue;
+    }
+    if (meta.id === 'walletLingqianPage') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#ffffff',
+        bgOpacity: preset === 'pure_transparent' ? 0.12 : preset === 'frosted_light' ? 0.24 : 0.42,
+        blurPx: 32,
+        borderOpacity: preset === 'pure_transparent' ? 0.25 : 0.45,
+      };
+      continue;
+    }
+    if (meta.id === 'walletLqtHeader') {
+      nextComponents[meta.id] = {
+        ...prev,
+        bgColor: prev.bgColor || '#ffffff',
+        bgOpacity: preset === 'pure_transparent' ? 0.1 : preset === 'frosted_light' ? 0.22 : 0.36,
+        blurPx: 32,
+        borderOpacity: preset === 'pure_transparent' ? 0.2 : 0.35,
       };
       continue;
     }

@@ -20,6 +20,7 @@ import {
   MinimaxModelItem,
 } from '../utils/audio';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   isNaiConfigured,
   naiSupportsNaturalLanguage,
@@ -1666,12 +1667,13 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                         <span>恢复默认规则</span>
                       </button>
                     </div>
-                    <textarea
+                    <ExpandableTextarea
+                      modalTitle="MiniMax 语音与唱歌生成提示词 / 规则"
                       value={formData.minimaxPromptRule ?? DEFAULT_MINIMAX_VOICE_RULE}
                       onChange={e => handleChange('minimaxPromptRule', e.target.value)}
                       rows={5}
                       placeholder="在这里自定义告诉 AI 什么时候发语音、怎么断句、什么场景下用 [SING:歌名|曲风]...[/SING] 给你唱歌..."
-                      className="w-full p-2.5 rounded-xl border border-white/85 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500 resize-y leading-relaxed"
+                      className="w-full p-2.5 rounded-xl border border-white/85 bg-white/85 text-xs text-slate-800 outline-none focus:border-blue-500 leading-relaxed"
                     />
                   </div>
 

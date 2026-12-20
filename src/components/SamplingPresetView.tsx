@@ -23,6 +23,7 @@ import {
   DEFAULT_NOVEL_CORE_RULES,
   DEFAULT_QUICK_REPLIES,
 } from '../utils/stDefaults';
+import { ExpandableTextarea } from './ExpandableTextarea';
 import { resolveThemeBars } from '../utils/themeStyle';
 import { saveExportFile } from '../utils/deviceTransfer';
 
@@ -997,12 +998,13 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                 <span>恢复默认核心规则</span>
               </button>
             </div>
-            <textarea
+            <ExpandableTextarea
+              modalTitle="角色扮演核心规则 (Main Prompt)"
               value={activeModePreset.systemPromptOverride || ''}
               onChange={e => updateModePreset({ systemPromptOverride: e.target.value })}
               rows={editingMode === 'global' ? 4 : 6}
               placeholder={editingMode === 'global' ? '填写全局附加核心规则，将按所选生效范围自动叠加...' : '直接在此修改角色扮演的核心底线与格式指令...'}
-              className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 resize-y leading-relaxed"
+              className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 leading-relaxed"
             />
           </div>
 
@@ -1043,7 +1045,8 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                     className="w-12 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-center font-mono text-slate-800"
                   />
                 </div>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="作者注释 (Author's Note)"
                   value={activeModePreset.authorNote || ''}
                   onChange={e => updateModePreset({ authorNote: e.target.value })}
                   rows={2}
@@ -1052,7 +1055,7 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
                       ? '例如：用第三人称/第二人称细腻心理描写推进这段雨夜重逢...'
                       : '例如：现在外面正在下暴雨，语气稍微温柔宠溺一点...'
                   }
-                  className="w-full p-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 resize-none"
+                  className="w-full p-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500"
                 />
               </>
             )}
@@ -1083,12 +1086,13 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
             </div>
 
             {activeModePreset.enableJailbreak && (
-              <textarea
+              <ExpandableTextarea
+                modalTitle="后置破限 / 风格强化 (Jailbreak)"
                 value={resolvePresetJailbreakText(activeModePreset, formData)}
                 onChange={e => updateModePreset({ jailbreakContent: e.target.value })}
                 rows={4}
                 placeholder="在这里编写当前预设的破限 / 后置强指令（支持 {{char}}、{{user}} 宏变量，随预设一起导出/保存）..."
-                className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 resize-y leading-relaxed"
+                className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-blue-500 leading-relaxed"
               />
             )}
           </div>

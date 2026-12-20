@@ -229,6 +229,7 @@ export const SettingsModal: React.FC<Props> = ({
               <ThemeSettingsView
                 theme={state.theme}
                 onUpdateTheme={onUpdateTheme}
+                onSaveToLibrary={onAddWorkbenchItem}
                 onClose={onClose}
               />
             )}

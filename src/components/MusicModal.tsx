@@ -5,6 +5,7 @@ import {
   Loader2, Disc3, Flame, Link as LinkIcon, QrCode, KeyRound, LogOut, CheckCircle2
 } from 'lucide-react';
 import { resolveComponentStyle } from '../utils/themeStyle';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   characterName: string;
@@ -583,12 +584,13 @@ export const MusicModal: React.FC<Props> = ({
                   />
                 </div>
 
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="粘贴酷狗 Cookie"
                   rows={2}
                   value={cookieInput}
                   onChange={e => setCookieInput(e.target.value)}
                   placeholder="或者直接粘贴包含 token= 与 userid= 的 Cookie"
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 outline-none focus:border-slate-400 resize-none"
+                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 outline-none focus:border-slate-400 font-mono"
                 />
 
                 {loginMsg && (

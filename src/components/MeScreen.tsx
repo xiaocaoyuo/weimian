@@ -5,6 +5,7 @@ import { compressImageFile, dedupeWorldBookEntries } from '../utils/storage';
 import { getLogs, subscribeLogs } from '../utils/logger';
 import { resolveComponentStyle } from '../utils/themeStyle';
 import { useBackHandler } from '../utils/backNav';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   state: AppState;
@@ -569,12 +570,13 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
 
             <div>
               <label className="text-xs font-semibold text-slate-700 block mb-1">我的个人设定 (User Persona，发给AI)</label>
-              <textarea
+              <ExpandableTextarea
+                modalTitle="我的个人设定 (User Persona)"
                 value={draftUser.personaNote || ''}
                 onChange={e => setDraftUser(prev => ({ ...prev, personaNote: e.target.value }))}
                 rows={3}
                 placeholder="可选：简要介绍你的身份、外貌、职业或性格，所有角色都会认识这同一个你..."
-                className="w-full p-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+                className="w-full p-2.5 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 leading-relaxed"
               />
             </div>
 

@@ -20,6 +20,7 @@ import { buildSillyTavernV2Payload, exportCharacterCardPngBlob } from '../utils/
 import { saveRingtoneBlob } from '../utils/ringtoneStore';
 import { resolveThemeBars } from '../utils/themeStyle';
 import { useBackHandler } from '../utils/backNav';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   character: CharacterCard;
@@ -842,12 +843,13 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   <span>外貌、发型与穿搭描述</span>
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="外貌、发型与穿搭描述"
                   value={formData.appearance || ''}
                   onChange={e => handleChange('appearance', e.target.value)}
                   placeholder="例如：黑色碎发微乱，眼眸深邃冷淡，常穿宽松深灰羊绒毛衣或白衬衫..."
                   rows={2}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
                 />
               </div>
 
@@ -855,14 +857,15 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   人设 <span className="text-rose-500">*</span>
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="人设"
                   value={formData.personality}
                   onChange={e =>
                     setFormData(prev => ({ ...prev, personality: e.target.value, description: '' }))
                   }
                   placeholder="填写人物完整人设：身份背景、性格特点、说话风格、微习惯与心理特征等..."
                   rows={6}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y leading-relaxed"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 leading-relaxed"
                 />
               </div>
 
@@ -870,12 +873,13 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   相处背景与世界观场景 (Scenario)
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="相处背景与世界观场景 (Scenario)"
                   value={formData.scenario || ''}
                   onChange={e => handleChange('scenario', e.target.value)}
                   placeholder="例如：两人目前合租在市中心公寓；或处于同一个高校社团中..."
-                  rows={2}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                  rows={3}
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 leading-relaxed"
                 />
               </div>
 
@@ -910,12 +914,13 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   <span>绝不说的话（雷区与禁忌）</span>
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="绝不说的话（雷区与禁忌）"
                   value={formData.taboos}
                   onChange={e => handleChange('taboos', e.target.value)}
                   placeholder="例如：绝不承认自己吃醋；绝不说机械AI套话..."
                   rows={2}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-none"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
                 />
               </div>
 
@@ -950,12 +955,13 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   首条开场白
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="首条开场白"
                   value={formData.greeting}
                   onChange={e => handleChange('greeting', e.target.value)}
                   placeholder="例如：在干嘛呢？"
                   rows={2}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
                 />
               </div>
 
@@ -963,12 +969,13 @@ export const CharacterCardView: React.FC<Props> = ({
                 <label className="text-xs font-semibold text-slate-700 block mb-1">
                   关系与背景备注
                 </label>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="关系与背景备注"
                   value={formData.additionalNotes}
                   onChange={e => handleChange('additionalNotes', e.target.value)}
                   placeholder="补充设定、人物关系备忘..."
                   rows={2}
-                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 resize-y"
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500"
                 />
               </div>
 
@@ -1086,7 +1093,8 @@ export const CharacterCardView: React.FC<Props> = ({
                     填入该语种默认规则
                   </button>
                 </div>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="语言生成提示词 / 语气与用词规则"
                   rows={3}
                   value={formData.languagePrompt || ''}
                   onChange={e => handleChange('languagePrompt', e.target.value)}
@@ -1096,7 +1104,7 @@ export const CharacterCardView: React.FC<Props> = ({
                       VOICE_LANG_OPTIONS[1]
                     ).promptPreset
                   }
-                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 resize-y leading-relaxed"
+                  className="w-full p-2.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500 leading-relaxed"
                 />
               </div>
 
@@ -1727,12 +1735,13 @@ export const CharacterCardView: React.FC<Props> = ({
 
             <div>
               <div className="text-[11px] text-slate-400 mb-1">或直接粘贴内容：</div>
-              <textarea
+              <ExpandableTextarea
+                modalTitle="粘贴角色卡 JSON / 人设文本"
                 value={importText}
                 onChange={e => setImportText(e.target.value)}
                 placeholder="粘贴 SillyTavern JSON 或人设文本"
                 rows={6}
-                className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 font-mono resize-none"
+                className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-800 outline-none focus:border-sky-500 font-mono"
               />
             </div>
 

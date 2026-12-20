@@ -1,12 +1,12 @@
 import React from 'react';
-import { ComponentBoxStyle, ThemeColors, ThemeComponentId } from '../types';
+import { ComponentBoxStyle, ThemeColors, ThemeComponentId, WorkbenchItem } from '../types';
 import {
   ArrowLeft, Palette, Image as ImageIcon, RotateCcw, Sliders, Eye,
   Maximize2, Type, Droplets, Check, MessageCircle, Users, Compass, User, Heart,
   Search, Camera, Phone, Video, MoreVertical, Mic, Smile, Plus, Volume2,
   MessageSquarePlus, MoreHorizontal, ChevronLeft, ChevronRight, CreditCard, Star,
   BookOpen, Brain, Wrench, Music, Activity, Terminal, Feather, Copy, Layers, CheckCircle2,
-  MapPin, CloudSun
+  MapPin, CloudSun, BookmarkPlus, ReceiptText, X
 } from 'lucide-react';
 import { defaultTheme, compressImageFile } from '../utils/storage';
 import {
@@ -28,10 +28,11 @@ import { MemeStickerCard } from '../utils/memes';
 interface Props {
   theme: ThemeColors;
   onUpdateTheme: (theme: ThemeColors) => void;
+  onSaveToLibrary?: (item: WorkbenchItem) => void;
   onClose: () => void;
 }
 
-type PreviewScreenTab = 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels';
+type PreviewScreenTab = 'list' | 'contacts' | 'moments_empty' | 'moments' | 'me' | 'chat' | 'chat_panels' | 'wallet';
 
 const PREVIEW_TABS: { id: PreviewScreenTab; label: string }[] = [
   { id: 'list', label: '1.未眠首页' },
@@ -41,6 +42,7 @@ const PREVIEW_TABS: { id: PreviewScreenTab; label: string }[] = [
   { id: 'me', label: '5.我的页面' },
   { id: 'chat', label: '6.聊天详情' },
   { id: 'chat_panels', label: '7.功能面板与弹框' },
+  { id: 'wallet', label: '8.服务钱包' },
 ];
 
 const ME_ITEM_IDS: ThemeComponentId[] = [
@@ -182,7 +184,7 @@ function isThemeDraftDirty(a: ThemeColors, b: ThemeColors): boolean {
   return false;
 }
 
-export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClose }) => {
+export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onSaveToLibrary, onClose }) => {
   const committed = React.useMemo(
     () => materializeThemeComponents({ ...defaultTheme, ...theme }),
     [theme]
@@ -195,8 +197,12 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const [selectedId, setSelectedId] = React.useState<ThemeComponentId>('homeSessionCard');
   const [specialCardTab, setSpecialCardTab] = React.useState<'red_packet' | 'transfer'>('red_packet');
   const [specialPreviewStatus, setSpecialPreviewStatus] = React.useState<'pending' | 'done' | 'rejected'>('pending');
+  const [walletPreviewSubTab, setWalletPreviewSubTab] = React.useState<'overview' | 'lingqian' | 'lingqiantong'>('overview');
   const [applyToast, setApplyToast] = React.useState(false);
   const [copyToast, setCopyToast] = React.useState<string | null>(null);
+  const [saveLibraryOpen, setSaveLibraryOpen] = React.useState(false);
+  const [saveLibraryTitle, setSaveLibraryTitle] = React.useState('');
+  const [saveLibraryToast, setSaveLibraryToast] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (committed.updatedAt !== lastCommittedUpdatedAtRef.current) {
@@ -213,6 +219,9 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const selectComponent = (id: ThemeComponentId, switchPreview?: PreviewScreenTab) => {
     const meta = THEME_COMPONENT_META_MAP[id];
     setSelectedId(id);
+    if (id === 'walletOverviewCard') setWalletPreviewSubTab('overview');
+    else if (id === 'walletLingqianPage') setWalletPreviewSubTab('lingqian');
+    else if (id === 'walletLqtHeader' || id === 'walletLqtCard') setWalletPreviewSubTab('lingqiantong');
     if (meta) {
       setActiveGroup(meta.group);
       const targetTab =
@@ -275,6 +284,33 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
     onUpdateTheme(stamped);
     setApplyToast(true);
     window.setTimeout(() => setApplyToast(false), 2000);
+  };
+
+  const handleSaveCurrentToLibrary = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    if (!onSaveToLibrary) return;
+    const title = saveLibraryTitle.trim() || `我的美化方案 ${new Date().toLocaleDateString()}`;
+    const fullTheme = materializeThemeComponents({
+      ...current,
+      updatedAt: Date.now(),
+    });
+    const item: WorkbenchItem = {
+      id: `wb_theme_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      characterName: '当前美化',
+      title,
+      kind: 'beautify',
+      language: 'theme',
+      content: JSON.stringify(fullTheme, null, 2),
+      themePatch: fullTheme,
+      applied: true,
+      pinned: false,
+      createdAt: Date.now(),
+    };
+    onSaveToLibrary(item);
+    setSaveLibraryTitle('');
+    setSaveLibraryOpen(false);
+    setSaveLibraryToast(`已保存到库「${title}」`);
+    window.setTimeout(() => setSaveLibraryToast(null), 2400);
   };
 
   const handleDiscardDraft = () => {
@@ -374,6 +410,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const chatMusicModalStyle = resolveComponentStyle(current, 'chatMusicModal');
   const chatCallLogModalStyle = resolveComponentStyle(current, 'chatCallLogModal');
   const chatQuickApiStyle = resolveComponentStyle(current, 'chatQuickApiDrawer');
+  const walletOverviewStyle = resolveComponentStyle(current, 'walletOverviewCard');
+  const walletLingqianStyle = resolveComponentStyle(current, 'walletLingqianPage');
+  const walletLqtHeaderStyle = resolveComponentStyle(current, 'walletLqtHeader');
+  const walletLqtCardStyle = resolveComponentStyle(current, 'walletLqtCard');
   const chatPreviewRedPacket = resolveRedPacketCardStyle(
     current,
     specialPreviewStatus === 'done' ? 'opened' : specialPreviewStatus === 'rejected' ? 'rejected' : 'unread'
@@ -395,6 +435,32 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const messageGap = current.messageGapPx ?? 14;
   const confirmAccentHex = toHexColor(current.userBubbleColor, '#0284c7');
   const confirmBtnTextColor = isLightHex(confirmAccentHex) ? '#0f172a' : '#ffffff';
+
+  // 钱包预览配色：跟随当前背景/主题且禁用黄绿高亮色
+  const isYellowOrGreenHex = (hex: string) => {
+    const m = hex.toLowerCase().match(/^#([0-9a-f]{6})$/);
+    if (!m) return false;
+    const n = parseInt(m[1], 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    if (r > 180 && g > 140 && b < 90) return true;
+    if (g > 165 && r < 110 && b < 130) return true;
+    return false;
+  };
+  const walletSafeAccentHex = isYellowOrGreenHex(confirmAccentHex) ? '#475569' : confirmAccentHex;
+  const walletAccentText = isLightHex(walletSafeAccentHex) ? '#0f172a' : '#ffffff';
+  const walletEmblemBg = colorWithAlpha(walletSafeAccentHex, 0.86);
+  const walletPrimaryBtnStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha(walletSafeAccentHex, isLightHex(walletSafeAccentHex) ? 0.88 : 0.84),
+    color: walletAccentText,
+    border: `1px solid ${colorWithAlpha('#ffffff', 0.45)}`,
+  };
+  const walletSecondaryBtnStyle: React.CSSProperties = {
+    backgroundColor: colorWithAlpha('#ffffff', 0.34),
+    color: walletLqtCardStyle.textColor || '#1e293b',
+    border: `1px solid ${colorWithAlpha('#ffffff', 0.58)}`,
+  };
 
   const selectRing = (id: ThemeComponentId) =>
     selectedId === id ? 'ring-2 ring-sky-500 ring-offset-1 ring-offset-transparent' : '';
@@ -1283,6 +1349,253 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {previewTab === 'wallet' && (
+              <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                {/* 预览子页切换：总览 / 零钱 / 零钱通 */}
+                <div className="px-3 pt-2 pb-1 flex items-center justify-center gap-1.5 shrink-0 relative z-20">
+                  {([
+                    { id: 'overview' as const, label: '总览' },
+                    { id: 'lingqian' as const, label: '零钱' },
+                    { id: 'lingqiantong' as const, label: '零钱通' },
+                  ]).map(sub => (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        setWalletPreviewSubTab(sub.id);
+                        if (sub.id === 'overview') selectComponent('walletOverviewCard', 'wallet');
+                        else if (sub.id === 'lingqian') selectComponent('walletLingqianPage', 'wallet');
+                        else selectComponent('walletLqtCard', 'wallet');
+                      }}
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold cursor-pointer transition-all border ${
+                        walletPreviewSubTab === sub.id
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white/70 text-slate-700 border-white/80'
+                      }`}
+                    >
+                      {sub.label}
+                    </button>
+                  ))}
+                </div>
+
+                {walletPreviewSubTab === 'overview' && (
+                  <div className="flex-1 p-3 space-y-2 flex flex-col justify-center">
+                    <div
+                      onClick={() => selectComponent('walletOverviewCard', 'wallet')}
+                      className={`flex items-center justify-between gap-2 cursor-pointer transition-all shadow-sm ${selectRing('walletOverviewCard')}`}
+                      style={{
+                        ...walletOverviewStyle.boxStyle,
+                        color: walletOverviewStyle.textColor,
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div
+                          className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 border border-white/50"
+                          style={{ backgroundColor: walletEmblemBg, color: walletAccentText }}
+                        >
+                          <svg viewBox="0 0 40 40" className="w-[62%] h-[62%]" fill="none">
+                            <circle cx="20" cy="20" r="16" stroke="currentColor" strokeWidth="2.1" opacity="0.9" />
+                            <circle cx="20" cy="20" r="12.2" stroke="currentColor" strokeWidth="1.2" opacity="0.45" />
+                            <path
+                              d="M14.2 12.8L20 20.6L25.8 12.8M14 21.8H26M14 25.8H26M20 20.6V29.4"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            />
+                          </svg>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold leading-tight">零钱</div>
+                          <div className="text-[8.5px] opacity-65">可用余额</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <span className="text-[12px] font-extrabold font-mono">¥ 888.88</span>
+                        <ChevronRight className="w-3 h-3 opacity-50" />
+                      </div>
+                    </div>
+
+                    <div
+                      onClick={() => selectComponent('walletOverviewCard', 'wallet')}
+                      className={`flex items-center justify-between gap-2 cursor-pointer transition-all shadow-sm ${selectRing('walletOverviewCard')}`}
+                      style={{
+                        ...walletOverviewStyle.boxStyle,
+                        color: walletOverviewStyle.textColor,
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div
+                          className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 border border-white/50"
+                          style={{ backgroundColor: walletEmblemBg, color: walletAccentText }}
+                        >
+                          <svg viewBox="0 0 40 40" className="w-[64%] h-[64%]" fill="none">
+                            <rect
+                              x="11"
+                              y="11"
+                              width="18"
+                              height="18"
+                              rx="4"
+                              transform="rotate(45 20 20)"
+                              stroke="currentColor"
+                              strokeWidth="2.1"
+                            />
+                            <path
+                              d="M20 11.5L25.5 20L20 28.5L14.5 20L20 11.5Z"
+                              fill="currentColor"
+                              opacity="0.28"
+                            />
+                            <circle cx="20" cy="20" r="3" fill="currentColor" />
+                            <path
+                              d="M8.5 20C8.5 13.65 13.65 8.5 20 8.5M31.5 20C31.5 26.35 26.35 31.5 20 31.5"
+                              stroke="currentColor"
+                              strokeWidth="1.6"
+                              strokeLinecap="round"
+                              opacity="0.7"
+                            />
+                          </svg>
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold leading-tight">零钱通</div>
+                          <div className="text-[8.5px] opacity-70">七日年化 0.8770%</div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        <span className="text-[12px] font-extrabold font-mono">¥ 1280.50</span>
+                        <ChevronRight className="w-3 h-3 opacity-50" />
+                      </div>
+                    </div>
+
+                    <div
+                      onClick={() => selectComponent('walletOverviewCard', 'wallet')}
+                      className={`flex items-center justify-between gap-2 cursor-pointer transition-all shadow-sm ${selectRing('walletOverviewCard')}`}
+                      style={{
+                        ...walletOverviewStyle.boxStyle,
+                        color: walletOverviewStyle.textColor,
+                      }}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div
+                          className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 border border-white/50"
+                          style={{ backgroundColor: colorWithAlpha('#ffffff', 0.36), color: walletOverviewStyle.textColor }}
+                        >
+                          <ReceiptText className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-bold leading-tight">账单</div>
+                          <div className="text-[8.5px] opacity-65">零钱与零钱通汇总</div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-3 h-3 opacity-50 shrink-0" />
+                    </div>
+                  </div>
+                )}
+
+                {walletPreviewSubTab === 'lingqian' && (
+                  <div
+                    onClick={() => selectComponent('walletLingqianPage', 'wallet')}
+                    className={`flex-1 m-2 mt-1 flex flex-col items-center justify-between cursor-pointer transition-all overflow-hidden ${selectRing('walletLingqianPage')}`}
+                    style={{
+                      ...walletLingqianStyle.surfaceStyle,
+                      borderRadius: `${walletLingqianStyle.config.radiusPx ?? 24}px`,
+                      padding: '10px 14px 14px',
+                      color: walletLingqianStyle.textColor,
+                    }}
+                  >
+                    <div className="w-full flex items-center justify-between text-[10px]">
+                      <ChevronLeft className="w-4 h-4 opacity-70" />
+                      <span className="font-semibold">零钱明细</span>
+                    </div>
+                    <div className="flex flex-col items-center text-center my-2">
+                      <div
+                        className="w-10 h-10 rounded-full flex items-center justify-center shadow-xs border border-white/50"
+                        style={{ backgroundColor: walletEmblemBg, color: walletAccentText }}
+                      >
+                        <svg viewBox="0 0 40 40" className="w-[62%] h-[62%]" fill="none">
+                          <circle cx="20" cy="20" r="16" stroke="currentColor" strokeWidth="2.1" opacity="0.9" />
+                          <circle cx="20" cy="20" r="12.2" stroke="currentColor" strokeWidth="1.2" opacity="0.45" />
+                          <path
+                            d="M14.2 12.8L20 20.6L25.8 12.8M14 21.8H26M14 25.8H26M20 20.6V29.4"
+                            stroke="currentColor"
+                            strokeWidth="2.2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      </div>
+                      <div className="text-[10px] font-semibold mt-2 opacity-80">我的零钱</div>
+                      <div className="text-[22px] font-bold tabular-nums leading-tight mt-0.5">¥ 888.88</div>
+                      <div className="text-[9px] opacity-75 font-semibold mt-1">转入零钱通，能赚又能花 ›</div>
+                    </div>
+                    <div className="w-full max-w-[140px]">
+                      <div
+                        className="h-7 rounded-xl text-[10.5px] font-semibold flex items-center justify-center"
+                        style={walletPrimaryBtnStyle}
+                      >
+                        充值
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {walletPreviewSubTab === 'lingqiantong' && (
+                  <div className="flex-1 flex flex-col min-h-0 m-2 mt-1 rounded-2xl overflow-hidden relative">
+                    <div
+                      onClick={() => selectComponent('walletLqtHeader', 'wallet')}
+                      className={`relative z-10 pb-8 pt-2 px-3 text-center cursor-pointer transition-all ${selectRing('walletLqtHeader')}`}
+                      style={{
+                        ...walletLqtHeaderStyle.surfaceStyle,
+                        borderRadius: '16px 16px 0 0',
+                        color: walletLqtHeaderStyle.textColor || '#1e293b',
+                      }}
+                    >
+                      <div className="flex items-center justify-between text-[10px]">
+                        <ChevronLeft className="w-4 h-4 opacity-80" />
+                        <span className="w-4" />
+                      </div>
+                      <div className="text-[13px] font-bold mt-0.5">零钱通</div>
+                      <div className="text-[8.5px] opacity-75 mt-0.5">资金安全保障中</div>
+                    </div>
+                    <div className="relative z-10 px-2.5 pb-2.5 -mt-5 flex-1 flex items-start">
+                      <div
+                        onClick={e => {
+                          e.stopPropagation();
+                          selectComponent('walletLqtCard', 'wallet');
+                        }}
+                        className={`w-full cursor-pointer shadow-sm space-y-2.5 transition-all ${selectRing('walletLqtCard')}`}
+                        style={{
+                          ...walletLqtCardStyle.boxStyle,
+                          padding: '12px',
+                          color: walletLqtCardStyle.textColor,
+                        }}
+                      >
+                        <div className="text-center">
+                          <div className="text-[8.5px] opacity-70">账户余额</div>
+                          <div className="text-[18px] font-bold tabular-nums leading-tight">¥ 1280.50</div>
+                          <div className="text-[8.5px] opacity-75 font-semibold mt-0.5">资金明细 ›</div>
+                        </div>
+                        <div className="grid grid-cols-2 divide-x divide-white/40 text-center text-[9px]">
+                          <div>
+                            <div className="opacity-65">7日年化收益率</div>
+                            <div className="font-bold mt-0.5">0.8770%</div>
+                          </div>
+                          <div>
+                            <div className="opacity-65">累计收益</div>
+                            <div className="font-bold mt-0.5">¥ 12.64</div>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 text-[10px] font-bold text-center">
+                          <div className="py-1.5 rounded-xl" style={walletSecondaryBtnStyle}>转出</div>
+                          <div className="py-1.5 rounded-xl" style={walletPrimaryBtnStyle}>转入</div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -2347,34 +2660,49 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
       </div>
 
       {/* 底部确认应用栏（独立系统栏，不与 bottomNav 胶囊联动） */}
-      <div className="sticky bottom-0 z-20 px-4 py-3 border-t border-slate-200/80 bg-white/92 backdrop-blur-xl flex items-center justify-between gap-2.5 shrink-0 transition-all">
-        <div className="min-w-0">
-          {applyToast ? (
-            <span className="text-xs font-semibold text-emerald-600 flex items-center gap-1">
-              <Check className="w-3.5 h-3.5" />
+      <div className="sticky bottom-0 z-20 px-3.5 py-3 border-t border-slate-200/80 bg-white/92 backdrop-blur-xl flex items-center justify-between gap-2 shrink-0 transition-all">
+        <div className="min-w-0 flex-1">
+          {saveLibraryToast ? (
+            <span className="text-[11px] font-semibold text-sky-600 flex items-center gap-1 truncate">
+              <Check className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">{saveLibraryToast}</span>
+            </span>
+          ) : applyToast ? (
+            <span className="text-[11px] font-semibold text-slate-700 flex items-center gap-1">
+              <Check className="w-3.5 h-3.5 shrink-0" />
               <span>已应用到全部页面</span>
             </span>
           ) : isDirty ? (
-            <span className="text-xs font-medium text-slate-700">
+            <span className="text-[11px] font-medium text-slate-700">
               有未应用修改
             </span>
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 shrink-0">
+          {onSaveToLibrary && (
+            <button
+              type="button"
+              onClick={() => setSaveLibraryOpen(true)}
+              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1 bg-slate-100 hover:bg-slate-200 text-slate-800 cursor-pointer transition-all"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              <span>保存到库</span>
+            </button>
+          )}
           {isDirty && (
             <button
               type="button"
               onClick={handleDiscardDraft}
-              className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-all"
+              className="min-h-[40px] px-3 py-2 rounded-xl text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer transition-all"
             >
-              放弃修改
+              放弃
             </button>
           )}
           <button
             type="button"
             onClick={handleConfirmApply}
-            className="min-h-[40px] px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
+            className="min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow-sm active:scale-95 transition-all cursor-pointer"
             style={{
               backgroundColor: confirmAccentHex,
               color: confirmBtnTextColor,
@@ -2385,6 +2713,64 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           </button>
         </div>
       </div>
+
+      {/* 保存美化到库弹窗 */}
+      {saveLibraryOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSaveLibraryOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveCurrentToLibrary}
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-xs rounded-3xl bg-white/95 backdrop-blur-xl border border-white shadow-2xl p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5 font-bold text-sm text-slate-900">
+                <BookmarkPlus className="w-4 h-4 text-sky-600" />
+                <span>保存全部美化到库</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSaveLibraryOpen(false)}
+                className="p-1 rounded-full hover:bg-slate-100 text-slate-500 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              将完整保存当前全部页面与独立组件样式（含钱包、红包转账、快捷 API 抽屉、壁纸与字体设置），之后可在「库」中随时一键切换。
+            </p>
+            <input
+              type="text"
+              autoFocus
+              value={saveLibraryTitle}
+              onChange={e => setSaveLibraryTitle(e.target.value)}
+              placeholder={`例如：磨砂半透主题`}
+              className="w-full h-10 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 outline-none focus:border-sky-400 focus:bg-white"
+            />
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setSaveLibraryOpen(false)}
+                className="px-3.5 py-2 rounded-xl text-xs font-medium bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-xl text-xs font-semibold shadow-sm cursor-pointer active:scale-95 transition-all"
+                style={{
+                  backgroundColor: confirmAccentHex,
+                  color: confirmBtnTextColor,
+                }}
+              >
+                确认保存
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };

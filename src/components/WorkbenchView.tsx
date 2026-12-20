@@ -12,9 +12,10 @@ import {
   tryParseThemePatch,
   wrapWorkbenchWidgetHtml,
 } from '../utils/workbench';
-import { resolveThemeBars } from '../utils/themeStyle';
+import { materializeThemeComponents, resolveThemeBars } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { NovelReaderView } from './NovelReaderView';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   state: AppState;
@@ -71,9 +72,9 @@ export const WorkbenchView: React.FC<Props> = ({
     const title = saveThemeName.trim() || newTitle.trim() || `我的美化方案 ${new Date().toLocaleDateString()}`;
     let themeSnapshot: ThemeColors;
     try {
-      themeSnapshot = JSON.parse(JSON.stringify(state.theme)) as ThemeColors;
+      themeSnapshot = JSON.parse(JSON.stringify(materializeThemeComponents(state.theme))) as ThemeColors;
     } catch {
-      themeSnapshot = { ...state.theme };
+      themeSnapshot = materializeThemeComponents(state.theme);
     }
     const created: WorkbenchItem = {
       id: `wb_theme_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -379,7 +380,8 @@ export const WorkbenchView: React.FC<Props> = ({
               <option value="js">互动脚本组件 (JS)</option>
             </select>
           </div>
-          <textarea
+          <ExpandableTextarea
+            modalTitle="编辑组件 / 主题代码"
             rows={4}
             value={newContent}
             onChange={e => setNewContent(e.target.value)}
@@ -390,7 +392,7 @@ export const WorkbenchView: React.FC<Props> = ({
                 ? '.wechat-app-shell { filter: saturate(1.06); }'
                 : '<div style="padding:12px;font-family:sans-serif">我的小组件</div>'
             }
-            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white outline-none focus:border-slate-400 resize-none"
+            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white outline-none focus:border-slate-400"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button

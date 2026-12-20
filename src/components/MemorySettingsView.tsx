@@ -10,6 +10,7 @@ import {
   reinforceMemoryEntry,
 } from '../utils/memory';
 import { resolveThemeBars } from '../utils/themeStyle';
+import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
   state: AppState;
@@ -499,11 +500,12 @@ export const MemorySettingsView: React.FC<Props> = ({
             )}
           </div>
 
-          <textarea
+          <ExpandableTextarea
+            modalTitle={`长期记忆 · ${selectedCharName}`}
             value={newContent}
             onChange={e => setNewContent(e.target.value)}
             placeholder={`填写只属于「${selectedCharName}」的长期记忆、约定或习惯...`}
-            className="w-full p-3 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 resize-none h-20"
+            className="w-full p-3 rounded-xl border border-white/80 bg-white/80 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 h-20"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">

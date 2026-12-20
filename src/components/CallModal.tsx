@@ -13,6 +13,7 @@ import {
   CALL_RINGTONE_LABELS,
   transcribeAudioWithApi,
 } from '../utils/audio';
+import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   generateCallGreeting,
   generateCallVoiceReply,
@@ -1515,7 +1516,9 @@ export const CallModal: React.FC<Props> = ({
                   </button>
                 </div>
               </div>
-              <textarea
+              <ExpandableTextarea
+                modalTitle="视频通话画面提示词"
+                modalTheme="dark"
                 rows={4}
                 value={coverPromptModal.prompt}
                 disabled={Boolean(coverPromptModal.isGenerating)}
@@ -1526,7 +1529,7 @@ export const CallModal: React.FC<Props> = ({
                   );
                 }}
                 placeholder="输入希望绘制的视频通话场景与表情动作提示词..."
-                className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2.5 text-xs text-white placeholder:text-white/45 leading-relaxed outline-none resize-none transition-colors"
+                className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2.5 text-xs text-white placeholder:text-white/45 leading-relaxed outline-none transition-colors"
               />
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
                 {(isNaiConfigured(state.apiConfig)
@@ -1595,7 +1598,9 @@ export const CallModal: React.FC<Props> = ({
                     </button>
                   </div>
                 </div>
-                <textarea
+                <ExpandableTextarea
+                  modalTitle="视频通话负面提示词"
+                  modalTheme="dark"
                   rows={2}
                   value={coverPromptModal.negativePrompt}
                   disabled={Boolean(coverPromptModal.isGenerating)}
@@ -1603,7 +1608,7 @@ export const CallModal: React.FC<Props> = ({
                     setCoverPromptModal(prev => (prev ? { ...prev, negativePrompt: e.target.value } : null))
                   }
                   placeholder="填写不希望出现在画面中的元素（留空则使用模型默认负面词）"
-                  className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2 text-[11px] font-mono text-white placeholder:text-white/45 leading-relaxed outline-none resize-none transition-colors"
+                  className="w-full rounded-2xl border border-white/22 bg-white/10 focus:bg-white/14 focus:border-white/45 px-3.5 py-2 text-[11px] font-mono text-white placeholder:text-white/45 leading-relaxed outline-none transition-colors"
                 />
               </div>
             </div>

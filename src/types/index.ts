@@ -641,7 +641,12 @@ export type ThemeComponentId =
   | 'chatWeatherModal'
   | 'chatMusicModal'
   | 'chatCallLogModal'
-  | 'chatQuickApiDrawer';
+  | 'chatQuickApiDrawer'
+  // 第8张：服务与钱包（总览 / 零钱 / 零钱通）
+  | 'walletOverviewCard'
+  | 'walletLingqianPage'
+  | 'walletLqtHeader'
+  | 'walletLqtCard';
 
 export interface ComponentBoxStyle {
   bgColor?: string;
@@ -701,6 +706,9 @@ export interface WalletTransaction {
     | 'lingqiantong_in'
     | 'lingqiantong_out'
     | 'lingqiantong_yield';
+  paymentSource?: 'wallet' | 'lingqiantong' | 'mixed';
+  paidFromWallet?: number;
+  paidFromLqt?: number;
 }
 
 export interface LingqiantongTransaction {
