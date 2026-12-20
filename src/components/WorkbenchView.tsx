@@ -29,6 +29,7 @@ interface Props {
   onTogglePinWidget: (id: string) => void;
   onReferenceToChat: (item: WorkbenchItem) => void;
   onClose: () => void;
+  isDrawerOpen?: boolean;
   novelReaderOpen?: boolean;
   onSetNovelReaderOpen?: (open: boolean) => void;
   novelReaderLocked?: boolean;
@@ -47,6 +48,7 @@ export const WorkbenchView: React.FC<Props> = ({
   onTogglePinWidget,
   onReferenceToChat,
   onClose,
+  isDrawerOpen = true,
   novelReaderOpen: controlledNovelReaderOpen,
   onSetNovelReaderOpen,
   novelReaderLocked: controlledNovelReaderLocked,
@@ -236,6 +238,7 @@ export const WorkbenchView: React.FC<Props> = ({
     return (
       <NovelReaderView
         apiConfig={state.apiConfig}
+        isActive={isDrawerOpen}
         locked={novelReaderLocked}
         onToggleLock={handleToggleNovelReaderLocked}
         onExitDrawer={onClose}

@@ -3950,16 +3950,24 @@ export default function App() {
         />
       )}
 
-      {/* 未眠首页左向右滑出的「库」抽屉（fixed inset-0 与 API 快捷抽屉一致，左/上/下 0 缝隙贴边延伸） */}
-      {(homeLibraryOpen || homeLibraryDragProgress !== null) && (() => {
+      {/* 未眠首页 / 聊天页左向右滑出的「库」抽屉（锁定时保持挂载在屏外，避免重开白屏闪烁） */}
+      {(homeLibraryOpen || homeLibraryDragProgress !== null || (novelReaderLocked && novelReaderOpen)) && (() => {
+        const isLibVisible = homeLibraryOpen || homeLibraryDragProgress !== null;
         const progress = homeLibraryDragProgress !== null ? homeLibraryDragProgress : homeLibraryOpen ? 1 : 0;
         const isDragging = homeLibraryDragProgress !== null;
         const libDrawerRadius = state.theme.components?.homeLibraryDrawer?.radiusPx ?? 24;
         return (
-          <div className="fixed inset-0 z-[75] flex justify-start overflow-hidden">
+          <div
+            className={`fixed inset-0 z-[75] flex justify-start overflow-hidden ${
+              isLibVisible ? '' : 'pointer-events-none'
+            }`}
+            aria-hidden={!isLibVisible}
+          >
             {/* 右侧半透遮罩，点击收起 */}
             <div
-              className="absolute inset-0 bg-slate-900/35 backdrop-blur-[2px]"
+              className={`absolute inset-0 bg-slate-900/35 ${
+                isLibVisible ? 'backdrop-blur-[2px]' : 'pointer-events-none'
+              }`}
               style={{
                 opacity: progress,
                 transition: isDragging ? 'none' : 'opacity 220ms ease',
@@ -3968,7 +3976,9 @@ export default function App() {
             />
             {/* 左侧延伸滑出的库面板（左/上/下边缘完全零缝隙） */}
             <div
-              className="relative z-10 h-full w-[88vw] max-w-[360px] m-0 p-0 shadow-2xl overflow-hidden flex flex-col"
+              className={`relative z-10 h-full w-[88vw] max-w-[360px] m-0 p-0 shadow-2xl overflow-hidden flex flex-col ${
+                isLibVisible ? '' : 'pointer-events-none'
+              }`}
               style={{
                 top: 0,
                 left: 0,
@@ -3978,6 +3988,7 @@ export default function App() {
                 borderTopRightRadius: `${libDrawerRadius}px`,
                 borderBottomRightRadius: `${libDrawerRadius}px`,
                 transform: `translate3d(${(progress - 1) * 100}%, 0, 0)`,
+                willChange: 'transform',
                 transition: isDragging ? 'none' : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
               onTouchStart={e => handleHomeLibraryTouchStart(e, 'close')}
@@ -3990,6 +4001,7 @@ export default function App() {
             >
               <WorkbenchView
                 state={state}
+                isDrawerOpen={homeLibraryOpen}
                 onApplyTheme={th => {
                   const stamped: ThemeColors = {
                     ...materializeThemeComponents(th),

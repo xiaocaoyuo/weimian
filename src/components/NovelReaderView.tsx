@@ -28,6 +28,7 @@ import {
 interface Props {
   apiConfig: ApiConfig;
   onClose: () => void;
+  isActive?: boolean;
   locked?: boolean;
   onToggleLock?: () => void;
   onExitDrawer?: () => void;
@@ -232,6 +233,7 @@ function paginateParagraphRange(
 export const NovelReaderView: React.FC<Props> = ({
   apiConfig,
   onClose,
+  isActive = true,
   locked = false,
   onToggleLock,
   onExitDrawer,
@@ -347,13 +349,13 @@ export const NovelReaderView: React.FC<Props> = ({
     sounds.stopSpeaking();
   }, []);
 
-  useBackHandler(longPressParaIdx !== null, () => {
+  useBackHandler(isActive && longPressParaIdx !== null, () => {
     setLongPressParaIdx(null);
   }, 98);
-  useBackHandler(Boolean(activeBook) && panel !== 'none', () => {
+  useBackHandler(isActive && Boolean(activeBook) && panel !== 'none', () => {
     setPanel('none');
   }, 96);
-  useBackHandler(Boolean(activeBook), () => {
+  useBackHandler(isActive && Boolean(activeBook), () => {
     stopReadingAloud();
     setPanel('none');
     setLongPressParaIdx(null);
@@ -368,7 +370,7 @@ export const NovelReaderView: React.FC<Props> = ({
       setActiveBook(null);
     }
   }, 94);
-  useBackHandler(!activeBook, () => {
+  useBackHandler(isActive && !activeBook, () => {
     onClose();
   }, 92);
 
@@ -1389,6 +1391,24 @@ export const NovelReaderView: React.FC<Props> = ({
       setChromeVisible(prev => !prev);
     }
   };
+
+  // 冷启动恢复锁定书籍时，直接使用阅读器背景色，避免闪白屏
+  if (!activeBook && loading && locked) {
+    let hasLastBook = false;
+    try {
+      hasLastBook = Boolean(localStorage.getItem(LAST_BOOK_STORAGE_KEY));
+    } catch {
+      hasLastBook = false;
+    }
+    if (hasLastBook) {
+      return (
+        <div
+          className="flex flex-col h-full w-full relative"
+          style={{ backgroundColor: settings.bgColor || '#1f242d' }}
+        />
+      );
+    }
+  }
 
   // ==================== 书架视图 ====================
   if (!activeBook) {

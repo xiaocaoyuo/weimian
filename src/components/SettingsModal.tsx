@@ -13,8 +13,6 @@ import { WorkbenchView } from './WorkbenchView';
 import { SamplingPresetView } from './SamplingPresetView';
 import { PromptOrganizerView } from './PromptOrganizerView';
 import { ConsoleLogView } from './ConsoleLogView';
-import { EdgeSwipeBack } from './EdgeSwipeBack';
-import { dispatchBackStepOnly } from '../utils/backNav';
 
 export type SettingsTab =
   | 'character'
@@ -150,14 +148,7 @@ export const SettingsModal: React.FC<Props> = ({
         )}
 
         <div className="relative z-10 flex-1 flex flex-col h-full overflow-hidden">
-          <EdgeSwipeBack
-            enabled
-            onBack={() => {
-              if (!dispatchBackStepOnly()) {
-                onClose();
-              }
-            }}
-          >
+          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
             {tab === 'character' && (
               <CharacterCardView
                 character={activeChar}
@@ -304,7 +295,7 @@ export const SettingsModal: React.FC<Props> = ({
             )}
 
             {tab === 'console' && <ConsoleLogView onClose={onClose} />}
-          </EdgeSwipeBack>
+          </div>
         </div>
       </div>
     </div>

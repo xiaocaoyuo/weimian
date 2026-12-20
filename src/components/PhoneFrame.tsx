@@ -2,7 +2,6 @@ import React from 'react';
 import { ThemeColors, WorkbenchItem } from '../types';
 import { Volume2, VolumeX, Smartphone, Maximize2, Minimize2, ChevronDown, ChevronUp, X } from 'lucide-react';
 import { sounds } from '../utils/audio';
-import { EdgeSwipeBack } from './EdgeSwipeBack';
 import { sanitizeWorkbenchCss, wrapWorkbenchWidgetHtml } from '../utils/workbench';
 import { resolveThemeBars } from '../utils/themeStyle';
 
@@ -25,8 +24,6 @@ export const PhoneFrame: React.FC<Props> = ({
   theme,
   isBezelMode,
   onToggleBezel,
-  onSwipeBack,
-  canSwipeBack = false,
   appliedWorkbenchCss,
   topOverlayNode,
   callOverlayNode,
@@ -227,12 +224,9 @@ export const PhoneFrame: React.FC<Props> = ({
               </div>
             )}
 
-            <EdgeSwipeBack
-              enabled={Boolean(canSwipeBack && onSwipeBack)}
-              onBack={() => onSwipeBack?.()}
-            >
+            <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
               {children}
-            </EdgeSwipeBack>
+            </div>
 
             {callOverlayNode}
           </div>
