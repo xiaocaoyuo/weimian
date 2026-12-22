@@ -25,6 +25,9 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
     const all = getLogs();
     return { total: all.length, errors: all.filter(l => l.level === 'error').length };
   });
+  const [notifPerm, setNotifPerm] = React.useState<NotificationPermission | 'unsupported'>(() =>
+    typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+  );
 
   React.useEffect(() => {
     setDraftUser({ ...userProfile });
@@ -405,24 +408,57 @@ export const MeScreen: React.FC<Props> = ({ state, onUpdateUserProfile, onUpdate
               </button>
             </div>
             {state.apiConfig.enableProactiveMessage && (
-              <div className="flex items-center justify-between gap-2 pl-10 text-[11px]" style={{ color: theme.subtitleColor }}>
-                <span className="whitespace-nowrap shrink-0">时间间隔</span>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <input
-                    type="number"
-                    min={1}
-                    max={1440}
-                    step={1}
-                    value={state.apiConfig.proactiveIntervalMinutes || 15}
-                    onChange={e =>
-                      onUpdateApiConfig({
-                        proactiveIntervalMinutes: Math.max(1, Math.min(1440, Number(e.target.value) || 1)),
-                      })
-                    }
-                    className="w-18 px-2 py-1 rounded-xl border border-white/75 bg-white/75 text-xs font-mono text-center text-slate-800 outline-none focus:border-emerald-500"
-                  />
-                  <span className="whitespace-nowrap">分钟</span>
+              <div className="space-y-2 pl-10 text-[11px]" style={{ color: theme.subtitleColor }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="whitespace-nowrap shrink-0">时间间隔</span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <input
+                      type="number"
+                      min={1}
+                      max={1440}
+                      step={1}
+                      value={state.apiConfig.proactiveIntervalMinutes || 15}
+                      onChange={e =>
+                        onUpdateApiConfig({
+                          proactiveIntervalMinutes: Math.max(1, Math.min(1440, Number(e.target.value) || 1)),
+                        })
+                      }
+                      className="w-18 px-2 py-1 rounded-xl border border-white/75 bg-white/75 text-xs font-mono text-center text-slate-800 outline-none focus:border-emerald-500"
+                    />
+                    <span className="whitespace-nowrap">分钟</span>
+                  </div>
                 </div>
+                {notifPerm !== 'unsupported' && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="whitespace-nowrap shrink-0">本机通知栏</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                          void Notification.requestPermission()
+                            .then(res => {
+                              setNotifPerm(res);
+                              if (res === 'granted') {
+                                try {
+                                  new Notification('未眠通知已开启', { body: '角色主动发消息时会从这里提醒你' });
+                                } catch {
+                                  // ignore
+                                }
+                              }
+                            })
+                            .catch(() => {});
+                        }
+                      }}
+                      className="px-2.5 py-1 rounded-xl border border-white/75 bg-white/75 text-[11px] font-medium text-slate-700 cursor-pointer hover:bg-white"
+                    >
+                      {notifPerm === 'granted'
+                        ? '已授权'
+                        : notifPerm === 'denied'
+                          ? '已在系统关闭'
+                          : '开启系统通知'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

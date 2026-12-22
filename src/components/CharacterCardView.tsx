@@ -489,6 +489,8 @@ export const CharacterCardView: React.FC<Props> = ({
           chatDisplayMode: (wm.chatDisplayMode || json.chatDisplayMode || formData.chatDisplayMode) as CharacterCard['chatDisplayMode'],
           showThoughtChain: typeof wm.showThoughtChain === 'boolean' ? wm.showThoughtChain : typeof json.showThoughtChain === 'boolean' ? json.showThoughtChain : formData.showThoughtChain,
           enableAmap: typeof wm.enableAmap === 'boolean' ? wm.enableAmap : typeof json.enableAmap === 'boolean' ? json.enableAmap : formData.enableAmap,
+          autoPostMoments: typeof wm.autoPostMoments === 'boolean' ? wm.autoPostMoments : typeof json.autoPostMoments === 'boolean' ? json.autoPostMoments : formData.autoPostMoments,
+          autoMomentIntervalMinutes: typeof wm.autoMomentIntervalMinutes === 'number' ? wm.autoMomentIntervalMinutes : typeof json.autoMomentIntervalMinutes === 'number' ? json.autoMomentIntervalMinutes : formData.autoMomentIntervalMinutes,
           jailbreakPrompt: typeof wm.jailbreakPrompt === 'string' ? wm.jailbreakPrompt : typeof json.jailbreakPrompt === 'string' ? json.jailbreakPrompt : formData.jailbreakPrompt,
         };
 
@@ -1005,12 +1007,7 @@ export const CharacterCardView: React.FC<Props> = ({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2 min-w-0">
                     <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-slate-800">地图行程与导航接入</div>
-                      <div className="text-[10px] text-slate-500 leading-snug">
-                        开启后，角色可在聊天中安排出行攻略、推荐地点与导航卡片
-                      </div>
-                    </div>
+                    <div className="text-xs font-semibold text-slate-800 truncate">地图行程与导航接入</div>
                   </div>
                   <button
                     type="button"
@@ -1031,6 +1028,55 @@ export const CharacterCardView: React.FC<Props> = ({
                     />
                   </button>
                 </div>
+              </div>
+
+              {/* 自动发朋友圈开关 */}
+              <div className="p-3 rounded-2xl bg-sky-50/75 border border-sky-200/80 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Camera className="w-4 h-4 text-sky-600 shrink-0" />
+                    <div className="text-xs font-semibold text-slate-800 truncate">自动发朋友圈</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFormData(prev => ({
+                        ...prev,
+                        autoPostMoments: !prev.autoPostMoments,
+                        autoMomentIntervalMinutes: prev.autoMomentIntervalMinutes || 180,
+                      }))
+                    }
+                    className={`w-10 h-5.5 rounded-full transition-colors p-0.5 cursor-pointer border shrink-0 ${
+                      formData.autoPostMoments
+                        ? 'bg-sky-600 border-sky-600'
+                        : 'bg-slate-200 border-slate-300'
+                    }`}
+                    aria-label="开关自动发朋友圈"
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-white shadow transition-transform ${
+                        formData.autoPostMoments ? 'translate-x-4.5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+                {formData.autoPostMoments && (
+                  <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-sky-200/60">
+                    <span className="text-[11px] text-slate-600">间隔（分钟）</span>
+                    <input
+                      type="number"
+                      min={15}
+                      max={1440}
+                      value={formData.autoMomentIntervalMinutes ?? 180}
+                      onChange={e => {
+                        const raw = parseInt(e.target.value, 10);
+                        const clamped = Number.isFinite(raw) ? Math.min(1440, Math.max(15, raw)) : 180;
+                        setFormData(prev => ({ ...prev, autoMomentIntervalMinutes: clamped }));
+                      }}
+                      className="w-20 px-2.5 py-1 rounded-lg bg-white border border-sky-200 text-xs text-slate-800 text-center outline-none focus:border-sky-500"
+                    />
+                  </div>
+                )}
               </div>
 
               {wbSyncTip && <div className="text-[11px] text-emerald-700 font-medium">{wbSyncTip}</div>}

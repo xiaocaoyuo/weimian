@@ -35,6 +35,7 @@ import {
 import { copyTextToClipboard, saveExportFile, showAppToast } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
 import { ChatQuickApiDrawer } from './ChatQuickApiDrawer';
+import { ChatSearchModal } from './ChatSearchModal';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -292,6 +293,10 @@ export const ChatScreen: React.FC<Props> = ({
   const [pattedAvatarAnim, setPattedAvatarAnim] = React.useState(false);
   const [pendingTransferModalMsg, setPendingTransferModalMsg] = React.useState<Message | null>(null);
   const [visibleMsgLimit, setVisibleMsgLimit] = React.useState(50);
+  const [searchModalOpen, setSearchModalOpen] = React.useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = React.useState<string | null>(null);
+  const msgNodeRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = React.useRef<number | null>(null);
   const [translatingMsgIds, setTranslatingMsgIds] = React.useState<Record<string, boolean>>({});
   const [imagePromptModal, setImagePromptModal] = React.useState<{
     prompt: string;
@@ -397,7 +402,33 @@ export const ChatScreen: React.FC<Props> = ({
     setMenuState(null);
     setMultiSelectMode(false);
     setSelectedMsgIds(new Set());
+    setSearchModalOpen(false);
+    setHighlightedMsgId(null);
   }, [character.id]);
+
+  const handleJumpToMessage = React.useCallback(
+    (msgId: string) => {
+      const idx = characterMessages.findIndex(m => m.id === msgId);
+      if (idx === -1) return;
+      const neededLimit = characterMessages.length - idx + 6;
+      if (neededLimit > visibleMsgLimit) {
+        setVisibleMsgLimit(neededLimit);
+      }
+      setSearchModalOpen(false);
+      window.setTimeout(() => {
+        const el = msgNodeRefs.current[msgId];
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setHighlightedMsgId(msgId);
+        if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedMsgId(prev => (prev === msgId ? null : prev));
+        }, 1800);
+      }, 90);
+    },
+    [characterMessages, visibleMsgLimit]
+  );
 
   // 手机端弹出软键盘时自动收起“+”工具箱与表情抽屉（若当前聚焦就在抽屉内输入框或快捷API面板内，则绝不收起）
   const maxViewportHRef = React.useRef<number>(typeof window !== 'undefined' ? window.innerHeight : 800);
@@ -662,7 +693,7 @@ export const ChatScreen: React.FC<Props> = ({
           characterId: character.id,
           sender: 'character',
           type: 'text',
-          content: imageRequest.caption ? `我想给你看看「${imageRequest.caption}」，先确认一下画面描述吧~` : '画面提示词已经准备好了，确认或修改后就能生成发给你~',
+          content: imageRequest.caption ? `给你看看「${imageRequest.caption}」~` : '拍好啦，给你看看~',
           thoughtContent,
           timestamp: now + 5,
         });
@@ -2637,6 +2668,15 @@ export const ChatScreen: React.FC<Props> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setSearchModalOpen(true)}
+            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
+            style={headerStyle.pillButtonStyle}
+            title="查找聊天记录"
+          >
+            <Search className="w-4 h-4 stroke-[1.8]" />
+          </button>
+          <button
+            type="button"
             onClick={() => handlePromptProactive(false)}
             className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
             style={headerStyle.pillButtonStyle}
@@ -2917,9 +2957,14 @@ export const ChatScreen: React.FC<Props> = ({
               <React.Fragment key={msg.id}>
                 {timeDividerNode}
                 <div
-                  className={`relative w-full transition-colors ${isUser ? 'pl-6' : ''} ${
+                  ref={el => {
+                    msgNodeRefs.current[msg.id] = el;
+                  }}
+                  className={`relative w-full transition-all duration-300 ${isUser ? 'pl-6' : ''} ${
                     multiSelectMode ? 'flex items-start gap-2.5 cursor-pointer rounded-2xl px-1.5 py-1' : ''
-                  } ${multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''}`}
+                  } ${multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''} ${
+                    highlightedMsgId === msg.id ? 'bg-sky-400/20 ring-2 ring-sky-400/70 rounded-2xl px-1.5 py-1' : ''
+                  }`}
                   onClick={e => {
                     e.stopPropagation();
                     if (multiSelectMode) {
@@ -3099,13 +3144,18 @@ export const ChatScreen: React.FC<Props> = ({
             <React.Fragment key={msg.id}>
               {timeDividerNode}
               <div
+                ref={el => {
+                  msgNodeRefs.current[msg.id] = el;
+                }}
                 onClick={() => {
                   if (multiSelectMode) toggleMultiSelectMsg(msg.id);
                 }}
-                className={`flex items-start gap-2 relative group ${
+                className={`flex items-start gap-2 relative group transition-all duration-300 ${
                   isUser ? 'flex-row-reverse' : 'flex-row'
                 } ${multiSelectMode ? 'cursor-pointer rounded-2xl px-1 py-0.5' : ''} ${
                   multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''
+                } ${
+                  highlightedMsgId === msg.id ? 'bg-sky-400/20 ring-2 ring-sky-400/70 rounded-2xl px-1.5 py-1' : ''
                 }`}
               >
               {multiSelectMode && (
@@ -5846,6 +5896,17 @@ export const ChatScreen: React.FC<Props> = ({
           onOpenApiSettings={onOpenApiSettings}
         />
       )}
+      {/* 聊天记录搜索（关键词/日期定位） */}
+      <ChatSearchModal
+        open={searchModalOpen}
+        title={`查找「${character.name}」的聊天记录`}
+        messages={characterMessages}
+        resolveSenderName={m =>
+          m.sender === 'user' ? userName : m.sender === 'system' ? '系统' : character.name || 'TA'
+        }
+        onJumpToMessage={handleJumpToMessage}
+        onClose={() => setSearchModalOpen(false)}
+      />
     </div>
   );
 };

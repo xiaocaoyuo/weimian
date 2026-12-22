@@ -1,14 +1,14 @@
 import React from 'react';
 import { createPortal } from 'react-dom';
 import {
-  AppState, Message, MessageQuote, CharacterCard, GroupChat, WorkbenchItem
+  AppState, Message, MessageQuote, CharacterCard, GroupChat, WorkbenchItem, ApiConfig
 } from '../types';
 import {
   Send, Plus, Image as ImageIcon, Smile, Mic, MessageSquarePlus,
   Users, ChevronLeft, Bookmark, Copy, Trash2, Reply, Star, RefreshCw,
   AlertCircle, Volume2, RotateCcw, CheckCircle2, FileText, Square,
   Loader2, X, Music, Wrench, Paperclip, Brain, ChevronDown, ChevronUp, Play, History, Languages, BookOpen,
-  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun, Download
+  MapPin, Navigation, CheckSquare, Check, ExternalLink, Search, CloudSun, Download, Phone, Video
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import {
@@ -30,6 +30,9 @@ import {
 } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile, showAppToast } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
+import { ChatQuickApiDrawer } from './ChatQuickApiDrawer';
+import { ChatSearchModal } from './ChatSearchModal';
+import { GroupCallModal } from './GroupCallModal';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -82,6 +85,12 @@ interface Props {
   onAddCustomMeme?: (keyword: string, imageUrl: string) => void;
   onDeleteCustomMeme?: (id: string) => void;
   onUpdateLastUserLocation?: (loc: NonNullable<AppState['lastUserLocation']>) => void;
+  onUpdateApiConfig?: (next: ApiConfig | Partial<ApiConfig>) => void;
+  onOpenApiSettings?: () => void;
+  onLibraryTouchStart?: (e: React.TouchEvent) => void;
+  onLibraryTouchMove?: (e: React.TouchEvent) => void;
+  onLibraryTouchEnd?: (e: React.TouchEvent) => void;
+  onLibraryTouchCancel?: () => void;
 }
 
 function formatChatDividerTime(ts: number): string {
@@ -128,6 +137,12 @@ export const GroupChatScreen: React.FC<Props> = ({
   onAddCustomMeme,
   onDeleteCustomMeme,
   onUpdateLastUserLocation,
+  onUpdateApiConfig,
+  onOpenApiSettings,
+  onLibraryTouchStart,
+  onLibraryTouchMove,
+  onLibraryTouchEnd,
+  onLibraryTouchCancel,
 }) => {
   const { characters, messages, theme, userProfile } = state;
   const userName = userProfile?.name || '我';
@@ -149,16 +164,58 @@ export const GroupChatScreen: React.FC<Props> = ({
     [messages, group.id]
   );
   const [visibleMsgLimit, setVisibleMsgLimit] = React.useState(50);
+  const [searchModalOpen, setSearchModalOpen] = React.useState(false);
+  const [highlightedMsgId, setHighlightedMsgId] = React.useState<string | null>(null);
+  const msgNodeRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
+  const highlightTimerRef = React.useRef<number | null>(null);
+  const [groupCallState, setGroupCallState] = React.useState<{ type: 'voice' | 'video' } | null>(null);
   const displayedMessages = React.useMemo(
     () => groupMessages.slice(-visibleMsgLimit),
     [groupMessages, visibleMsgLimit]
   );
   const hiddenOlderCount = Math.max(0, groupMessages.length - displayedMessages.length);
 
+  const handleJumpToMessage = React.useCallback(
+    (msgId: string) => {
+      const idx = groupMessages.findIndex(m => m.id === msgId);
+      if (idx === -1) return;
+      const neededLimit = groupMessages.length - idx + 6;
+      if (neededLimit > visibleMsgLimit) {
+        setVisibleMsgLimit(neededLimit);
+      }
+      setSearchModalOpen(false);
+      window.setTimeout(() => {
+        const el = msgNodeRefs.current[msgId];
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        setHighlightedMsgId(msgId);
+        if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = window.setTimeout(() => {
+          setHighlightedMsgId(prev => (prev === msgId ? null : prev));
+        }, 1800);
+      }, 90);
+    },
+    [groupMessages, visibleMsgLimit]
+  );
+
   const [inputText, setInputText] = React.useState('');
   const [typingMember, setTypingMember] = React.useState<CharacterCard | null>(null);
   const [toolboxOpen, setToolboxOpen] = React.useState(false);
   const [emojiDrawerOpen, setEmojiDrawerOpen] = React.useState(false);
+  const [quickApiDrawerOpen, setQuickApiDrawerOpen] = React.useState(false);
+  const [quickApiDragX, setQuickApiDragX] = React.useState(0);
+  const [quickApiDragging, setQuickApiDragging] = React.useState(false);
+  const quickApiSwipeRef = React.useRef<{
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastTime: number;
+    vx: number;
+    active: boolean;
+    locked: boolean;
+    drawerW: number;
+  } | null>(null);
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
   const memeKeywordInputRef = React.useRef<HTMLInputElement | null>(null);
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
@@ -1644,6 +1701,15 @@ export const GroupChatScreen: React.FC<Props> = ({
         <div className="flex items-center gap-1.5">
           <button
             type="button"
+            onClick={() => setSearchModalOpen(true)}
+            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
+            style={headerStyle.pillButtonStyle}
+            title="查找群聊记录"
+          >
+            <Search className="w-4 h-4 stroke-[1.8]" />
+          </button>
+          <button
+            type="button"
             onClick={() => handlePromptGroupChatter(false)}
             disabled={Boolean(typingMember) || members.length === 0}
             className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer disabled:opacity-45 hover:opacity-80"
@@ -1685,6 +1751,102 @@ export const GroupChatScreen: React.FC<Props> = ({
           setActiveMenuMsgId(null);
           setEmojiDrawerOpen(false);
           setToolboxOpen(false);
+        }}
+        onTouchStart={e => {
+          if (quickApiDrawerOpen || multiSelectMode || activeMenuMsgId) return;
+          if (e.touches.length !== 1) return;
+          const target = e.target as HTMLElement | null;
+          if (target?.closest?.('input, textarea, select, button, a, audio, video, pre, [contenteditable="true"], [data-ui-component="chatToolboxPanel"]')) {
+            return;
+          }
+          const t = e.touches[0];
+          const drawerW = Math.min(360, Math.round(window.innerWidth * 0.88));
+          if (onLibraryTouchStart) {
+            onLibraryTouchStart(e);
+          }
+          quickApiSwipeRef.current = {
+            startX: t.clientX,
+            startY: t.clientY,
+            lastX: t.clientX,
+            lastTime: performance.now(),
+            vx: 0,
+            active: false,
+            locked: false,
+            drawerW,
+          };
+        }}
+        onTouchMove={e => {
+          const st = quickApiSwipeRef.current;
+          if (e.touches.length !== 1) return;
+          const t = e.touches[0];
+          if (!st || st.locked) {
+            onLibraryTouchMove?.(e);
+            return;
+          }
+          const dx = t.clientX - st.startX;
+          const dy = t.clientY - st.startY;
+          if (!st.active) {
+            if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+              st.locked = true;
+              onLibraryTouchCancel?.();
+              return;
+            }
+            if (dx > 16 && Math.abs(dx) > Math.abs(dy) * 1.3 && onLibraryTouchMove) {
+              st.locked = true;
+              if (longPressTimerRef.current) {
+                clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              onLibraryTouchMove(e);
+              return;
+            }
+            if (onUpdateApiConfig && dx < -16 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+              st.active = true;
+              onLibraryTouchCancel?.();
+              if (longPressTimerRef.current) {
+                clearTimeout(longPressTimerRef.current);
+                longPressTimerRef.current = null;
+              }
+              setQuickApiDragging(true);
+            } else {
+              return;
+            }
+          }
+          const now = performance.now();
+          const dt = Math.max(1, now - st.lastTime);
+          st.vx = (t.clientX - st.lastX) / dt;
+          st.lastX = t.clientX;
+          st.lastTime = now;
+          const offset = Math.max(0, Math.min(st.drawerW, st.drawerW + dx));
+          setQuickApiDragX(offset);
+        }}
+        onTouchEnd={e => {
+          const st = quickApiSwipeRef.current;
+          quickApiSwipeRef.current = null;
+          if (!st?.active) {
+            onLibraryTouchEnd?.(e);
+            return;
+          }
+          onLibraryTouchCancel?.();
+          const endX = e.changedTouches[0]?.clientX ?? st.lastX;
+          const dx = endX - st.startX;
+          setQuickApiDragging(false);
+          if (dx < -64 || st.vx < -0.32) {
+            setQuickApiDragX(0);
+            setEmojiDrawerOpen(false);
+            setToolboxOpen(false);
+            setQuickApiDrawerOpen(true);
+          } else {
+            setQuickApiDragX(st.drawerW);
+          }
+        }}
+        onTouchCancel={() => {
+          const st = quickApiSwipeRef.current;
+          quickApiSwipeRef.current = null;
+          onLibraryTouchCancel?.();
+          if (!st?.active) return;
+          setQuickApiDragging(false);
+          setQuickApiDragX(st.drawerW);
         }}
         className="flex-1 overflow-y-auto flex flex-col relative"
         style={{
@@ -1838,9 +2000,14 @@ export const GroupChatScreen: React.FC<Props> = ({
               <React.Fragment key={msg.id}>
                 {timeDividerNode}
                 <div
-                  className={`relative w-full transition-colors ${isUser ? 'pl-6' : ''} ${
+                  ref={el => {
+                    msgNodeRefs.current[msg.id] = el;
+                  }}
+                  className={`relative w-full transition-all duration-300 ${isUser ? 'pl-6' : ''} ${
                     multiSelectMode ? 'flex items-start gap-2.5 cursor-pointer rounded-2xl px-1.5 py-1' : ''
-                  } ${multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''}`}
+                  } ${multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''} ${
+                    highlightedMsgId === msg.id ? 'bg-sky-400/20 ring-2 ring-sky-400/70 rounded-2xl px-1.5 py-1' : ''
+                  }`}
                   onClick={e => {
                     e.stopPropagation();
                     if (multiSelectMode) {
@@ -2009,13 +2176,18 @@ export const GroupChatScreen: React.FC<Props> = ({
             <React.Fragment key={msg.id}>
               {timeDividerNode}
               <div
+                ref={el => {
+                  msgNodeRefs.current[msg.id] = el;
+                }}
                 onClick={() => {
                   if (multiSelectMode) toggleMultiSelectMsg(msg.id);
                 }}
-                className={`flex items-start gap-2 relative group ${
+                className={`flex items-start gap-2 relative group transition-all duration-300 ${
                   isUser ? 'flex-row-reverse' : 'flex-row'
                 } ${multiSelectMode ? 'cursor-pointer rounded-2xl px-1 py-0.5' : ''} ${
                   multiSelectMode && isMsgSelected ? 'bg-sky-500/10 ring-1 ring-sky-400/50' : ''
+                } ${
+                  highlightedMsgId === msg.id ? 'bg-sky-400/20 ring-2 ring-sky-400/70 rounded-2xl px-1.5 py-1' : ''
                 }`}
               >
                 {multiSelectMode && (
@@ -3427,6 +3599,36 @@ export const GroupChatScreen: React.FC<Props> = ({
               type="button"
               onClick={() => {
                 setToolboxOpen(false);
+                if (members.length === 0) return;
+                setGroupCallState({ type: 'voice' });
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <Phone className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>语音通话</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                if (members.length === 0) return;
+                setGroupCallState({ type: 'video' });
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <Video className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>视频通话</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
                 onOpenMusic?.();
               }}
               className="flex flex-col items-center gap-1.5 group cursor-pointer"
@@ -4166,6 +4368,70 @@ export const GroupChatScreen: React.FC<Props> = ({
           </div>,
           document.body
         )}
+
+      {/* 群聊右->左滑动拉出的快捷 API 与模型切换面板 */}
+      {onUpdateApiConfig && (
+        <ChatQuickApiDrawer
+          open={quickApiDrawerOpen}
+          dragOffsetX={quickApiDragX}
+          isDraggingOpen={quickApiDragging}
+          apiConfig={state.apiConfig}
+          theme={theme}
+          onUpdateApiConfig={onUpdateApiConfig}
+          onClose={() => {
+            setQuickApiDrawerOpen(false);
+            setQuickApiDragging(false);
+          }}
+          onOpenApiSettings={onOpenApiSettings}
+        />
+      )}
+      {/* 群聊记录搜索（关键词/日期定位） */}
+      <ChatSearchModal
+        open={searchModalOpen}
+        title={`查找「${group.name}」的聊天记录`}
+        messages={groupMessages}
+        resolveSenderName={m => {
+          if (m.sender === 'user') return userName;
+          if (m.sender === 'system') return '系统';
+          const c = characters.find(x => x.id === (m.senderCharacterId || m.characterId));
+          return c?.name || m.senderName || '群友';
+        }}
+        onJumpToMessage={handleJumpToMessage}
+        onClose={() => setSearchModalOpen(false)}
+      />
+
+      {/* 群聊语音/视频通话（视频背景直接用成员头像，不生图） */}
+      {groupCallState && (
+        <GroupCallModal
+          open={Boolean(groupCallState)}
+          type={groupCallState.type}
+          state={state}
+          group={group}
+          members={members}
+          groupMessages={groupMessages}
+          onHangUp={(durationSeconds, transcript) => {
+            const label = groupCallState.type === 'video' ? '群视频通话' : '群语音通话';
+            const mm = String(Math.floor(durationSeconds / 60)).padStart(2, '0');
+            const ss = String(durationSeconds % 60).padStart(2, '0');
+            const summary = `${label}已结束 ${mm}:${ss}`;
+            const logMsg: Message = {
+              id: `gcall_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              groupId: group.id,
+              characterId: members[0]?.id || group.id,
+              sender: 'system',
+              type: 'call_log',
+              content: summary,
+              timestamp: Date.now(),
+              callType: groupCallState.type,
+              callDurationSeconds: durationSeconds,
+              callTranscript: transcript,
+            };
+            onUpdateMessages(prev => [...prev, logMsg]);
+            onUpdateGroupSnippet(group.id, `[${label}]`);
+          }}
+          onClose={() => setGroupCallState(null)}
+        />
+      )}
     </div>
   );
 };

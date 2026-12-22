@@ -65,8 +65,12 @@ export interface CharacterCard {
   lastMessage?: string;
   lastMessageTime?: number;
   enableAmap?: boolean; // 是否允许该角色接入高德地图规划行程与导航
+  autoPostMoments?: boolean; // 是否开启自动发朋友圈（角色拥有自己的生活日常）
+  autoMomentIntervalMinutes?: number; // 自动发朋友圈平均间隔（分钟，默认180）
+  autoMomentLastAt?: number; // 上次自动发朋友圈时间戳
   jailbreakPrompt?: string; // 角色专属破限指令（可与全局破限同时生效）
   autoSummaryLastMsgTs?: number; // 自动总结进长期记忆的最后消息时间戳
+  autoSummaryChunkCount?: number; // 已按上下文窗口分块总结的消息总数
   hiddenOnHome?: boolean; // 在未眠首页临时隐藏，不删角色也不清空记录；发收新消息后自动恢复显示
 }
 

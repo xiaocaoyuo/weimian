@@ -99,12 +99,48 @@ export default function App() {
       return false;
     }
   });
+  const [coWriteLocked, setCoWriteLocked] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_cowrite_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [coWriteOpen, setCoWriteOpen] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_cowrite_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
   const toggleNovelReaderLocked = React.useCallback(() => {
     setNovelReaderLocked(prev => {
       const next = !prev;
       try {
-        if (next) localStorage.setItem('weimian_novel_reader_locked', '1');
-        else localStorage.removeItem('weimian_novel_reader_locked');
+        if (next) {
+          localStorage.setItem('weimian_novel_reader_locked', '1');
+          localStorage.removeItem('weimian_cowrite_locked');
+          setCoWriteLocked(false);
+        } else {
+          localStorage.removeItem('weimian_novel_reader_locked');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toggleCoWriteLocked = React.useCallback(() => {
+    setCoWriteLocked(prev => {
+      const next = !prev;
+      try {
+        if (next) {
+          localStorage.setItem('weimian_cowrite_locked', '1');
+          localStorage.removeItem('weimian_novel_reader_locked');
+          setNovelReaderLocked(false);
+        } else {
+          localStorage.removeItem('weimian_cowrite_locked');
+        }
       } catch {
         // ignore storage errors
       }
@@ -116,7 +152,10 @@ export default function App() {
     if (!novelReaderLocked) {
       setNovelReaderOpen(false);
     }
-  }, [novelReaderLocked]);
+    if (!coWriteLocked) {
+      setCoWriteOpen(false);
+    }
+  }, [novelReaderLocked, coWriteLocked]);
   const [homeLibraryDragProgress, setHomeLibraryDragProgress] = React.useState<number | null>(null);
   const homeLibrarySwipeRef = React.useRef<{
     startX: number;
@@ -129,15 +168,6 @@ export default function App() {
   const [quotedWorkbenchItem, setQuotedWorkbenchItem] = React.useState<WorkbenchItem | null>(null);
   const [storageWarning, setStorageWarning] = React.useState(false);
   const [appToast, setAppToast] = React.useState<string | null>(null);
-  const [proactiveBanner, setProactiveBanner] = React.useState<{
-    charId: string;
-    charName: string;
-    avatarUrl?: string;
-    avatarText: string;
-    avatarColor: string;
-    preview: string;
-    nonce: number;
-  } | null>(null);
   const idbHydratedRef = React.useRef(false);
   const [pendingReplyCounts, setPendingReplyCounts] = React.useState<Record<string, number>>({});
   const pendingReplyCountsRef = React.useRef(pendingReplyCounts);
@@ -171,7 +201,6 @@ export default function App() {
 
   const openCharacterChatById = React.useCallback((charId: string) => {
     if (!charId) return;
-    setProactiveBanner(null);
     setState(prev => ({
       ...prev,
       activeCharacterId: charId,
@@ -238,12 +267,6 @@ export default function App() {
       if (timer) window.clearTimeout(timer);
     };
   }, []);
-
-  React.useEffect(() => {
-    if (!proactiveBanner) return;
-    const t = window.setTimeout(() => setProactiveBanner(null), 5500);
-    return () => window.clearTimeout(t);
-  }, [proactiveBanner?.nonce]);
 
   // 从大容量 IndexedDB 异步恢复完整记录（支持 10GB+），并向系统申请持久化存储防自动清理
   React.useEffect(() => {
@@ -676,50 +699,68 @@ export default function App() {
         }));
 
         const charDisplay = targetChar.name || 'TA';
-        setProactiveBanner({
-          charId: targetChar.id,
-          charName: charDisplay,
-          avatarUrl: targetChar.avatarUrl,
-          avatarText: targetChar.avatarText || charDisplay[0] || 'TA',
-          avatarColor: targetChar.avatarColor || '#5B8DEF',
-          preview: snippet,
-          nonce: msgNow,
-        });
+        const notifTitle = `${charDisplay}给你发来一条消息`;
+        let systemNotifShown = false;
+
+        // 1) 若打包的 APK 原生壳注入了系统通知桥接，优先调起本机系统通知栏
         try {
-          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            const notifTitle = `${charDisplay}给你发来一条消息`;
-            const notifOptions: NotificationOptions = {
-              body: snippet,
-              tag: `weimian_proactive_${targetChar.id}`,
-              icon: targetChar.avatarUrl || '/app-logo.png',
-              data: { charId: targetChar.id },
-            };
-            const showViaSw =
-              typeof navigator !== 'undefined' &&
-              'serviceWorker' in navigator &&
-              navigator.serviceWorker.controller;
-            if (showViaSw) {
-              void navigator.serviceWorker.ready
-                .then(reg => reg.showNotification(notifTitle, notifOptions))
-                .catch(() => {
-                  const n = new Notification(notifTitle, notifOptions);
-                  n.onclick = () => {
-                    window.focus();
-                    openCharacterChatById(targetChar.id);
-                    n.close();
-                  };
-                });
-            } else {
-              const n = new Notification(notifTitle, notifOptions);
-              n.onclick = () => {
-                window.focus();
-                openCharacterChatById(targetChar.id);
-                n.close();
-              };
-            }
+          const w = window as unknown as {
+            AndroidBridge?: { showNotification?: (t: string, b: string, id?: string) => void };
+            WeimianNative?: { notify?: (t: string, b: string, id?: string) => void };
+          };
+          if (typeof w.AndroidBridge?.showNotification === 'function') {
+            w.AndroidBridge.showNotification(notifTitle, snippet, targetChar.id);
+            systemNotifShown = true;
+          } else if (typeof w.WeimianNative?.notify === 'function') {
+            w.WeimianNative.notify(notifTitle, snippet, targetChar.id);
+            systemNotifShown = true;
           }
         } catch {
-          // ignore notification failure
+          // ignore native bridge failure
+        }
+
+        // 2) 使用浏览器/WebView 的系统 Notification API（不再重复弹应用内顶栏）
+        if (!systemNotifShown) {
+          try {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              const notifOptions: NotificationOptions = {
+                body: snippet,
+                tag: `weimian_proactive_${targetChar.id}`,
+                icon: targetChar.avatarUrl || '/app-logo.png',
+                data: { charId: targetChar.id },
+              };
+              const showViaSw =
+                typeof navigator !== 'undefined' &&
+                'serviceWorker' in navigator &&
+                Boolean(navigator.serviceWorker.controller);
+              if (showViaSw) {
+                await navigator.serviceWorker.ready
+                  .then(reg => reg.showNotification(notifTitle, notifOptions))
+                  .then(() => {
+                    systemNotifShown = true;
+                  })
+                  .catch(() => {
+                    const n = new Notification(notifTitle, notifOptions);
+                    n.onclick = () => {
+                      window.focus();
+                      openCharacterChatById(targetChar.id);
+                      n.close();
+                    };
+                    systemNotifShown = true;
+                  });
+              } else {
+                const n = new Notification(notifTitle, notifOptions);
+                n.onclick = () => {
+                  window.focus();
+                  openCharacterChatById(targetChar.id);
+                  n.close();
+                };
+                systemNotifShown = true;
+              }
+            }
+          } catch {
+            // ignore notification failure
+          }
         }
 
         if (parsed.moment) {
@@ -974,7 +1015,7 @@ export default function App() {
           characterId: targetChar.id,
           sender: 'character',
           type: 'text',
-          content: imageRequest.caption ? `我想给你看看「${imageRequest.caption}」，先确认一下画面描述吧~` : '画面提示词已经准备好了，确认或修改后就能生成发给你~',
+          content: imageRequest.caption ? `给你看看「${imageRequest.caption}」~` : '拍好啦，给你看看~',
           thoughtContent,
           timestamp: now + 5,
         });
@@ -1243,7 +1284,13 @@ export default function App() {
               ...prev,
               memories: [sumRes.memory, ...prev.memories],
               characters: prev.characters.map(c =>
-                c.id === targetId ? { ...c, autoSummaryLastMsgTs: sumRes.newLastMsgTs } : c
+                c.id === targetId
+                  ? {
+                      ...c,
+                      autoSummaryLastMsgTs: sumRes.newLastMsgTs,
+                      autoSummaryChunkCount: sumRes.newSummarizedCount,
+                    }
+                  : c
               ),
             }));
           })
@@ -3045,6 +3092,107 @@ export default function App() {
     return newPostId;
   };
 
+  // 自动发朋友圈后台调度：每个开启了「自动发朋友圈」的角色按自己的生活节奏独立发动态
+  const autoMomentInFlightRef = React.useRef(false);
+  const handleCharacterPostMomentRef = React.useRef(handleCharacterPostMomentFromChat);
+  handleCharacterPostMomentRef.current = handleCharacterPostMomentFromChat;
+
+  React.useEffect(() => {
+    const STORAGE_KEY = 'weimian_auto_moment_due_v1';
+    const loadDueMap = (): Record<string, number> => {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch {
+        return {};
+      }
+    };
+    const saveDueMap = (map: Record<string, number>) => {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(map));
+      } catch {
+        // ignore storage errors
+      }
+    };
+    const pickNextDue = (intervalMin: number, fromTs: number) => {
+      const baseMs = Math.min(1440, Math.max(15, intervalMin || 180)) * 60 * 1000;
+      const factor = 0.65 + Math.random() * 0.7; // 65% ~ 135% 随机波动
+      return fromTs + Math.round(baseMs * factor);
+    };
+
+    const tickAutoMoments = async () => {
+      if (autoMomentInFlightRef.current) return;
+      const snapshot = stateRef.current;
+      const eligible = (snapshot.characters || []).filter(c => Boolean(c.autoPostMoments));
+      if (eligible.length === 0) return;
+
+      const now = Date.now();
+      const dueMap = loadDueMap();
+      let dirty = false;
+      let target: CharacterCard | null = null;
+
+      for (const c of eligible) {
+        if (!dueMap[c.id]) {
+          // 首次开启：安排一个较近的随机起点或正常间隔，避免一打开瞬间全部刷屏
+          const baseMin = Math.min(1440, Math.max(15, c.autoMomentIntervalMinutes || 180));
+          const initialDelayMs = Math.max(
+            2 * 60 * 1000,
+            Math.round(baseMin * 60 * 1000 * (0.25 + Math.random() * 0.45))
+          );
+          dueMap[c.id] = now + initialDelayMs;
+          dirty = true;
+          continue;
+        }
+        if (now >= dueMap[c.id] && !target) {
+          target = c;
+        }
+      }
+
+      if (dirty) saveDueMap(dueMap);
+      if (!target) return;
+
+      autoMomentInFlightRef.current = true;
+      // 先推进下一次排期，防止并发或接口失败引发高频重试
+      dueMap[target.id] = pickNextDue(target.autoMomentIntervalMinutes || 180, now);
+      saveDueMap(dueMap);
+
+      try {
+        const res = await generateMomentPostContent(stateRef.current, target, { skipImage: true });
+        if (res.text && res.text.trim()) {
+          await handleCharacterPostMomentRef.current(
+            target,
+            res.text.trim(),
+            res.imagePrompt || undefined
+          );
+          setState(prev => ({
+            ...prev,
+            characters: prev.characters.map(c =>
+              c.id === target!.id ? { ...c, autoMomentLastAt: Date.now() } : c
+            ),
+          }));
+        }
+      } catch {
+        // ignore transient auto moment error
+      } finally {
+        autoMomentInFlightRef.current = false;
+      }
+    };
+
+    const timerId = window.setInterval(() => {
+      void tickAutoMoments();
+    }, 30_000);
+    const warmupId = window.setTimeout(() => {
+      void tickAutoMoments();
+    }, 8_000);
+
+    return () => {
+      window.clearInterval(timerId);
+      window.clearTimeout(warmupId);
+    };
+  }, [state.characters.filter(c => c.autoPostMoments).map(c => `${c.id}:${c.autoMomentIntervalMinutes || 180}`).join(',')]);
+
   const handleAttachMomentImage = (postId: string, imageUrl: string) => {
     if (!postId || !imageUrl) return;
     setState(prev => ({
@@ -3630,6 +3778,15 @@ export default function App() {
                 onAddCustomMeme={handleAddCustomMeme}
                 onDeleteCustomMeme={handleDeleteCustomMeme}
                 onUpdateLastUserLocation={handleUpdateLastUserLocation}
+                onUpdateApiConfig={handleUpdateApiConfig}
+                onOpenApiSettings={() => setActiveSettingsTab('api')}
+                onLibraryTouchStart={e => handleHomeLibraryTouchStart(e, 'open')}
+                onLibraryTouchMove={handleHomeLibraryTouchMove}
+                onLibraryTouchEnd={handleHomeLibraryTouchEnd}
+                onLibraryTouchCancel={() => {
+                  homeLibrarySwipeRef.current = null;
+                  setHomeLibraryDragProgress(null);
+                }}
               />
             ) : (
               <ChatScreen
@@ -3951,7 +4108,7 @@ export default function App() {
       )}
 
       {/* 未眠首页 / 聊天页左向右滑出的「库」抽屉（锁定时保持挂载在屏外，避免重开白屏闪烁） */}
-      {(homeLibraryOpen || homeLibraryDragProgress !== null || (novelReaderLocked && novelReaderOpen)) && (() => {
+      {(homeLibraryOpen || homeLibraryDragProgress !== null || (novelReaderLocked && novelReaderOpen) || (coWriteLocked && coWriteOpen)) && (() => {
         const isLibVisible = homeLibraryOpen || homeLibraryDragProgress !== null;
         const progress = homeLibraryDragProgress !== null ? homeLibraryDragProgress : homeLibraryOpen ? 1 : 0;
         const isDragging = homeLibraryDragProgress !== null;
@@ -4072,6 +4229,10 @@ export default function App() {
                 onSetNovelReaderOpen={setNovelReaderOpen}
                 novelReaderLocked={novelReaderLocked}
                 onToggleNovelReaderLocked={toggleNovelReaderLocked}
+                coWriteOpen={coWriteOpen}
+                onSetCoWriteOpen={setCoWriteOpen}
+                coWriteLocked={coWriteLocked}
+                onToggleCoWriteLocked={toggleCoWriteLocked}
               />
             </div>
           </div>
@@ -4169,46 +4330,6 @@ export default function App() {
         />
       )}
     </PhoneFrame>
-    {proactiveBanner && (
-      <button
-        type="button"
-        onClick={() => {
-          const cid = proactiveBanner.charId;
-          setProactiveBanner(null);
-          setState(prev => ({
-            ...prev,
-            activeCharacterId: cid,
-            characters: prev.characters.map(c =>
-              c.id === cid ? { ...c, hiddenOnHome: false } : c
-            ),
-          }));
-          setActiveSettingsTab(null);
-          setWechatTab('chat');
-          setActiveChatView('chat');
-        }}
-        className="fixed top-3 left-1/2 -translate-x-1/2 z-[210] w-[92vw] max-w-[388px] px-3.5 py-2.5 rounded-2xl bg-white/95 backdrop-blur-xl shadow-2xl border border-slate-200/80 flex items-center gap-2.5 text-left animate-pop-in cursor-pointer"
-      >
-        <div
-          className="w-9 h-9 rounded-xl flex items-center justify-center text-white text-xs font-bold shrink-0 overflow-hidden shadow-xs"
-          style={{ backgroundColor: proactiveBanner.avatarColor }}
-        >
-          {proactiveBanner.avatarUrl ? (
-            <img src={proactiveBanner.avatarUrl} alt={proactiveBanner.charName} className="w-full h-full object-cover" />
-          ) : (
-            proactiveBanner.avatarText
-          )}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-bold text-slate-900 truncate">
-            {proactiveBanner.charName}给你发来一条消息
-          </div>
-          <div className="text-[11px] text-slate-500 truncate mt-0.5">
-            {proactiveBanner.preview}
-          </div>
-        </div>
-        <span className="text-[10px] font-medium text-sky-600 shrink-0">查看</span>
-      </button>
-    )}
     {appToast && (
       <div className="pointer-events-none fixed top-14 left-1/2 -translate-x-1/2 z-[200] max-w-[88vw] sm:max-w-[380px] px-3.5 py-2 rounded-2xl bg-slate-900/90 text-white text-[12px] font-medium shadow-lg backdrop-blur-md text-center animate-pop-in">
         {appToast}

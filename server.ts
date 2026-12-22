@@ -3201,43 +3201,67 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     const chinaToday = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
     try {
-      // 1) 如果填写了高德 Key，优先查高德实时天气 + 预报
+      // 1) 如果填写了高德 Key，优先查高德实时天气 + 预报（必要时先解析城市 adcode 提高命中率）
       if (amapKey) {
         try {
-          const [liveRes, allRes] = await Promise.all([
-            fetch(
-              `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(rawCity)}&extensions=base`
-            ),
-            fetch(
-              `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(rawCity)}&extensions=all`
-            ),
-          ]);
-          const liveJson = (await liveRes.json().catch(() => ({}))) as {
-            status?: string;
-            lives?: Array<{
-              city?: string;
-              weather?: string;
-              temperature?: string;
-              humidity?: string;
-              winddirection?: string;
-              windpower?: string;
-            }>;
-          };
-          const allJson = (await allRes.json().catch(() => ({}))) as {
-            status?: string;
-            forecasts?: Array<{
-              city?: string;
-              casts?: Array<{
-                date?: string;
-                dayweather?: string;
-                nightweather?: string;
-                daytemp?: string;
-                nighttemp?: string;
+          const fetchAmapWeatherByCity = async (cityParam: string) => {
+            const [liveRes, allRes] = await Promise.all([
+              fetch(
+                `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(cityParam)}&extensions=base`
+              ),
+              fetch(
+                `https://restapi.amap.com/v3/weather/weatherInfo?key=${encodeURIComponent(amapKey)}&city=${encodeURIComponent(cityParam)}&extensions=all`
+              ),
+            ]);
+            const liveJson = (await liveRes.json().catch(() => ({}))) as {
+              status?: string;
+              info?: string;
+              infocode?: string;
+              lives?: Array<{
+                city?: string;
+                weather?: string;
+                temperature?: string;
+                humidity?: string;
+                winddirection?: string;
+                windpower?: string;
               }>;
-            }>;
+            };
+            const allJson = (await allRes.json().catch(() => ({}))) as {
+              status?: string;
+              forecasts?: Array<{
+                city?: string;
+                casts?: Array<{
+                  date?: string;
+                  dayweather?: string;
+                  nightweather?: string;
+                  daytemp?: string;
+                  nighttemp?: string;
+                }>;
+              }>;
+            };
+            return {
+              liveJson,
+              live: liveJson.status === '1' ? liveJson.lives?.[0] : undefined,
+              casts: allJson.status === '1' ? allJson.forecasts?.[0]?.casts || [] : [],
+            };
           };
-          const live = liveJson.status === '1' ? liveJson.lives?.[0] : undefined;
-          const casts = allJson.status === '1' ? allJson.forecasts?.[0]?.casts || [] : [];
+
+          let weatherRes = await fetchAmapWeatherByCity(rawCity);
+          if (!weatherRes.live && weatherRes.liveJson.status === '1') {
+            const distRes = await fetch(
+              `https://restapi.amap.com/v3/config/district?key=${encodeURIComponent(amapKey)}&keywords=${encodeURIComponent(cleanCityQuery)}&subdistrict=0`
+            );
+            const distJson = (await distRes.json().catch(() => ({}))) as {
+              status?: string;
+              districts?: Array<{ adcode?: string; name?: string }>;
+            };
+            const adcode = distJson.status === '1' ? distJson.districts?.[0]?.adcode : undefined;
+            if (adcode) {
+              weatherRes = await fetchAmapWeatherByCity(adcode);
+            }
+          }
+
+          const { live, casts, liveJson } = weatherRes;
           if (live && live.temperature !== undefined) {
             const forecast = casts.slice(0, 3).map(c => ({
               date: String(c.date || ''),
@@ -3265,8 +3289,11 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
               },
             });
           }
-        } catch {
-          // fall through to Tencent Weather
+          console.warn(
+            `[Amap] weather fallback for "${rawCity}": status=${liveJson.status || 'unknown'} info=${liveJson.info || 'empty'} infocode=${liveJson.infocode || ''}`
+          );
+        } catch (err) {
+          console.warn(`[Amap] weather request error for "${rawCity}":`, err instanceof Error ? err.message : String(err));
         }
       }
 

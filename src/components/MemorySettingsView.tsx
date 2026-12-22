@@ -466,8 +466,10 @@ export const MemorySettingsView: React.FC<Props> = ({
 
           <div className="pt-2 border-t border-white/60 flex items-center justify-between">
             <div>
-              <div className="text-xs font-medium text-slate-700">旧长聊自动压缩成摘要</div>
-              <div className="text-[11px] text-slate-400">自动总结并保存进长期记忆</div>
+              <div className="text-xs font-medium text-slate-700">旧长聊自动分块总结</div>
+              <div className="text-[11px] text-slate-400">
+                每满 {state.apiConfig.contextWindowSize} 条自动总结成 1 条长期记忆
+              </div>
             </div>
             <label className="relative inline-flex items-center cursor-pointer">
               <input

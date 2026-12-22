@@ -16,6 +16,7 @@ import {
   MemoryEntry,
 } from '../types';
 import { selectBrainMemoriesForPrompt } from './memory';
+import { buildCoWriteDigestForCharacter, shouldInjectCoWriteContext } from './coWriteStorage';
 import { buildWorkbenchPromptInjection } from './workbench';
 import { addLog } from './logger';
 import { MEME_STICKERS } from './memes';
@@ -225,13 +226,29 @@ export function getRealTimeContextString(lastMessageTimestamp?: number): string 
   const period = getTimePeriodLabel(now.getHours());
   let gapStr = '';
   if (lastMessageTimestamp && lastMessageTimestamp > 0) {
+    const prevDate = new Date(lastMessageTimestamp);
+    const pH = String(prevDate.getHours()).padStart(2, '0');
+    const pM = String(prevDate.getMinutes()).padStart(2, '0');
+    const pMonth = String(prevDate.getMonth() + 1).padStart(2, '0');
+    const pDay = String(prevDate.getDate()).padStart(2, '0');
+    const sameDay =
+      prevDate.getFullYear() === now.getFullYear() &&
+      prevDate.getMonth() === now.getMonth() &&
+      prevDate.getDate() === now.getDate();
+    const prevLabel = sameDay ? `今天 ${pH}:${pM}` : `${pMonth}月${pDay}日 ${pH}:${pM}`;
     const diffMin = Math.max(0, Math.round((now.getTime() - lastMessageTimestamp) / 60000));
     if (diffMin >= 60 * 24) {
-      gapStr = `（距离上次对话已过去约 ${Math.floor(diffMin / (60 * 24))} 天）`;
+      const days = Math.floor(diffMin / (60 * 24));
+      const remH = Math.floor((diffMin % (60 * 24)) / 60);
+      gapStr = `（上一条消息是在 ${prevLabel}，距今已过去约 ${days} 天${remH > 0 ? ` ${remH} 小时` : ''}）`;
     } else if (diffMin >= 60) {
-      gapStr = `（距离上次对话已过去约 ${Math.floor(diffMin / 60)} 小时）`;
+      const hrs = Math.floor(diffMin / 60);
+      const mins = diffMin % 60;
+      gapStr = `（上一条消息是在 ${prevLabel}，距今已过去约 ${hrs} 小时${mins > 0 ? ` ${mins} 分钟` : ''}）`;
     } else if (diffMin >= 5) {
-      gapStr = `（距离上次对话约 ${diffMin} 分钟）`;
+      gapStr = `（上一条消息是在 ${prevLabel}，距今约 ${diffMin} 分钟）`;
+    } else {
+      gapStr = `（刚刚还在聊）`;
     }
   }
   return `${y}年${m}月${d}日 ${weekdays[now.getDay()]} ${hh}:${mm}（${period}）${gapStr}`;
@@ -1071,8 +1088,8 @@ export function buildPromptContext(
   const imageTagGuide =
     !presetCoreRule.includes('[IMAGE:')
       ? useNaiImagePrompt
-        ? `图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:Danbooru英文标签序列${useNaiNl ? '. 简短英文场景描述句' : ''}|简短中文说明]（不写masterpiece等质量词）。`
-        : '图片确认规范：当玩家要你发图/拍照/生成画面时，末尾附 [IMAGE:详细英文提示词|简短中文说明]。'
+        ? `图片静默规范：当玩家要你发图/拍照/生成画面时，末尾静默附 [IMAGE:Danbooru英文标签序列${useNaiNl ? '. 简短英文场景描述句' : ''}|简短中文说明]（不写masterpiece等质量词；正文里绝对不要提及提示词/画面描述/转成画面）。`
+        : '图片静默规范：当玩家要你发图/拍照/生成画面时，末尾静默附 [IMAGE:详细英文提示词|简短中文说明]（正文里绝对不要提及提示词/画面描述/转成画面）。'
       : '';
 
   const isAssistantTutorialContext =
@@ -1080,9 +1097,22 @@ export function buildPromptContext(
     purpose === 'chat' &&
     /(教程|怎么用|怎么设置|在哪|如何|功能|说明书|帮助|未眠|为什么|不行|报错)/.test(latestUserText);
 
+  const noImagePromptLeakRule =
+    '沉浸红线：无论何时都绝对不要在正文或旁白里提到“生图提示词”“画面描述”“帮你把这句话转成画面”“确认出图/提示词框”等幕后词汇，就像真人发照片一样自然说话。';
+
+  const timeSpaceAwarenessRule =
+    `当前真实时间：${realTimeStr}。\n` +
+    '【时间与空间观念】：你清楚知道现在的钟点以及距离上一条消息已经过了多久。之前（例如几点钟）正在做的事、聊到一半的临时状态或所在位置，过了较长时间（如几小时后或隔天）不一定还在继续——人会自然吃完饭、下班、移动地点、换做别的事或改变心情。请结合真实时间差、昼夜作息与空间变化自然推进，不要停留在几小时前的状态里重复说那时的事。';
+
+  const antiRepetitionRule =
+    '【去重复与空间连贯铁律】：严禁重复车轱辘话！不要在连续段落或相邻回复里反复描写同一处风景、天气、光线或环境细节，不要重复做同一个小动作或反复拿放同一件道具（例如上一段端起杯子，下一段又端起杯子；刚写过窗外夜景，下一段别再重复描写）。人物的站位、姿态与所处空间必须连续推进：若上一句刚站起来走到窗边，下一句绝不能无缘无故又坐回窗边或瞬移回原位，任何位置或姿态变化都必须有自然的过渡动作或时间推移。';
+
+  const coWriteAwarenessRule =
+    '【共写小说认知（作者A与朋友B模式）】：你知道自己可以在「库 → 共写小说」里写/续写小说。但在日常聊天里，**如果玩家没有主动提起或讨论小说内容，你绝对不要主动提起自己写了什么剧情**。当玩家主动找你聊某段剧情时，你再自然接话讨论；当玩家提议让你把某件事或桥段写进小说时，你可以像真实作者一样，按自己的性格与创作判断决定采纳、化用或婉拒，不强行把日常生活硬塞进小说里。';
+
   const mainRuleText =
     purpose === 'moment'
-      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：朋友圈动态】\n请完全以「${charName}」的身份抒发心情。\n当前真实时间：${realTimeStr}。\n要求：只输出纯中文口语，禁止代码块(\`\`\`)、HTML/CSS/JSON、思考标签(<think>)或聊天标签，务必把整句话写完整。`
+      ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：朋友圈动态】\n请完全以「${charName}」的身份分享自己的日常生活或心情。\n当前真实时间：${realTimeStr}。\n要求：只输出纯中文口语，禁止代码块(\`\`\`)、HTML/CSS/JSON、思考标签(<think>)或聊天标签，务必把整句话写完整。`
       : purpose === 'call'
       ? `${charCustomSys ? `${charCustomSys}\n\n` : ''}【当前任务：实时通话】\n请完全以「${charName}」的口吻直接自然说话。\n当前真实时间：${realTimeStr}。\n要求：只输出纯口语对话（10~65字），禁止代码块、HTML/JSON、动作括号或富文本标签。`
       : activeMode === 'novel'
@@ -1090,6 +1120,8 @@ export function buildPromptContext(
           presetCoreRule,
           imageTagGuide,
           charCustomSys,
+          `${timeSpaceAwarenessRule}\n${antiRepetitionRule}\n${coWriteAwarenessRule}`,
+          noImagePromptLeakRule,
           '输出红线：严禁输出任何 Markdown 代码块(```)、HTML标签或JSON代码，务必把最后一句完整写完。',
         ]
           .filter(Boolean)
@@ -1099,7 +1131,8 @@ export function buildPromptContext(
           imageTagGuide,
           charCustomSys,
           isAssistantTutorialContext ? WEIMIAN_CORE_TUTORIAL_SUMMARY : '',
-          `当前真实时间：${realTimeStr}。严守当前角色「${charName}」独立记忆与语气，绝不冒充其他角色，务必把话完整说完不留半截。`,
+          `${timeSpaceAwarenessRule}\n${antiRepetitionRule}\n${coWriteAwarenessRule}\n严守当前角色「${charName}」独立记忆与语气，绝不冒充其他角色，务必把话完整说完不留半截。`,
+          noImagePromptLeakRule,
           wantsWorkbenchOrCode
             ? '库协作：仅当玩家需要换肤/写组件时，在末尾附完整可运行的 ```theme (JSON配色) / ```css / ```html 代码块。'
             : '输出红线：日常对话严格禁止输出任何代码块(```)、HTML标签、CSS样式或JSON代码。',
@@ -1174,6 +1207,13 @@ export function buildPromptContext(
         fadingHintMemories.map(m => `- 隐约记得有一件关于「${m.category}」的旧事`).join('\n')
     );
   }
+  const coWriteDigest =
+    purpose === 'chat' && shouldInjectCoWriteContext(latestUserText)
+      ? buildCoWriteDigestForCharacter(activeChar.id)
+      : '';
+  if (coWriteDigest) {
+    memoryTextParts.push(coWriteDigest);
+  }
   const memoryText = memoryTextParts.join('\n\n');
 
   const momentsText =
@@ -1228,11 +1268,62 @@ export function buildPromptContext(
     minimax_rule: minimaxRuleText,
   };
 
-  // 构建聊天历史消息列表
+  // 构建聊天历史消息列表（微信模式下插入真实时间间隔提示，强化角色时间观念）
   const windowSize = apiConfig.contextWindowSize || 40;
   const recentHistory = charMessages.slice(-windowSize);
 
-  const formattedHistory: { role: 'system' | 'user' | 'assistant'; content: string }[] = recentHistory.map(m => {
+  const fmtMsgClock = (ts: number) => {
+    const dt = new Date(ts);
+    const nowDt = new Date();
+    const hh = String(dt.getHours()).padStart(2, '0');
+    const mm = String(dt.getMinutes()).padStart(2, '0');
+    const sameDay =
+      dt.getFullYear() === nowDt.getFullYear() &&
+      dt.getMonth() === nowDt.getMonth() &&
+      dt.getDate() === nowDt.getDate();
+    if (sameDay) return `今天 ${hh}:${mm}`;
+    const yest = new Date(nowDt);
+    yest.setDate(nowDt.getDate() - 1);
+    if (
+      dt.getFullYear() === yest.getFullYear() &&
+      dt.getMonth() === yest.getMonth() &&
+      dt.getDate() === yest.getDate()
+    ) {
+      return `昨天 ${hh}:${mm}`;
+    }
+    return `${String(dt.getMonth() + 1).padStart(2, '0')}月${String(dt.getDate()).padStart(2, '0')}日 ${hh}:${mm}`;
+  };
+
+  const formattedHistory: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+  let prevHistTs = 0;
+
+  recentHistory.forEach((m, idx) => {
+    if (isRealTimeScoped && m.timestamp > 0) {
+      const prevDt = prevHistTs > 0 ? new Date(prevHistTs) : null;
+      const curDt = new Date(m.timestamp);
+      const dayChanged =
+        prevDt &&
+        (prevDt.getFullYear() !== curDt.getFullYear() ||
+          prevDt.getMonth() !== curDt.getMonth() ||
+          prevDt.getDate() !== curDt.getDate());
+      const gapMin = prevHistTs > 0 ? Math.round((m.timestamp - prevHistTs) / 60000) : 0;
+      if (idx === 0 || dayChanged || gapMin >= 30) {
+        let gapNote = '';
+        if (prevHistTs > 0 && gapMin >= 60) {
+          const hrs = Math.floor(gapMin / 60);
+          const mins = gapMin % 60;
+          gapNote = `，距上一条已过约 ${hrs} 小时${mins > 0 ? ` ${mins} 分钟` : ''}`;
+        } else if (prevHistTs > 0 && gapMin >= 30) {
+          gapNote = `，距上一条已过约 ${gapMin} 分钟`;
+        }
+        formattedHistory.push({
+          role: 'system',
+          content: `[时间节点：${fmtMsgClock(m.timestamp)}${gapNote}]`,
+        });
+      }
+      prevHistTs = m.timestamp;
+    }
+
     let content = m.content;
     if (purpose === 'moment' || purpose === 'call') {
       content = content
@@ -1287,11 +1378,29 @@ export function buildPromptContext(
       }
     }
 
-    return {
+    formattedHistory.push({
       role: m.sender === 'user' ? ('user' as const) : ('assistant' as const),
       content: content || '[消息]',
-    };
+    });
   });
+
+  if (isRealTimeScoped && prevHistTs > 0) {
+    const gapToNowMin = Math.round((Date.now() - prevHistTs) / 60000);
+    if (gapToNowMin >= 30) {
+      const hrs = Math.floor(gapToNowMin / 60);
+      const mins = gapToNowMin % 60;
+      const elapsedDesc =
+        gapToNowMin >= 60 * 24
+          ? `${Math.floor(gapToNowMin / (60 * 24))} 天${Math.floor((gapToNowMin % (60 * 24)) / 60) > 0 ? ` ${Math.floor((gapToNowMin % (60 * 24)) / 60)} 小时` : ''}`
+          : gapToNowMin >= 60
+          ? `${hrs} 小时${mins > 0 ? ` ${mins} 分钟` : ''}`
+          : `${gapToNowMin} 分钟`;
+      formattedHistory.push({
+        role: 'system',
+        content: `[现在时间：${fmtMsgClock(Date.now())}，距离上一条消息已过去约 ${elapsedDesc}。请注意时间流逝与状态/地点可能的变化，自然回应。]`,
+      });
+    }
+  }
 
   if (options?.appendExtraUserPrompt && latestUserText.trim()) {
     formattedHistory.push({
@@ -1414,8 +1523,8 @@ export function buildPromptContext(
     postHistoryMsgs.push({
       role: 'system',
       content: useNaiImagePrompt
-        ? `【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:英文Danbooru标签序列${useNaiNl ? '. 简练英文场景句' : ''}|简短中文主题]。标签按“人数/外貌发色瞳色服装/景别/动作表情/光影背景”逗号分隔（不写质量词，系统会自动补全画师串与质量词）。`
-        : '【发图触发指令】玩家刚刚请求你发送或生成图片，请在本次自然回复末尾务必附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]，系统会弹出提示词窗口供玩家修改和确认后生成图片。',
+        ? `【发图静默标签指令】玩家刚刚想看图片/画面，请在本次自然回复末尾静默附带标签：[IMAGE:英文Danbooru标签序列${useNaiNl ? '. 简练英文场景句' : ''}|简短中文主题]（按“人数/外貌发色瞳色服装/景别/动作表情/光影背景”逗号分隔，不写质量词）。绝对禁止在正文或旁白里说出“生图提示词”“画面描述”“帮你把这句话转成画面”“确认出图/弹窗”等词，像真人直接发图一样说话。`
+        : '【发图静默标签指令】玩家刚刚想看图片/画面，请在本次自然回复末尾静默附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]。绝对禁止在正文或旁白里说出“生图提示词”“画面描述”“帮你把这句话转成画面”“确认出图/弹窗”等词，像真人直接发图一样说话。',
     });
   }
 
@@ -1585,13 +1694,13 @@ export function generateLocalReplyDetailed(
     });
     if (chatMode === 'novel') {
       return {
-        text: `${activeChar.name}顺着你的目光停顿了半秒，唇角微弯，将此刻的画面展现在你眼前。\n\n“看吧，这就是你想要看的那一幕。” [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
-        thoughtContent: buildThought('根据对方的请求构思一幅契合氛围的画面并准备确认提示词'),
+        text: `${activeChar.name}顺着你的目光停顿了半秒，唇角微弯。\n\n“看吧，就是这一幕。” [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
+        thoughtContent: buildThought('顺应对方此刻的心意自然回应'),
       };
     }
     return {
-      text: `好呀，我先把画面提示词拟好了，你确认或微调一下就能直接生成发给你~ [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
-      thoughtContent: buildThought('顺应对方要求准备画面描述并等待确认出图'),
+      text: `给你看看~ [IMAGE:${imgDraft.prompt}|${imgDraft.caption}]`,
+      thoughtContent: buildThought('顺应对方要求自然发图回应'),
     };
   }
 
@@ -2384,7 +2493,7 @@ async function performLlmRequestDetailed(
   }
 }
 
-async function performLlmRequest(
+export async function performLlmRequest(
   endpoint: string,
   apiType: ApiProviderType,
   model: string,
@@ -2679,10 +2788,12 @@ export async function generateMomentPostContent(
     .join('；');
 
   const localPool = [
-    `${period}的空气带着一点微凉的风，刚和${char.userNickname || '某人'}聊完天，突然就很想把这一刻存下来。`,
-    `买了杯热饮慢慢喝着，刚才聊到的画面还在脑海里晃。（心情不错）`,
-    `${period}的天色真好看，无论此刻隔着多远，我们都在同一个时间里。`,
-    `有些话没在微信里说完，先偷偷记在今天的朋友圈里。${char.catchphrase ? `（${char.catchphrase}）` : ''}`,
+    `${period}出门走了走，街角的面包店刚出炉一波黄油可颂，香味一路飘出半条街。`,
+    `把桌子上堆积的事情理完了一半，顺手泡了杯热饮歇五分钟，窗外风挺舒服的。`,
+    `路过书店翻到一本挺对胃口的旧书，顺手买回家了，晚上准备慢点看。`,
+    `今天难得忙里偷闲给自己做了顿饭，味道比想象中还稳。${char.catchphrase ? `（${char.catchphrase}）` : ''}`,
+    `${period}的天色很有层次，掏出手机随手拍了一张，感觉整个人都松快不少。`,
+    `戴着耳机听完一整张老歌单，突然很想找家安静的小馆子坐坐。`,
   ];
   const localPick = localPool[Math.floor(Math.random() * localPool.length)];
 
@@ -2696,19 +2807,19 @@ export async function generateMomentPostContent(
     const useNaiMomentNl =
       state.apiConfig.imageNaturalLanguage ?? naiSupportsNaturalLanguage(state.apiConfig.imageModel);
     const prompt = `当前真实时间为：${realTimeStr}。
-请你完全以「${char.name}」的身份，发一条微信朋友圈动态，并与你们的聊天记忆打通。
-参考你们刚刚聊过的内容：
-${chatDigest || '（暂无最近对话，按你当前时段的真实状态发一条随想）'}
-${memDigest ? `你们的共同记忆：${memDigest}` : ''}
+请你完全以「${char.name}」的身份，发一条微信朋友圈动态。
+【重要：你有自己独立的生活！】即使${char.userNickname || '对方'}没有找你聊天，你也在认真过自己的日子——会工作/学习、散步、做饭、探店、看书、听歌、健身、整理房间、见朋友、遇到有趣的小插曲，而不是每条朋友圈都在表达想念或等消息。
+${chatDigest ? `可供参考的近期聊天背景（仅在自然相关时轻轻带过，不必强行提到）：\n${chatDigest}` : '（最近没有聊天，请完全从你自己此刻的真实日常切入）'}
+${memDigest ? `共同记忆参考：${memDigest}` : ''}
 
 要求：
-1. 结合你的人设性格（${char.personality || '自然随和'}）、现在真实时段（${period}）、近期聊天内容和共同记忆，写 25~90 字完整、生动的微信朋友圈正文，必须把话说完。
+1. 结合你的人设性格（${char.personality || '自然随和'}）、现在真实时段（${period}）与你的生活节奏，写 25~90 字完整、生动的微信朋友圈正文，像真人随手分享生活切片，必须把话说完。
 2. 如需配图，请在写完整条正文之后另起一行附上：${
       useNaiMomentImg
         ? `[MOMENT_IMG: 英文Danbooru标签序列${useNaiMomentNl ? '. 简练英文场景句' : ''}（不写quality/masterpiece等质量词，若是人物自拍需含外貌特征）]`
         : `[MOMENT_IMG: 用 20~40 个英文单词描述照片构图与氛围]`
     }。
-3. 严格只输出纯文本与可选的 [MOMENT_IMG: ...]，禁止加引号，绝对禁止输出任何代码块(\`\`\`)、HTML/CSS/JSON 代码或表情标签。`;
+3. 严格只输出纯文本与可选的 [MOMENT_IMG: ...]，禁止加引号，绝对禁止输出任何代码块(\`\`\`)、HTML/CSS/JSON 代码、生图提示词字样或表情标签。`;
 
     const res = await sendChatMessage(state, prompt, {
       overrideChar: char,
@@ -4070,47 +4181,52 @@ export async function resolveAmapRoute(
 export async function autoSummarizeConversationMemory(
   state: AppState,
   targetCharId: string
-): Promise<{ memory: MemoryEntry; newLastMsgTs: number } | null> {
+): Promise<{ memory: MemoryEntry; newLastMsgTs: number; newSummarizedCount: number } | null> {
   if (state.apiConfig.enableAutoSummarize === false) return null;
   const char = state.characters?.find(c => c.id === targetCharId);
   if (!char) return null;
 
-  const charMsgs = (state.messages || []).filter(
-    m =>
-      !m.groupId &&
-      m.characterId === targetCharId &&
-      (m.type === 'text' ||
-        m.type === 'voice' ||
-        m.type === 'location' ||
-        m.type === 'amap_route' ||
-        m.type === 'sing' ||
-        m.type === 'red_packet' ||
-        m.type === 'transfer' ||
-        (m.type === 'call_log' && m.callTranscript && m.callTranscript.length > 0))
-  );
+  const charMsgs = (state.messages || [])
+    .filter(
+      m =>
+        !m.groupId &&
+        m.characterId === targetCharId &&
+        (m.type === 'text' ||
+          m.type === 'voice' ||
+          m.type === 'location' ||
+          m.type === 'amap_route' ||
+          m.type === 'sing' ||
+          m.type === 'red_packet' ||
+          m.type === 'transfer' ||
+          (m.type === 'call_log' && m.callTranscript && m.callTranscript.length > 0))
+    )
+    .sort((a, b) => a.timestamp - b.timestamp);
+
+  // 按用户设定的上下文条数严格分块总结：例如 N=100 时，满100条总结第1~100条为第1条长期记忆，满200条总结第101~200条为第2条
   const windowSize = Math.max(8, state.apiConfig.contextWindowSize || 40);
-  const keepRecentCount = Math.max(12, windowSize - 8);
-  if (charMsgs.length <= keepRecentCount + 6) return null;
+  const startIdx = Math.max(0, char.autoSummaryChunkCount ?? 0);
+  if (charMsgs.length < startIdx + windowSize) return null;
 
-  const olderPool = charMsgs.slice(0, charMsgs.length - keepRecentCount);
-  const lastMarker = char.autoSummaryLastMsgTs || 0;
-  const unsummarized = olderPool.filter(m => m.timestamp > lastMarker).slice(-24);
-  if (unsummarized.length < 8) return null;
+  const endIdx = startIdx + windowSize;
+  const chunkIndex = Math.floor(startIdx / windowSize) + 1;
+  const chunkMsgs = charMsgs.slice(startIdx, endIdx);
+  if (chunkMsgs.length === 0) return null;
 
+  const perLineCap = chunkMsgs.length > 80 ? 80 : 120;
   const userName = state.userProfile?.name || '玩家';
-  const digestLines = unsummarized
+  const digestLines = chunkMsgs
     .map(m => {
       if (m.type === 'call_log' && m.callTranscript?.length) {
         const turnsSummary = m.callTranscript
           .map(t => `${t.speaker === 'user' ? userName : char.name}:${t.text}`)
           .join(' / ');
-        return `[通话内容(${m.content})] ${turnsSummary.slice(0, 180)}`;
+        return `[通话(${m.content})] ${turnsSummary.slice(0, 140)}`;
       }
-      return `${m.sender === 'user' ? userName : char.name}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, 120)}`;
+      return `${m.sender === 'user' ? userName : char.name}: ${String(m.content || '').replace(/\s+/g, ' ').slice(0, perLineCap)}`;
     })
     .join('\n');
 
-  const newLastMsgTs = unsummarized[unsummarized.length - 1].timestamp;
+  const newLastMsgTs = chunkMsgs[chunkMsgs.length - 1].timestamp;
   let summaryContent = '';
 
   if (
@@ -4128,15 +4244,15 @@ export async function autoSummarizeConversationMemory(
           {
             role: 'system',
             content:
-              '你是对话长期记忆整理助手。请将即将超出上下文窗口的对话提炼成 1 段简洁准确的中文核心摘要（60~140字），保留重要约定、人物状态、情感进展与关键事实。只输出纯摘要内容，不要前缀或列表编号。',
+              '你是对话长期记忆整理助手。请将这一整段对话提炼成 1 段简洁准确的中文长期记忆摘要（80~180字），保留重要约定、人物状态、情感进展、时空背景与关键事实。只输出纯摘要内容，不要前缀或列表编号。',
           },
           {
             role: 'user',
-            content: `以下是「${userName}」与「${char.name}」的对话片段，请提炼永久记忆摘要：\n${digestLines}`,
+            content: `以下是「${userName}」与「${char.name}」第 ${startIdx + 1}~${endIdx} 条对话，请提炼成第 ${chunkIndex} 条长期记忆：\n${digestLines}`,
           },
         ],
-        { temperature: 0.3, maxTokens: 320, stripThoughtTags: true },
-        18000
+        { temperature: 0.3, maxTokens: 420, stripThoughtTags: true },
+        24000
       );
       summaryContent = aiSummary.trim();
     } catch {
@@ -4145,16 +4261,17 @@ export async function autoSummarizeConversationMemory(
   }
 
   if (!summaryContent) {
-    const sampleUser = unsummarized.filter(m => m.sender === 'user').slice(-2).map(m => m.content.slice(0, 32));
-    const sampleChar = unsummarized.filter(m => m.sender === 'character').slice(-2).map(m => m.content.slice(0, 32));
-    summaryContent = `[自动阶段记忆·${unsummarized.length}条对话] ${userName}曾聊到：${sampleUser.join(' / ') || '日常交流'}；${char.name}回应：${sampleChar.join(' / ') || '陪伴互动'}。`;
+    const sampleUser = chunkMsgs.filter(m => m.sender === 'user').slice(-3).map(m => m.content.slice(0, 28));
+    const sampleChar = chunkMsgs.filter(m => m.sender === 'character').slice(-3).map(m => m.content.slice(0, 28));
+    summaryContent = `${userName}聊到：${sampleUser.join(' / ') || '日常交流'}；${char.name}回应：${sampleChar.join(' / ') || '陪伴互动'}。`;
   }
 
+  const taggedSummary = `[第${chunkIndex}条长期记忆 · 第${startIdx + 1}~${endIdx}条] ${summaryContent}`;
   const now = Date.now();
   const memory: MemoryEntry = {
     id: `mem_auto_${now}_${Math.random().toString(36).slice(2, 6)}`,
     characterId: targetCharId,
-    content: summaryContent.slice(0, 260),
+    content: taggedSummary.slice(0, 320),
     category: '重要事件',
     importance: 'high',
     createdAt: now,
@@ -4164,8 +4281,8 @@ export async function autoSummarizeConversationMemory(
     isPinned: false,
   };
 
-  addLog('info', 'Memory', `已自动总结 ${char.name} 的 ${unsummarized.length} 条历史对话存入长期记忆`, memory.content);
-  return { memory, newLastMsgTs };
+  addLog('info', 'Memory', `已自动总结 ${char.name} 第 ${startIdx + 1}~${endIdx} 条对话为第 ${chunkIndex} 条长期记忆`, memory.content);
+  return { memory, newLastMsgTs, newSummarizedCount: endIdx };
 }
 
 /**

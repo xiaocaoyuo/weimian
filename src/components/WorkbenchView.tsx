@@ -3,7 +3,7 @@ import { AppState, ThemeColors, WorkbenchItem } from '../types';
 import {
   ChevronLeft, Code2, Paintbrush, Play, Trash2, Check,
   Copy, Download, Plus, RotateCcw, Pin, MessageSquareQuote, X, PinOff,
-  Pencil, Bookmark, BookOpen
+  Pencil, Bookmark, BookOpen, PenLine
 } from 'lucide-react';
 import {
   buildThemeFromPatch,
@@ -15,6 +15,7 @@ import {
 import { materializeThemeComponents, resolveComponentStyle, resolveThemeBars } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { NovelReaderView } from './NovelReaderView';
+import { CoWriteNovelView } from './CoWriteNovelView';
 import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
@@ -34,6 +35,10 @@ interface Props {
   onSetNovelReaderOpen?: (open: boolean) => void;
   novelReaderLocked?: boolean;
   onToggleNovelReaderLocked?: () => void;
+  coWriteOpen?: boolean;
+  onSetCoWriteOpen?: (open: boolean) => void;
+  coWriteLocked?: boolean;
+  onToggleCoWriteLocked?: () => void;
 }
 
 export const WorkbenchView: React.FC<Props> = ({
@@ -53,6 +58,10 @@ export const WorkbenchView: React.FC<Props> = ({
   onSetNovelReaderOpen,
   novelReaderLocked: controlledNovelReaderLocked,
   onToggleNovelReaderLocked,
+  coWriteOpen: controlledCoWriteOpen,
+  onSetCoWriteOpen,
+  coWriteLocked: controlledCoWriteLocked,
+  onToggleCoWriteLocked,
 }) => {
   const items = state.workbenchItems || [];
   const pinnedWidgetId = state.pinnedWidgetId || '';
@@ -67,11 +76,18 @@ export const WorkbenchView: React.FC<Props> = ({
   const [saveThemeName, setSaveThemeName] = React.useState('');
   const [localNovelReaderOpen, setLocalNovelReaderOpen] = React.useState(false);
   const [localNovelReaderLocked, setLocalNovelReaderLocked] = React.useState(false);
+  const [localCoWriteOpen, setLocalCoWriteOpen] = React.useState(false);
+  const [localCoWriteLocked, setLocalCoWriteLocked] = React.useState(false);
   const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
   const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
   const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
   const handleToggleNovelReaderLocked =
     onToggleNovelReaderLocked ?? (() => setLocalNovelReaderLocked(prev => !prev));
+  const coWriteOpen = controlledCoWriteOpen ?? localCoWriteOpen;
+  const setCoWriteOpen = onSetCoWriteOpen ?? setLocalCoWriteOpen;
+  const coWriteLocked = controlledCoWriteLocked ?? localCoWriteLocked;
+  const handleToggleCoWriteLocked =
+    onToggleCoWriteLocked ?? (() => setLocalCoWriteLocked(prev => !prev));
 
   const [newTitle, setNewTitle] = React.useState('');
   const [newKind, setNewKind] = React.useState<'beautify' | 'widget'>('beautify');
@@ -233,6 +249,25 @@ export const WorkbenchView: React.FC<Props> = ({
   const bars = resolveThemeBars(state.theme);
   const drawerStyle = resolveComponentStyle(state.theme, 'homeLibraryDrawer');
   const cardStyle = resolveComponentStyle(state.theme, 'homeLibraryCard');
+
+  if (coWriteOpen) {
+    return (
+      <CoWriteNovelView
+        state={state}
+        isActive={isDrawerOpen}
+        locked={coWriteLocked}
+        onToggleLock={handleToggleCoWriteLocked}
+        onExitDrawer={onClose}
+        onClose={() => {
+          if (coWriteLocked) {
+            onClose();
+          } else {
+            setCoWriteOpen(false);
+          }
+        }}
+      />
+    );
+  }
 
   if (novelReaderOpen) {
     return (
@@ -470,31 +505,53 @@ export const WorkbenchView: React.FC<Props> = ({
       {/* 材料列表 */}
       <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3">
         {(filter === 'widget' || filter === 'all') && (
-          <div
-            data-ui-component="homeLibraryCard"
-            className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
-            style={{
-              ...cardStyle.boxStyle,
-              color: cardStyle.textColor,
-            }}
-          >
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
-                <BookOpen className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-[13px] font-semibold truncate">TXT 小说阅读器</div>
-                <div className="text-[11px] opacity-65 truncate mt-0.5">导入TXT · 书签 · 背景 · 听书</div>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setNovelReaderOpen(true)}
-              className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+          <>
+            <div
+              data-ui-component="homeLibraryCard"
+              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
+              style={{
+                ...cardStyle.boxStyle,
+                color: cardStyle.textColor,
+              }}
             >
-              打开
-            </button>
-          </div>
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
+                  <BookOpen className="w-5 h-5" />
+                </div>
+                <div className="text-[13px] font-semibold truncate">TXT 小说阅读器</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setNovelReaderOpen(true)}
+                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                打开
+              </button>
+            </div>
+
+            <div
+              data-ui-component="homeLibraryCard"
+              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
+              style={{
+                ...cardStyle.boxStyle,
+                color: cardStyle.textColor,
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
+                  <PenLine className="w-5 h-5" />
+                </div>
+                <div className="text-[13px] font-semibold truncate">共写小说</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCoWriteOpen(true)}
+                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                进入
+              </button>
+            </div>
+          </>
         )}
 
         {filteredItems.length === 0 ? (
