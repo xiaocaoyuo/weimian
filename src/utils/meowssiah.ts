@@ -363,10 +363,10 @@ export function parseSillyTavernPresetJson(json: Record<string, unknown>): Impor
   if (typeof json.frequency_penalty === 'number') result.frequencyPenalty = json.frequency_penalty;
   if (typeof json.presence_penalty === 'number') result.presencePenalty = json.presence_penalty;
   if (typeof json.openai_max_tokens === 'number') {
-    result.maxTokens = Math.min(8192, Math.max(100, json.openai_max_tokens));
+    result.maxTokens = Math.min(1000000, Math.max(100, json.openai_max_tokens));
   }
   if (typeof json.openai_max_context === 'number') {
-    result.maxContextTokens = Math.min(262144, Math.max(1024, json.openai_max_context));
+    result.maxContextTokens = Math.min(1000000, Math.max(1024, json.openai_max_context));
   }
 
   const rawPrompts = Array.isArray(json.prompts)

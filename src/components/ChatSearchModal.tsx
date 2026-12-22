@@ -1,12 +1,14 @@
 import React from 'react';
-import { Message } from '../types';
+import { Message, ThemeColors } from '../types';
 import { Search, X, Calendar, ChevronRight } from 'lucide-react';
 import { useBackHandler } from '../utils/backNav';
+import { resolveComponentStyle } from '../utils/themeStyle';
 
 interface Props {
   open: boolean;
   title?: string;
   messages: Message[];
+  theme?: Partial<ThemeColors>;
   resolveSenderName: (msg: Message) => string;
   onJumpToMessage: (msgId: string) => void;
   onClose: () => void;
@@ -53,6 +55,7 @@ export const ChatSearchModal: React.FC<Props> = ({
   open,
   title = '查找聊天记录',
   messages,
+  theme,
   resolveSenderName,
   onJumpToMessage,
   onClose,
@@ -120,19 +123,43 @@ export const ChatSearchModal: React.FC<Props> = ({
     );
   };
 
+  const searchStyle = resolveComponentStyle(theme, 'chatSearchModal');
+  const radiusPx = searchStyle.config.radiusPx ?? 26;
+  const textColor = searchStyle.textColor || '#1e293b';
+
   return (
-    <div className="fixed inset-0 z-[120] bg-slate-900/45 backdrop-blur-xs flex flex-col justify-end sm:justify-center items-center p-0 sm:p-4">
-      <div className="w-full max-w-[420px] h-[82dvh] sm:h-[76vh] bg-white/95 backdrop-blur-xl rounded-t-3xl sm:rounded-3xl shadow-2xl border border-white/80 flex flex-col overflow-hidden">
+    <div
+      className="fixed inset-0 z-[120] bg-slate-900/30 flex flex-col justify-end sm:justify-center items-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-[420px] h-[82dvh] sm:h-[76vh] shadow-2xl flex flex-col overflow-hidden"
+        style={{
+          ...searchStyle.boxStyle,
+          borderRadius: undefined,
+          borderTopLeftRadius: `${radiusPx}px`,
+          borderTopRightRadius: `${radiusPx}px`,
+          borderBottomLeftRadius: `${radiusPx}px`,
+          borderBottomRightRadius: `${radiusPx}px`,
+          padding: 0,
+          color: textColor,
+        }}
+      >
         {/* 顶栏 */}
-        <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2 text-sm font-semibold text-slate-800">
+        <div
+          className="px-4 py-3 border-b border-white/25 flex items-center justify-between shrink-0"
+          style={{ color: textColor }}
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold">
             <Search className="w-4 h-4 text-sky-600" />
             <span>{title}</span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
+            className="w-8 h-8 rounded-full hover:bg-black/5 flex items-center justify-center opacity-70 hover:opacity-100 cursor-pointer"
+            style={{ color: textColor }}
             aria-label="关闭搜索"
           >
             <X className="w-4 h-4" />
@@ -140,16 +167,17 @@ export const ChatSearchModal: React.FC<Props> = ({
         </div>
 
         {/* 搜索条件 */}
-        <div className="p-3.5 space-y-2.5 border-b border-slate-100 shrink-0 bg-slate-50/70">
+        <div className="p-3.5 space-y-2.5 border-b border-white/25 shrink-0 bg-white/15">
           <div className="relative flex items-center">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+            <Search className="w-4 h-4 text-slate-500/80 absolute left-3 pointer-events-none" />
             <input
               ref={inputRef}
               type="text"
               value={keyword}
               onChange={e => setKeyword(e.target.value)}
               placeholder="输入关键词查找消息…"
-              className="w-full pl-9 pr-8 py-2 rounded-2xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-sky-500"
+              className="w-full pl-9 pr-8 py-2 rounded-2xl border border-white/45 bg-white/45 text-xs outline-none focus:border-sky-500 placeholder:opacity-60"
+              style={{ color: textColor }}
             />
             {keyword && (
               <button
@@ -170,7 +198,8 @@ export const ChatSearchModal: React.FC<Props> = ({
                 type="date"
                 value={dateFilter}
                 onChange={e => setDateFilter(e.target.value)}
-                className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-700 outline-none focus:border-sky-500"
+                className="w-full pl-8 pr-2 py-1.5 rounded-xl border border-white/45 bg-white/45 text-xs outline-none focus:border-sky-500"
+                style={{ color: textColor }}
               />
             </div>
             {(dateFilter || keyword) && (
@@ -180,7 +209,8 @@ export const ChatSearchModal: React.FC<Props> = ({
                   setDateFilter('');
                   setKeyword('');
                 }}
-                className="px-2.5 py-1.5 rounded-xl bg-slate-200/80 hover:bg-slate-200 text-[11px] font-medium text-slate-600 cursor-pointer shrink-0"
+                className="px-2.5 py-1.5 rounded-xl bg-white/45 hover:bg-white/60 border border-white/40 text-[11px] font-medium cursor-pointer shrink-0"
+                style={{ color: textColor }}
               >
                 重置
               </button>
@@ -199,8 +229,9 @@ export const ChatSearchModal: React.FC<Props> = ({
                     className={`px-2.5 py-1 rounded-full text-[10px] font-medium shrink-0 cursor-pointer transition-colors border ${
                       active
                         ? 'bg-sky-600 text-white border-sky-600'
-                        : 'bg-white text-slate-600 border-slate-200 hover:border-sky-300'
+                        : 'bg-white/40 border-white/45 hover:border-sky-300'
                     }`}
+                    style={active ? undefined : { color: textColor }}
                   >
                     {dk.slice(5)}
                   </button>
@@ -213,16 +244,16 @@ export const ChatSearchModal: React.FC<Props> = ({
         {/* 结果列表 */}
         <div className="flex-1 overflow-y-auto p-3 space-y-2">
           {!keyword.trim() && !dateFilter ? (
-            <div className="py-16 text-center text-xs text-slate-400">
+            <div className="py-16 text-center text-xs opacity-60" style={{ color: textColor }}>
               输入关键词或选择日期查找聊天记录
             </div>
           ) : results.length === 0 ? (
-            <div className="py-16 text-center text-xs text-slate-400">
+            <div className="py-16 text-center text-xs opacity-60" style={{ color: textColor }}>
               没有找到匹配的消息
             </div>
           ) : (
             <>
-              <div className="px-1 text-[10px] text-slate-400">
+              <div className="px-1 text-[10px] opacity-65" style={{ color: textColor }}>
                 共找到 {results.length} 条{results.length >= 120 ? '（仅显示最近 120 条）' : ''}
               </div>
               {results.map(({ msg, text }) => (
@@ -233,22 +264,23 @@ export const ChatSearchModal: React.FC<Props> = ({
                     onJumpToMessage(msg.id);
                     onClose();
                   }}
-                  className="w-full p-3 rounded-2xl bg-slate-50/90 hover:bg-sky-50/80 border border-slate-100 text-left flex items-center gap-2.5 transition-colors cursor-pointer"
+                  className="w-full p-3 rounded-2xl bg-white/35 hover:bg-white/55 border border-white/45 text-left flex items-center gap-2.5 transition-colors cursor-pointer"
+                  style={{ color: textColor }}
                 >
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center justify-between gap-2 text-[10px]">
-                      <span className="font-semibold text-slate-700 truncate">
+                      <span className="font-semibold truncate opacity-90">
                         {resolveSenderName(msg)}
                       </span>
-                      <span className="text-slate-400 font-mono shrink-0">
+                      <span className="opacity-60 font-mono shrink-0">
                         {formatDisplayTime(msg.timestamp)}
                       </span>
                     </div>
-                    <div className="text-xs text-slate-600 leading-relaxed line-clamp-2 break-words">
+                    <div className="text-xs opacity-85 leading-relaxed line-clamp-2 break-words">
                       {renderHighlighted(text)}
                     </div>
                   </div>
-                  <ChevronRight className="w-4 h-4 text-slate-300 shrink-0" />
+                  <ChevronRight className="w-4 h-4 opacity-45 shrink-0" />
                 </button>
               ))}
             </>

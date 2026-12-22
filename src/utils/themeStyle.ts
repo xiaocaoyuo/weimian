@@ -639,6 +639,19 @@ export const THEME_COMPONENT_META: ThemeComponentMeta[] = [
     defaultBorderColor: '#ffffff',
   },
   {
+    id: 'chatSearchModal',
+    group: 'chat_panels',
+    label: '弹框 · 查找聊天记录',
+    desc: '关键词与日期搜索聊天记录弹框',
+    supportsRadius: true,
+    maxRadius: 36,
+    supportsPadding: true,
+    maxPaddingX: 28,
+    maxPaddingY: 28,
+    defaultBgColor: '#ffffff',
+    defaultBorderColor: '#ffffff',
+  },
+  {
     id: 'chatQuickApiDrawer',
     group: 'chat_panels',
     label: '抽屉 · API与模型快捷页',
@@ -1070,6 +1083,18 @@ export function getComponentSeed(
         radiusPx: 26,
         paddingX: 18,
         paddingY: 18,
+        textColor: t.titleColor || '#1e293b',
+      };
+    case 'chatSearchModal':
+      return {
+        bgColor: '#ffffff',
+        bgOpacity: 0.45,
+        blurPx: 32,
+        borderColor: '#ffffff',
+        borderOpacity: 0.55,
+        radiusPx: 26,
+        paddingX: 16,
+        paddingY: 14,
         textColor: t.titleColor || '#1e293b',
       };
     case 'chatQuickApiDrawer':

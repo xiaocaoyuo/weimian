@@ -649,6 +649,7 @@ export type ThemeComponentId =
   | 'chatWeatherModal'
   | 'chatMusicModal'
   | 'chatCallLogModal'
+  | 'chatSearchModal'
   | 'chatQuickApiDrawer'
   // 第8张：服务与钱包（总览 / 零钱 / 零钱通）
   | 'walletOverviewCard'

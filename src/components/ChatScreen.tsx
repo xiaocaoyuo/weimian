@@ -2653,7 +2653,7 @@ export const ChatScreen: React.FC<Props> = ({
           borderTopRightRadius: 0,
         }}
       >
-        <div className="flex items-center">
+        <div className="flex-1 min-w-0 flex items-center justify-start">
           <button
             type="button"
             onClick={onBackToChatList}
@@ -2666,7 +2666,7 @@ export const ChatScreen: React.FC<Props> = ({
           </button>
         </div>
 
-        <div className="flex flex-col items-center max-w-[56%] min-w-0">
+        <div className="flex flex-col items-center max-w-[56%] min-w-0 shrink-0 px-1">
           <div
             className="font-semibold leading-tight truncate flex items-center gap-1"
             style={{ color: headerStyle.textColor || theme.titleColor, fontSize: `${titleFontSize}px` }}
@@ -2697,16 +2697,7 @@ export const ChatScreen: React.FC<Props> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSearchModalOpen(true)}
-            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
-            style={headerStyle.pillButtonStyle}
-            title="查找聊天记录"
-          >
-            <Search className="w-4 h-4 stroke-[1.8]" />
-          </button>
+        <div className="flex-1 min-w-0 flex items-center justify-end gap-1.5">
           <button
             type="button"
             onClick={() => handlePromptProactive(false)}
@@ -4836,6 +4827,20 @@ export const ChatScreen: React.FC<Props> = ({
               </div>
               <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>查天气</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                setSearchModalOpen(true);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <Search className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>查找聊天</span>
+            </button>
           </div>
         )}
           </>
@@ -6022,6 +6027,7 @@ export const ChatScreen: React.FC<Props> = ({
         open={searchModalOpen}
         title={`查找「${character.name}」的聊天记录`}
         messages={characterMessages}
+        theme={theme}
         resolveSenderName={m =>
           m.sender === 'user' ? userName : m.sender === 'system' ? '系统' : character.name || 'TA'
         }

@@ -1681,7 +1681,7 @@ export const GroupChatScreen: React.FC<Props> = ({
           borderTopRightRadius: 0,
         }}
       >
-        <div className="flex items-center">
+        <div className="flex-1 min-w-0 flex items-center justify-start">
           <button
             type="button"
             onClick={onBackToChatList}
@@ -1697,7 +1697,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         <button
           type="button"
           onClick={() => onEditGroup(group)}
-          className="flex flex-col items-center cursor-pointer max-w-[54%] min-w-0"
+          className="flex flex-col items-center cursor-pointer max-w-[54%] min-w-0 shrink-0 px-1"
         >
           <div
             className="font-semibold leading-tight truncate"
@@ -1715,16 +1715,7 @@ export const GroupChatScreen: React.FC<Props> = ({
           </div>
         </button>
 
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setSearchModalOpen(true)}
-            className="w-8 h-8 rounded-full transition-all flex items-center justify-center active:scale-95 cursor-pointer hover:opacity-80"
-            style={headerStyle.pillButtonStyle}
-            title="查找群聊记录"
-          >
-            <Search className="w-4 h-4 stroke-[1.8]" />
-          </button>
+        <div className="flex-1 min-w-0 flex items-center justify-end gap-1.5">
           <button
             type="button"
             onClick={() => handlePromptGroupChatter(false)}
@@ -3814,6 +3805,20 @@ export const GroupChatScreen: React.FC<Props> = ({
               </div>
               <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>查天气</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setToolboxOpen(false);
+                setSearchModalOpen(true);
+              }}
+              className="flex flex-col items-center gap-1.5 group cursor-pointer"
+            >
+              <div className="w-12 h-12 rounded-2xl flex items-center justify-center transition-all shadow-2xs group-hover:opacity-90" style={toolboxStyle.pillButtonStyle}>
+                <Search className="w-5 h-5" />
+              </div>
+              <span className="text-[11px] font-medium" style={{ color: toolboxStyle.textColor }}>查找聊天</span>
+            </button>
           </div>
         )}
           </>
@@ -4496,6 +4501,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         open={searchModalOpen}
         title={`查找「${group.name}」的聊天记录`}
         messages={groupMessages}
+        theme={theme}
         resolveSenderName={m => {
           if (m.sender === 'user') return userName;
           if (m.sender === 'system') return '系统';

@@ -381,6 +381,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const chatWeatherModalStyle = resolveComponentStyle(current, 'chatWeatherModal');
   const chatMusicModalStyle = resolveComponentStyle(current, 'chatMusicModal');
   const chatCallLogModalStyle = resolveComponentStyle(current, 'chatCallLogModal');
+  const chatSearchModalStyle = resolveComponentStyle(current, 'chatSearchModal');
   const chatQuickApiStyle = resolveComponentStyle(current, 'chatQuickApiDrawer');
   const walletOverviewStyle = resolveComponentStyle(current, 'walletOverviewCard');
   const walletLingqianStyle = resolveComponentStyle(current, 'walletLingqianPage');
@@ -1309,6 +1310,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     { id: 'chatWeatherModal' as const, title: '天气查询', sub: '北京 晴 12°C', st: chatWeatherModalStyle },
                     { id: 'chatMusicModal' as const, title: '一起听音乐', sub: '夜曲 · 实时歌词', st: chatMusicModalStyle },
                     { id: 'chatCallLogModal' as const, title: '通话内容记录', sub: '通话 03:20 · 记录', st: chatCallLogModalStyle },
+                    { id: 'chatSearchModal' as const, title: '查找聊天记录', sub: '关键词 · 按日期筛选', st: chatSearchModalStyle },
                   ].map(m => (
                     <div
                       key={m.id}
@@ -1316,7 +1318,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                         e.stopPropagation();
                         selectComponent(m.id, 'chat_panels');
                       }}
-                      className={`cursor-pointer space-y-1 transition-all ${selectRing(m.id)}`}
+                      className={`cursor-pointer space-y-1 transition-all ${m.id === 'chatSearchModal' ? 'col-span-2' : ''} ${selectRing(m.id)}`}
                       style={{
                         ...m.st.boxStyle,
                         paddingLeft: `${Math.max(10, Math.min(18, m.st.config.paddingX ?? 14))}px`,
