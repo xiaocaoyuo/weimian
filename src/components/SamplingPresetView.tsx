@@ -4,6 +4,7 @@ import {
   AppState,
   GlobalPresetScope,
   ModeSamplingPreset,
+  PromptBlockItem,
   PromptMode,
   QuickReplyItem,
   RegexScriptItem,
@@ -11,7 +12,8 @@ import {
 import {
   ArrowLeft, Sliders, CheckCircle2, Plus, Trash2,
   ChevronDown, ChevronUp, Shield, RotateCcw,
-  Upload, Download, Zap, Code2, BookmarkPlus, Save, Pencil, Check
+  Upload, Download, Zap, Code2, BookmarkPlus, Save, Pencil, Check,
+  BookOpen, Search
 } from 'lucide-react';
 import {
   resolveModePreset,
@@ -26,6 +28,7 @@ import {
 import { ExpandableTextarea } from './ExpandableTextarea';
 import { resolveThemeBars } from '../utils/themeStyle';
 import { saveExportFile } from '../utils/deviceTransfer';
+import { parseSillyTavernPresetJson } from '../utils/meowssiah';
 
 interface Props {
   config: ApiConfig;
@@ -90,6 +93,10 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
 
   const [showQuickReplies, setShowQuickReplies] = React.useState(false);
   const [showRegexScripts, setShowRegexScripts] = React.useState(false);
+  const [showPresetEntries, setShowPresetEntries] = React.useState(true);
+  const [entryFilter, setEntryFilter] = React.useState<'all' | 'on' | 'off'>('all');
+  const [entryQuery, setEntryQuery] = React.useState('');
+  const [expandedEntryIds, setExpandedEntryIds] = React.useState<Record<string, boolean>>({});
   const [presetFeedback, setPresetFeedback] = React.useState<string | null>(null);
   const [savedTip, setSavedTip] = React.useState(false);
   const [newSamplingPresetName, setNewSamplingPresetName] = React.useState('');
@@ -211,65 +218,57 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
     const reader = new FileReader();
     reader.onload = ev => {
       try {
-        const json = JSON.parse(String(ev.target?.result || '{}'));
+        const json = JSON.parse(String(ev.target?.result || '{}')) as Record<string, unknown>;
+        const imported = parseSillyTavernPresetJson(json);
         const patch: Partial<ModeSamplingPreset> = {};
-        if (typeof json.temperature === 'number') patch.temperature = json.temperature;
-        if (typeof json.top_p === 'number') patch.topP = json.top_p;
-        if (typeof json.top_k === 'number') patch.topK = json.top_k;
-        if (typeof json.repetition_penalty === 'number') patch.repetitionPenalty = json.repetition_penalty;
-        if (typeof json.frequency_penalty === 'number') patch.frequencyPenalty = json.frequency_penalty;
-        if (typeof json.presence_penalty === 'number') patch.presencePenalty = json.presence_penalty;
-        if (typeof json.openai_max_tokens === 'number') patch.maxTokens = json.openai_max_tokens;
-        if (typeof json.openai_max_context === 'number') patch.maxContextTokens = json.openai_max_context;
+        if (typeof imported.temperature === 'number') patch.temperature = imported.temperature;
+        if (typeof imported.topP === 'number') patch.topP = imported.topP;
+        if (typeof imported.topK === 'number') patch.topK = imported.topK;
+        if (typeof imported.repetitionPenalty === 'number') patch.repetitionPenalty = imported.repetitionPenalty;
+        if (typeof imported.frequencyPenalty === 'number') patch.frequencyPenalty = imported.frequencyPenalty;
+        if (typeof imported.presencePenalty === 'number') patch.presencePenalty = imported.presencePenalty;
+        if (typeof imported.maxTokens === 'number') patch.maxTokens = imported.maxTokens;
+        if (typeof imported.maxContextTokens === 'number') patch.maxContextTokens = imported.maxContextTokens;
+        if (imported.systemPromptOverride) patch.systemPromptOverride = imported.systemPromptOverride;
+        if (typeof imported.enableJailbreak === 'boolean') patch.enableJailbreak = imported.enableJailbreak;
+        if (imported.jailbreakContent) patch.jailbreakContent = imported.jailbreakContent;
 
-        if (Array.isArray(json.prompts)) {
-          const promptsList = json.prompts as Array<{
-            identifier?: string;
-            name?: string;
-            role?: string;
-            content?: string;
-            enabled?: boolean;
-            marker?: boolean;
-          }>;
-          const mainItem = promptsList.find(p => p.identifier === 'main' && p.content?.trim());
-          if (mainItem?.content) {
-            patch.systemPromptOverride = mainItem.content;
-          }
-          const jbItem = promptsList.find(
-            p => (p.identifier === 'jailbreak' || p.identifier === 'nsfw') && p.content?.trim()
-          );
-          if (jbItem?.content) {
-            patch.enableJailbreak = jbItem.enabled !== false;
-            patch.jailbreakContent = jbItem.content;
-          }
-          const customStPrompts = promptsList.filter(
-            p =>
-              !p.marker &&
-              p.content?.trim() &&
-              p.identifier !== 'main' &&
-              p.identifier !== 'jailbreak' &&
-              p.identifier !== 'nsfw'
-          );
-          if (customStPrompts.length > 0 && !Array.isArray(json.prompt_order_wechat_rp)) {
-            const addedBlocks = customStPrompts.map((cp, i) => ({
-              id: cp.identifier || `custom_imp_${Date.now()}_${i}`,
-              name: cp.name || `导入片段 ${i + 1}`,
-              role: (cp.role === 'user' || cp.role === 'assistant' ? cp.role : 'system') as 'system' | 'user' | 'assistant',
-              enabled: cp.enabled !== false,
-              kind: 'custom' as const,
-              content: cp.content || '',
-            }));
-            const existingBlocks = Array.isArray(activeModePreset.promptBlocks) ? activeModePreset.promptBlocks : [];
-            patch.promptBlocks = [...existingBlocks, ...addedBlocks];
+        if (Array.isArray(imported.promptBlocks)) {
+          if (Array.isArray(json.prompt_order_wechat_rp)) {
+            patch.promptBlocks = imported.promptBlocks;
+          } else {
+            const existingBlocks = Array.isArray(activeModePreset.promptBlocks)
+              ? activeModePreset.promptBlocks
+              : [];
+            const existingIds = new Set(existingBlocks.map(b => b.id));
+            const merged = [
+              ...existingBlocks,
+              ...imported.promptBlocks.filter(b => !existingIds.has(b.id)),
+            ];
+            patch.promptBlocks = merged;
           }
         }
 
-        if (Array.isArray(json.prompt_order_wechat_rp)) {
-          patch.promptBlocks = json.prompt_order_wechat_rp;
+        if (Array.isArray(imported.safeRegexScripts) && imported.safeRegexScripts.length > 0) {
+          setFormData(prev => {
+            const existing = Array.isArray(prev.regexScripts) ? prev.regexScripts : [];
+            const existingIds = new Set(existing.map(r => r.id));
+            return {
+              ...prev,
+              regexScripts: [
+                ...existing,
+                ...imported.safeRegexScripts!.filter(r => !existingIds.has(r.id)),
+              ],
+            };
+          });
         }
 
         updateModePreset(patch);
-        setPresetFeedback(`已成功导入预设「${file.name}」，点击底部保存即可生效`);
+        const parts = [`已导入「${file.name}」`];
+        if (imported.importedBlockCount > 0) parts.push(`${imported.importedBlockCount} 条规则`);
+        if (imported.skippedPromptCount > 0) parts.push(`已过滤 ${imported.skippedPromptCount} 条不兼容脚本/占位`);
+        if (imported.skippedRegexCount > 0) parts.push(`已屏蔽 ${imported.skippedRegexCount} 条网页端HTML正则`);
+        setPresetFeedback(`${parts.join('，')}，点击底部保存即可生效`);
       } catch {
         setPresetFeedback('导入失败：JSON 格式无法解析');
       }
@@ -1097,6 +1096,285 @@ export const SamplingPresetView: React.FC<Props> = ({ config, state, onSave, onC
             )}
           </div>
         </div>
+
+        {/* 预设条目（像世界书一样逐条开关、编辑、排序） */}
+        {(() => {
+          const allBlocks: PromptBlockItem[] = Array.isArray(activeModePreset.promptBlocks)
+            ? activeModePreset.promptBlocks
+            : [];
+          const customBlocks = allBlocks.filter(b => b.kind === 'custom');
+          const enabledCustomCount = customBlocks.filter(b => b.enabled).length;
+          const q = entryQuery.trim().toLowerCase();
+          const filteredBlocks = allBlocks.filter(blk => {
+            if (entryFilter === 'on' && !blk.enabled) return false;
+            if (entryFilter === 'off' && blk.enabled) return false;
+            if (q && !`${blk.name || ''} ${blk.content || ''}`.toLowerCase().includes(q)) return false;
+            return true;
+          });
+
+          const patchBlocks = (updater: (list: PromptBlockItem[]) => PromptBlockItem[]) => {
+            updateModePreset({ promptBlocks: updater(allBlocks) });
+          };
+
+          const handleMoveBlock = (blockId: string, dir: -1 | 1) => {
+            patchBlocks(list => {
+              const idx = list.findIndex(b => b.id === blockId);
+              const target = idx + dir;
+              if (idx < 0 || target < 0 || target >= list.length) return list;
+              const next = [...list];
+              [next[idx], next[target]] = [next[target], next[idx]];
+              return next;
+            });
+          };
+
+          return (
+            <div className={cardClass}>
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPresetEntries(v => !v)}
+                  className="flex-1 flex items-center gap-1.5 text-left cursor-pointer min-w-0"
+                >
+                  <BookOpen className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <span className="text-xs font-bold text-slate-700 truncate">
+                    预设条目（{enabledCustomCount}/{customBlocks.length} 条自定义启用）
+                  </span>
+                  {showPresetEntries ? (
+                    <ChevronUp className="w-4 h-4 text-slate-400 shrink-0" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = `custom_${Date.now()}`;
+                    const nextItem: PromptBlockItem = {
+                      id,
+                      name: `新条目 ${customBlocks.length + 1}`,
+                      role: 'system',
+                      enabled: true,
+                      kind: 'custom',
+                      content: '',
+                    };
+                    patchBlocks(list => [...list, nextItem]);
+                    setShowPresetEntries(true);
+                    setEntryFilter('all');
+                    setExpandedEntryIds(prev => ({ ...prev, [id]: true }));
+                  }}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 text-[11px] font-semibold hover:bg-indigo-100 flex items-center gap-1 cursor-pointer shrink-0"
+                >
+                  <Plus className="w-3 h-3" />
+                  <span>新增条目</span>
+                </button>
+              </div>
+
+              {showPresetEntries && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-200/70">
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={entryQuery}
+                        onChange={e => setEntryQuery(e.target.value)}
+                        placeholder="搜索条目名称或内容..."
+                        className="w-full pl-8 pr-2.5 py-1.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-indigo-400"
+                      />
+                    </div>
+                    <div className="flex items-center gap-0.5 p-0.5 rounded-xl bg-slate-100 shrink-0 text-[10px] font-semibold">
+                      {([
+                        { id: 'all', label: '全部' },
+                        { id: 'on', label: '已开' },
+                        { id: 'off', label: '已关' },
+                      ] as const).map(f => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setEntryFilter(f.id)}
+                          className={`px-2 py-1 rounded-lg cursor-pointer transition-all ${
+                            entryFilter === f.id
+                              ? 'bg-white text-indigo-700 shadow-xs'
+                              : 'text-slate-500 hover:text-slate-700'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {filteredBlocks.length === 0 ? (
+                    <div className="text-[11px] text-slate-400 text-center py-3">
+                      {allBlocks.length === 0 ? '暂无条目' : '没有匹配的条目'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2 max-h-[380px] overflow-y-auto pr-0.5">
+                      {filteredBlocks.map(blk => {
+                        const isCustom = blk.kind === 'custom';
+                        const isExpanded = Boolean(expandedEntryIds[blk.id]);
+                        const realIdx = allBlocks.findIndex(b => b.id === blk.id);
+                        return (
+                          <div
+                            key={blk.id}
+                            className={`rounded-2xl border transition-all ${
+                              blk.enabled
+                                ? 'bg-white/95 border-indigo-200/80'
+                                : 'bg-slate-50/80 border-slate-200/80 opacity-75'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 px-2.5 py-2 min-w-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  patchBlocks(list =>
+                                    list.map(x => (x.id === blk.id ? { ...x, enabled: !x.enabled } : x))
+                                  )
+                                }
+                                className={`w-9 h-5 rounded-full transition-colors p-0.5 cursor-pointer border shrink-0 ${
+                                  blk.enabled
+                                    ? 'bg-indigo-600 border-indigo-600'
+                                    : 'bg-slate-200 border-slate-300'
+                                }`}
+                                aria-label={blk.enabled ? '关闭条目' : '开启条目'}
+                              >
+                                <div
+                                  className={`w-3.5 h-3.5 rounded-full bg-white shadow transition-transform ${
+                                    blk.enabled ? 'translate-x-4' : 'translate-x-0'
+                                  }`}
+                                />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (!isCustom) return;
+                                  setExpandedEntryIds(prev => ({ ...prev, [blk.id]: !prev[blk.id] }));
+                                }}
+                                className={`flex-1 min-w-0 flex items-center gap-1.5 text-left ${
+                                  isCustom ? 'cursor-pointer' : 'cursor-default'
+                                }`}
+                              >
+                                <span className="text-xs font-semibold text-slate-800 truncate">
+                                  {blk.name || '未命名条目'}
+                                </span>
+                                <span
+                                  className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded-md shrink-0 ${
+                                    isCustom
+                                      ? 'bg-indigo-50 text-indigo-600'
+                                      : 'bg-slate-100 text-slate-500'
+                                  }`}
+                                >
+                                  {isCustom
+                                    ? blk.role === 'user'
+                                      ? 'USR'
+                                      : blk.role === 'assistant'
+                                        ? 'AST'
+                                        : 'SYS'
+                                    : '内置'}
+                                </span>
+                              </button>
+
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={realIdx <= 0}
+                                  onClick={() => handleMoveBlock(blk.id, -1)}
+                                  className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-25 cursor-pointer"
+                                  title="上移"
+                                >
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={realIdx >= allBlocks.length - 1}
+                                  onClick={() => handleMoveBlock(blk.id, 1)}
+                                  className="p-1 text-slate-400 hover:text-slate-700 disabled:opacity-25 cursor-pointer"
+                                  title="下移"
+                                >
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </button>
+                                {isCustom && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedEntryIds(prev => ({ ...prev, [blk.id]: !prev[blk.id] }))
+                                      }
+                                      className="p-1 text-indigo-500 hover:text-indigo-700 cursor-pointer"
+                                      title="编辑"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => patchBlocks(list => list.filter(x => x.id !== blk.id))}
+                                      className="p-1 text-rose-400 hover:text-rose-600 cursor-pointer"
+                                      title="删除"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            {isCustom && isExpanded && (
+                              <div className="px-2.5 pb-2.5 pt-1.5 border-t border-slate-200/60 space-y-2">
+                                <div className="flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={blk.name}
+                                    onChange={e =>
+                                      patchBlocks(list =>
+                                        list.map(x => (x.id === blk.id ? { ...x, name: e.target.value } : x))
+                                      )
+                                    }
+                                    placeholder="条目名称"
+                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-indigo-400"
+                                  />
+                                  <select
+                                    value={blk.role}
+                                    onChange={e =>
+                                      patchBlocks(list =>
+                                        list.map(x =>
+                                          x.id === blk.id
+                                            ? { ...x, role: e.target.value as PromptBlockItem['role'] }
+                                            : x
+                                        )
+                                      )
+                                    }
+                                    className="px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-[11px] text-slate-700 outline-none shrink-0"
+                                  >
+                                    <option value="system">System</option>
+                                    <option value="user">User</option>
+                                    <option value="assistant">Assistant</option>
+                                  </select>
+                                </div>
+                                <ExpandableTextarea
+                                  modalTitle={blk.name || '编辑预设条目'}
+                                  value={blk.content || ''}
+                                  onChange={e =>
+                                    patchBlocks(list =>
+                                      list.map(x => (x.id === blk.id ? { ...x, content: e.target.value } : x))
+                                    )
+                                  }
+                                  rows={3}
+                                  placeholder="条目内容..."
+                                  className="w-full p-2 rounded-xl border border-slate-200 bg-white text-xs text-slate-800 outline-none focus:border-indigo-400 leading-relaxed"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* SillyTavern 快捷指令 (Quick Replies) & 正则替换脚本 (Regex) */}
         <div className={cardClass}>

@@ -21,6 +21,15 @@ import { buildWorkbenchPromptInjection } from './workbench';
 import { addLog } from './logger';
 import { MEME_STICKERS } from './memes';
 import {
+  extractMeowssiahBlocks,
+  isCatNoteAllowed,
+  isSafeRegexScriptForChat,
+  MeowssiahNote,
+  resolveEnabledExtraFeatures,
+  shouldSkipMeowssiahPromptEntry,
+  stripCatGodMacros,
+} from './meowssiah';
+import {
   DEFAULT_WORLD_BOOK_ID,
   loadDecodedImageElement,
   recordModelCallStat,
@@ -515,6 +524,7 @@ export function applyRegexScripts(
   let result = text;
   for (const s of scripts) {
     if (!s.enabled || s.placement !== placement || !s.findRegex.trim()) continue;
+    if (!isSafeRegexScriptForChat(s)) continue;
     try {
       const raw = s.findRegex.trim();
       let regex: RegExp;
@@ -594,6 +604,15 @@ export function applySillyTavernMacros(
     }
     return String(total);
   });
+
+  out = out
+    .replace(/\{\{\/\/[\s\S]*?\}\}/g, '')
+    .replace(/\{\{\s*trim\s*\}\}/gi, '')
+    .replace(/<<<\|catgodml\|[\s\S]*?>>>/gi, '')
+    .replace(/<run_tool_replacement\s*\/?>/gi, '')
+    .replace(/<\|sep\|>/gi, '\n')
+    .replace(/<\|merge\|>/gi, '')
+    .replace(/<!--\s*<\/think>\s*-->/gi, '');
 
   return out;
 }
@@ -799,10 +818,10 @@ export function detectWorkbenchOrCodeIntent(userText: string): boolean {
 }
 
 const THOUGHT_TAG_NAMES =
-  'think|thought|thinking|cot|cot_trigger|reasoning|scratchpad|inner_thoughts|inner_monologue|analysis|reflection|antThinking|brainstorm';
+  'think|think_nya|report_nya|thought|thinking|cot|cot_trigger|reasoning|scratchpad|inner_thoughts|inner_monologue|analysis|reflection|antThinking|brainstorm|os';
 const CONTROL_META_TAG_NAMES =
   'type|nsfw|sfw|rating|classification|category|cot_mode|safety|policy|disclaimer|status_check|judgment|verdict|meta|metadata|preface|summary_tag|mode_tag|intent';
-const WRAPPER_TAG_NAMES = 'content|response|reply|output|message|answer|dialogue';
+const WRAPPER_TAG_NAMES = 'content|response|reply|output|message|answer|dialogue|game|game_content|story_body';
 
 function stripOutsideCodeFences(raw: string, transform: (chunk: string) => string): string {
   if (!raw) return '';
@@ -816,20 +835,22 @@ function stripOutsideCodeFences(raw: string, transform: (chunk: string) => strin
 export function extractAndStripPromptTags(
   raw: string,
   options?: { stripThought?: boolean }
-): { text: string; thoughts: string[] } {
-  if (!raw) return { text: '', thoughts: [] };
+): { text: string; thoughts: string[]; quickOptions: string[]; catNotes: MeowssiahNote[] } {
+  if (!raw) return { text: '', thoughts: [], quickOptions: [], catNotes: [] };
   const thoughts: string[] = [];
+  const quickOptions: string[] = [];
+  const catNotes: MeowssiahNote[] = [];
   const stripThought = options?.stripThought !== false;
 
   const thoughtPairRe = new RegExp(
-    `<(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\1\\s*>`,
+    `<(${THOUGHT_TAG_NAMES})~?(?:\\s[^>]*)?>([\\s\\S]*?)<\\/\\1~?\\s*>`,
     'gi'
   );
   const thoughtUnclosedTailRe = new RegExp(
-    `<(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*$`,
+    `<(${THOUGHT_TAG_NAMES})~?(?:\\s[^>]*)?>[\\s\\S]*$`,
     'gi'
   );
-  const thoughtStrayTagRe = new RegExp(`<\\/?(${THOUGHT_TAG_NAMES})(?:\\s[^>]*)?>`, 'gi');
+  const thoughtStrayTagRe = new RegExp(`<\\/?(${THOUGHT_TAG_NAMES})~?(?:\\s[^>]*)?>`, 'gi');
 
   const controlPairRe = new RegExp(
     `<(${CONTROL_META_TAG_NAMES})(?:\\s[^>]*)?>[\\s\\S]*?<\\/\\1\\s*>`,
@@ -844,7 +865,16 @@ export function extractAndStripPromptTags(
   const wrapperTagRe = new RegExp(`<\\/?(${WRAPPER_TAG_NAMES})(?:\\s[^>]*)?>`, 'gi');
 
   const cleaned = stripOutsideCodeFences(raw, chunk => {
-    let s = chunk;
+    const meow = extractMeowssiahBlocks(chunk);
+    if (meow.thoughts.length > 0) thoughts.push(...meow.thoughts);
+    if (meow.options.length > 0) {
+      for (const opt of meow.options) {
+        if (!quickOptions.includes(opt)) quickOptions.push(opt);
+      }
+    }
+    if (meow.notes.length > 0) catNotes.push(...meow.notes);
+
+    let s = meow.body;
 
     for (const m of s.matchAll(thoughtPairRe)) {
       if (m[2]?.trim()) thoughts.push(m[2].trim());
@@ -868,7 +898,7 @@ export function extractAndStripPromptTags(
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 
-  return { text: cleaned, thoughts };
+  return { text: cleaned, thoughts, quickOptions, catNotes };
 }
 
 export function sanitizeLeakedPromptTags(raw: string, stripThought: boolean = true): string {
@@ -1472,7 +1502,11 @@ export function buildPromptContext(
     if (blk.kind === 'jailbreak') {
       textOut = effectiveJailbreak ? macro(effectiveJailbreak) : '';
     } else if (blk.kind === 'custom') {
-      textOut = blk.content?.trim() ? macro(blk.content.trim()) : '';
+      if (shouldSkipMeowssiahPromptEntry({ identifier: blk.id, name: blk.name, content: blk.content })) {
+        textOut = '';
+      } else {
+        textOut = blk.content?.trim() ? stripCatGodMacros(macro(blk.content.trim())) : '';
+      }
     } else {
       textOut = blockContentMap[blk.kind] || '';
     }
@@ -2237,7 +2271,7 @@ async function performLlmRequestOnce(
   },
   timeoutMs: number,
   overrideOpts?: { forceNonStream?: boolean; stripOptionalParams?: boolean }
-): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
+): Promise<{ text: string; thoughtContent?: string; quickOptions?: string[]; catNotes?: MeowssiahNote[]; truncated?: boolean; hadOnlyThought?: boolean }> {
   const normalizedUrl = normalizeApiUrl(endpoint, apiType);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
@@ -2410,13 +2444,21 @@ async function performLlmRequestOnce(
     const collectedThoughts = [...parsed.collectedThoughts];
     const truncated = parsed.truncated;
 
-    // 捕获各类思考链标签（<think> / <thought> / <thinking> / <cot> 等），并剥离 <type>non</type> 等预设控制标签
+    // 捕获各类思考链与预设块标签（<think> / <think_nya> / <report_nya> / <game> / <comment> / <summary> / <options> 等）
+    let quickOptions: string[] | undefined;
+    let catNotes: MeowssiahNote[] | undefined;
     if (replyText) {
       const stripped = extractAndStripPromptTags(replyText, {
         stripThought: params.stripThoughtTags !== false,
       });
       if (stripped.thoughts.length > 0) {
         collectedThoughts.push(...stripped.thoughts);
+      }
+      if (stripped.quickOptions.length > 0) {
+        quickOptions = stripped.quickOptions;
+      }
+      if (stripped.catNotes.length > 0) {
+        catNotes = stripped.catNotes;
       }
       replyText = stripped.text;
     }
@@ -2425,7 +2467,7 @@ async function performLlmRequestOnce(
 
     if (!replyText) {
       if (params.allowThoughtOnly && thoughtContent) {
-        return { text: '', thoughtContent, truncated, hadOnlyThought: true };
+        return { text: '', thoughtContent, quickOptions, catNotes, truncated, hadOnlyThought: true };
       }
       recordModelCallStat(endpoint, cleanModel || apiType, false, Date.now() - reqStart, '模型返回内容为空或格式不匹配');
       throw new Error('模型返回内容为空或格式不匹配');
@@ -2433,7 +2475,7 @@ async function performLlmRequestOnce(
 
     recordModelCallStat(endpoint, cleanModel || apiType, true, Date.now() - reqStart);
     addLog('info', 'LLM', `模型返回 (${cleanModel || apiType})${truncated ? ' [检测到截断]' : ''}`, thoughtContent ? `[思考链 ${thoughtContent.length} 字]\n${replyText}` : replyText);
-    return { text: replyText, thoughtContent, truncated };
+    return { text: replyText, thoughtContent, quickOptions, catNotes, truncated };
   } catch (err) {
     clearTimeout(timeoutId);
     const errMsg = err instanceof Error ? err.message : String(err);
@@ -2465,7 +2507,7 @@ async function performLlmRequestDetailed(
   },
   timeoutMs: number,
   options?: { allowRetry?: boolean; retryOnTransient5xx?: boolean }
-): Promise<{ text: string; thoughtContent?: string; truncated?: boolean; hadOnlyThought?: boolean }> {
+): Promise<{ text: string; thoughtContent?: string; quickOptions?: string[]; catNotes?: MeowssiahNote[]; truncated?: boolean; hadOnlyThought?: boolean }> {
   try {
     return await performLlmRequestOnce(endpoint, apiType, model, apiKey, messages, params, timeoutMs);
   } catch (firstErr) {
@@ -2541,7 +2583,7 @@ export async function sendChatMessage(
     chatMode?: PromptMode;
     includeThoughtChain?: boolean;
   }
-): Promise<{ text: string; thoughtContent?: string; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+): Promise<{ text: string; thoughtContent?: string; quickOptions?: string[]; catNotes?: MeowssiahNote[]; source: 'api' | 'local_fallback'; errorMessage?: string }> {
   const { apiConfig } = state;
   const activeChar = resolveActiveCharacter(state, options?.overrideChar);
   const activeMode: PromptMode = options?.chatMode || (options?.purpose === 'chat' || !options?.purpose ? activeChar.chatDisplayMode || 'wechat' : 'wechat');
@@ -2610,17 +2652,28 @@ export async function sendChatMessage(
     activeMode !== 'novel' &&
     (detectWorkbenchOrCodeIntent(latestUserText) || Boolean(options?.referencedWorkbenchIds?.length) || Boolean(state.pinnedWidgetId));
 
-  const finalizeReplyText = (raw: string) => {
+  const finalizeReply = (raw: string, baseOptions?: string[], baseNotes?: MeowssiahNote[]) => {
     const afterRegex = applyRegexScripts(raw, apiConfig.regexScripts, 'ai_output');
-    const withoutControlTags =
-      sanitizeLeakedPromptTags(afterRegex, resolvedPreset.stripThoughtTags !== false) || afterRegex;
+    const extracted = extractAndStripPromptTags(afterRegex, {
+      stripThought: resolvedPreset.stripThoughtTags !== false,
+    });
+    const withoutControlTags = extracted.text || afterRegex;
     const withoutAccidentalCode =
       purpose === 'chat'
         ? stripAccidentalCodeLeakage(withoutControlTags, allowCodeBlocks) || withoutControlTags
         : withoutControlTags;
-    return activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
-      ? stripBracketedDescriptions(withoutAccidentalCode) || withoutAccidentalCode
-      : withoutAccidentalCode;
+    const finalText =
+      activeMode !== 'novel' && (activeChar.roleplayStyle || 'natural') === 'natural'
+        ? stripBracketedDescriptions(withoutAccidentalCode) || withoutAccidentalCode
+        : withoutAccidentalCode;
+    const allowedExtras = resolveEnabledExtraFeatures(apiConfig, activeMode);
+    const rawOptions = extracted.quickOptions.length > 0 ? extracted.quickOptions : baseOptions;
+    const rawNotes = extracted.catNotes.length > 0 ? extracted.catNotes : baseNotes;
+    const filteredOptions = allowedExtras.allowOptions ? rawOptions : undefined;
+    const filteredNotes = rawNotes?.filter(n => isCatNoteAllowed(n.label, allowedExtras));
+    const quickOptions = filteredOptions && filteredOptions.length > 0 ? filteredOptions : undefined;
+    const catNotes = filteredNotes && filteredNotes.length > 0 ? filteredNotes : undefined;
+    return { text: finalText, quickOptions, catNotes };
   };
 
   // 和角色聊天时成功即只调用一次 API（不因空回/超时重复请求），仅在 502/503/504/429 上游尚未生成内容时自动短重试 1 次
@@ -2653,9 +2706,12 @@ export async function sendChatMessage(
         95000,
         singleShotOptions
       );
+      const finalized = finalizeReply(replyData.text, replyData.quickOptions, replyData.catNotes);
       return {
-        text: finalizeReplyText(replyData.text),
+        text: finalized.text,
         thoughtContent: replyData.thoughtContent,
+        quickOptions: finalized.quickOptions,
+        catNotes: finalized.catNotes,
         source: 'api',
       };
     } catch (visionErr) {
@@ -2675,9 +2731,12 @@ export async function sendChatMessage(
       95000,
       singleShotOptions
     );
+    const finalized = finalizeReply(replyData.text, replyData.quickOptions, replyData.catNotes);
     return {
-      text: finalizeReplyText(replyData.text),
+      text: finalized.text,
       thoughtContent: replyData.thoughtContent,
+      quickOptions: finalized.quickOptions,
+      catNotes: finalized.catNotes,
       source: 'api',
     };
   } catch (err: unknown) {
@@ -2694,7 +2753,7 @@ export async function sendChatMessage(
         });
 
     return {
-      text: finalizeReplyText(local.text),
+      text: finalizeReply(local.text).text,
       thoughtContent: local.thoughtContent,
       source: 'local_fallback',
       errorMessage: errorMsg,
@@ -3478,7 +3537,7 @@ function isAppleMobileDevice(): boolean {
  * 将单次模型回复按换行符、句号（以及单句长对话中的自然逗号停顿）自动拆分为 1~4 条独立聊天气泡（含代码块回复除外）
  */
 export function splitReplyIntoBubbles(rawText: string, maxBubbles = 4): string[] {
-  const trimmed = (rawText || '').trim();
+  const trimmed = sanitizeLeakedPromptTags(rawText || '', true).trim();
   if (!trimmed) return [];
   if (/```[\s\S]*```/.test(trimmed)) {
     return [trimmed];
@@ -4761,7 +4820,7 @@ export async function generateGroupMemberReply(
   targetMember: CharacterCard,
   groupMessages: Message[],
   triggerInstruction: string
-): Promise<{ text: string; thoughtContent?: string; skipped?: boolean; source: 'api' | 'local_fallback'; errorMessage?: string }> {
+): Promise<{ text: string; thoughtContent?: string; quickOptions?: string[]; catNotes?: MeowssiahNote[]; skipped?: boolean; source: 'api' | 'local_fallback'; errorMessage?: string }> {
   const userName = state.userProfile?.name || '我';
   const nick = targetMember.userNickname || userName || '你';
   const members = group.memberIds

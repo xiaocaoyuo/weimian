@@ -21,6 +21,11 @@ import {
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
   splitReplyIntoBubbles, openAmapApp, reverseGeocodeAmap, generateMomentPostContent
 } from '../utils/ai';
+import {
+  isCatNoteAllowed,
+  isPureLeakedMetaText,
+  resolveEnabledExtraFeatures,
+} from '../utils/meowssiah';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { isNaiConfigured } from '../utils/nai';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
@@ -249,6 +254,7 @@ export const ChatScreen: React.FC<Props> = ({
     drawerW: number;
   } | null>(null);
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
+  const [expandedCatNotes, setExpandedCatNotes] = React.useState<Record<string, boolean>>({});
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
   const [menuState, setMenuState] = React.useState<{ msgId: string; x: number; y: number } | null>(null);
   const activeMenuMsgId = menuState?.msgId || null;
@@ -490,7 +496,8 @@ export const ChatScreen: React.FC<Props> = ({
     (
       rawReply: string,
       prefix = 'msg_r_',
-      thoughtContent?: string
+      thoughtContent?: string,
+      extra?: { quickOptions?: string[]; catNotes?: { label: string; content: string }[] }
     ): {
       msgs: Message[];
       snippet: string;
@@ -731,17 +738,33 @@ export const ChatScreen: React.FC<Props> = ({
                           ? `[表情包] ${memeTag}`
                           : cleanText || (hasPoke ? `${character.name || 'TA'} 拍了拍你` : '嗯哼。');
 
+      if ((extra?.quickOptions?.length || extra?.catNotes?.length) && msgs.length > 0) {
+        const lastIdx = msgs.length - 1;
+        msgs[lastIdx] = {
+          ...msgs[lastIdx],
+          ...(extra.quickOptions?.length ? { quickOptions: extra.quickOptions } : {}),
+          ...(extra.catNotes?.length ? { catNotes: extra.catNotes } : {}),
+        };
+      }
+
       return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest };
     },
     [character, isNovelMode, state.customMemes]
   );
 
   const applyCharReplyResult = React.useCallback(
-    (rawText: string, prefix = 'msg_r_', thoughtContent?: string, userRequestText?: string) => {
+    (
+      rawText: string,
+      prefix = 'msg_r_',
+      thoughtContent?: string,
+      userRequestText?: string,
+      extra?: { quickOptions?: string[]; catNotes?: { label: string; content: string }[] }
+    ) => {
       const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest } = buildCharReplyMessage(
         rawText,
         prefix,
-        thoughtContent
+        thoughtContent,
+        extra
       );
       if (artifacts.length > 0) {
         onSaveWorkbenchItems?.(artifacts);
@@ -1191,7 +1214,10 @@ export const ChatScreen: React.FC<Props> = ({
         setLocalTyping(false);
         sounds.playReceive();
 
-        const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, text);
+        const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, text, {
+          quickOptions: replyData.quickOptions,
+          catNotes: replyData.catNotes,
+        });
 
         if (
           userRequestedMoment &&
@@ -1417,7 +1443,10 @@ export const ChatScreen: React.FC<Props> = ({
       setTimeout(() => {
         setLocalTyping(false);
         sounds.playReceive();
-        applyCharReplyResult(replyData.text, 'msg_rm_', replyData.thoughtContent);
+        applyCharReplyResult(replyData.text, 'msg_rm_', replyData.thoughtContent, undefined, {
+          quickOptions: replyData.quickOptions,
+          catNotes: replyData.catNotes,
+        });
       }, delay);
     } catch {
       setLocalTyping(false);
@@ -1690,7 +1719,10 @@ export const ChatScreen: React.FC<Props> = ({
       setTimeout(() => {
         setLocalTyping(false);
         sounds.playReceive();
-        const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, cleanSpoken);
+        const applied = applyCharReplyResult(replyData.text, 'msg_r_', replyData.thoughtContent, cleanSpoken, {
+          quickOptions: replyData.quickOptions,
+          catNotes: replyData.catNotes,
+        });
         if (voiceRequestedImage && !applied.hasImageRequest) {
           openFallbackImagePromptModal(stateForVoiceAi, cleanSpoken, replyData.text);
         }
@@ -2902,9 +2934,16 @@ export const ChatScreen: React.FC<Props> = ({
           }
 
           const isMsgSelected = selectedMsgIds.has(msg.id);
+          const strippedMsgContent =
+            !isUser && !isSystem
+              ? sanitizeLeakedPromptTags(msg.content, true)
+              : msg.content;
+          if (!isUser && !isSystem && msg.type === 'text' && !strippedMsgContent.trim() && isPureLeakedMetaText(msg.content)) {
+            return null;
+          }
           const cleanMsgContent =
             !isUser && !isSystem
-              ? sanitizeLeakedPromptTags(msg.content, true) || msg.content
+              ? (isPureLeakedMetaText(msg.content) ? strippedMsgContent : strippedMsgContent || msg.content)
               : msg.content;
           const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((cleanMsgContent || '').length / 4)));
           const isThoughtOpen = !collapsedThoughts[msg.id];
@@ -2947,6 +2986,83 @@ export const ChatScreen: React.FC<Props> = ({
                     {msg.thoughtContent}
                   </div>
                 )}
+              </div>
+            ) : null;
+
+          const allowedExtraFeatures = resolveEnabledExtraFeatures(
+            state.apiConfig,
+            isNovelMode ? 'novel' : 'wechat'
+          );
+          const visibleCatNotes =
+            !isUser && msg.catNotes
+              ? msg.catNotes.filter(n => isCatNoteAllowed(n.label, allowedExtraFeatures))
+              : [];
+
+          const catNotesNode =
+            visibleCatNotes.length > 0 ? (
+              <div className="mt-1.5 space-y-1 max-w-full" onPointerDown={e => e.stopPropagation()}>
+                {visibleCatNotes.map((note, nIdx) => {
+                  const noteKey = `${msg.id}_${nIdx}`;
+                  const isNoteOpen = Boolean(expandedCatNotes[noteKey]);
+                  return (
+                    <div
+                      key={noteKey}
+                      onClick={e => {
+                        e.stopPropagation();
+                        setExpandedCatNotes(prev => ({ ...prev, [noteKey]: !prev[noteKey] }));
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed cursor-pointer transition-all"
+                      style={{
+                        backgroundColor: hexToRgba(charBubbleHex, Math.min(0.45, Math.max(0.1, bubbleOpacity * 0.45))),
+                        borderColor: theme.bubbleBorderColor,
+                        color: theme.subtitleColor,
+                        ...bubbleFilterStyle,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-semibold opacity-90">
+                        <span>{note.label}</span>
+                        {isNoteOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </div>
+                      {isNoteOpen && (
+                        <div className="mt-1 whitespace-pre-wrap select-text opacity-85 text-[11px] leading-relaxed">
+                          {note.content}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null;
+
+          const quickOptionsNode =
+            !isUser &&
+            allowedExtraFeatures.allowOptions &&
+            msg.quickOptions &&
+            msg.quickOptions.length > 0 &&
+            msgIdx === displayedMessages.length - 1 ? (
+              <div
+                className="mt-2 flex flex-col gap-1.5 max-w-full"
+                onPointerDown={e => e.stopPropagation()}
+              >
+                {msg.quickOptions.map((opt, oIdx) => (
+                  <button
+                    key={`${msg.id}_opt_${oIdx}`}
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      handleSendText(opt);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl border text-[12px] leading-snug active:scale-[0.98] transition-all cursor-pointer"
+                    style={{
+                      backgroundColor: hexToRgba(charBubbleHex, Math.min(0.65, Math.max(0.22, bubbleOpacity * 0.65))),
+                      borderColor: theme.bubbleBorderColor,
+                      color: charTextColor,
+                      ...bubbleFilterStyle,
+                    }}
+                  >
+                    {opt}
+                  </button>
+                ))}
               </div>
             ) : null;
 
@@ -3134,6 +3250,8 @@ export const ChatScreen: React.FC<Props> = ({
                     </div>
                   )}
 
+                  {catNotesNode}
+                  {quickOptionsNode}
                   </div>
                 </div>
               </React.Fragment>
@@ -3453,6 +3571,9 @@ export const ChatScreen: React.FC<Props> = ({
                     )}
                   </div>
                 )}
+
+                {catNotesNode}
+                {quickOptionsNode}
 
                 {/* 微信语音/视频通话时长气泡（发在拨出方一侧，不含通话文字内容） */}
                 {msg.type === 'call_log' && (

@@ -19,6 +19,11 @@ import {
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
   splitReplyIntoBubbles, openAmapApp
 } from '../utils/ai';
+import {
+  isCatNoteAllowed,
+  isPureLeakedMetaText,
+  resolveEnabledExtraFeatures,
+} from '../utils/meowssiah';
 import { hexToRgba, compressImageFile } from '../utils/storage';
 import { extractWorkbenchArtifacts } from '../utils/workbench';
 import { MEME_STICKERS, MemeStickerCard, findMemeSticker } from '../utils/memes';
@@ -219,6 +224,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   const [emojiTab, setEmojiTab] = React.useState<'emoji' | 'meme'>('emoji');
   const memeKeywordInputRef = React.useRef<HTMLInputElement | null>(null);
   const [collapsedThoughts, setCollapsedThoughts] = React.useState<Record<string, boolean>>({});
+  const [expandedCatNotes, setExpandedCatNotes] = React.useState<Record<string, boolean>>({});
   const [quoteTarget, setQuoteTarget] = React.useState<MessageQuote | null>(null);
   const [menuState, setMenuState] = React.useState<{ msgId: string; x: number; y: number } | null>(null);
   const activeMenuMsgId = menuState?.msgId || null;
@@ -384,7 +390,8 @@ export const GroupChatScreen: React.FC<Props> = ({
       member: CharacterCard,
       rawReply: string,
       prefix = 'gmsg_',
-      thoughtContent?: string
+      thoughtContent?: string,
+      extra?: { quickOptions?: string[]; catNotes?: { label: string; content: string }[] }
     ): { msgs: Message[]; snippet: string; artifacts: WorkbenchItem[] } => {
       const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing, amapPois, amapRoutes, weatherCities } = parseCharacterRichActions(rawReply);
       const cleanText =
@@ -593,6 +600,15 @@ export const GroupChatScreen: React.FC<Props> = ({
                       ? `[表情包] ${memeTag}`
                       : cleanText || rawReply;
 
+      if ((extra?.quickOptions?.length || extra?.catNotes?.length) && msgs.length > 0) {
+        const lastIdx = msgs.length - 1;
+        msgs[lastIdx] = {
+          ...msgs[lastIdx],
+          ...(extra.quickOptions?.length ? { quickOptions: extra.quickOptions } : {}),
+          ...(extra.catNotes?.length ? { catNotes: extra.catNotes } : {}),
+        };
+      }
+
       return {
         msgs,
         snippet: `${member.name || '群友'}: ${rawSnip}`,
@@ -646,7 +662,8 @@ export const GroupChatScreen: React.FC<Props> = ({
           member,
           rawText,
           `gmsg_${idx}_`,
-          res.thoughtContent
+          res.thoughtContent,
+          { quickOptions: res.quickOptions, catNotes: res.catNotes }
         );
         if (artifacts.length > 0) {
           onSaveWorkbenchItems?.(artifacts);
@@ -1956,9 +1973,16 @@ export const GroupChatScreen: React.FC<Props> = ({
             : senderChar?.avatarText || msg.senderAvatarText || displayName[0] || 'TA';
 
           const isMsgSelected = selectedMsgIds.has(msg.id);
+          const strippedMsgContent =
+            !isUser && !isSystem
+              ? sanitizeLeakedPromptTags(msg.content, true)
+              : msg.content;
+          if (!isUser && !isSystem && msg.type === 'text' && !strippedMsgContent.trim() && isPureLeakedMetaText(msg.content)) {
+            return null;
+          }
           const cleanMsgContent =
             !isUser && !isSystem
-              ? sanitizeLeakedPromptTags(msg.content, true) || msg.content
+              ? (isPureLeakedMetaText(msg.content) ? strippedMsgContent : strippedMsgContent || msg.content)
               : msg.content;
           const estimatedTextSec = Math.max(2, Math.min(25, Math.ceil((cleanMsgContent || '').length / 4)));
 
@@ -1990,6 +2014,83 @@ export const GroupChatScreen: React.FC<Props> = ({
                     {msg.thoughtContent}
                   </div>
                 )}
+              </div>
+            ) : null;
+
+          const allowedExtraFeatures = resolveEnabledExtraFeatures(
+            state.apiConfig,
+            isNovelMode ? 'novel' : 'wechat'
+          );
+          const visibleGroupCatNotes =
+            !isUser && msg.catNotes
+              ? msg.catNotes.filter(n => isCatNoteAllowed(n.label, allowedExtraFeatures))
+              : [];
+
+          const groupCatNotesNode =
+            visibleGroupCatNotes.length > 0 ? (
+              <div className="mt-1.5 space-y-1 max-w-full" onPointerDown={e => e.stopPropagation()}>
+                {visibleGroupCatNotes.map((note, nIdx) => {
+                  const noteKey = `${msg.id}_${nIdx}`;
+                  const isNoteOpen = Boolean(expandedCatNotes[noteKey]);
+                  return (
+                    <div
+                      key={noteKey}
+                      onClick={e => {
+                        e.stopPropagation();
+                        setExpandedCatNotes(prev => ({ ...prev, [noteKey]: !prev[noteKey] }));
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed cursor-pointer transition-all"
+                      style={{
+                        backgroundColor: hexToRgba(charBubbleHex, Math.min(0.45, Math.max(0.1, bubbleOpacity * 0.45))),
+                        borderColor: theme.bubbleBorderColor,
+                        color: theme.subtitleColor,
+                        ...bubbleFilterStyle,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-semibold opacity-90">
+                        <span>{note.label}</span>
+                        {isNoteOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      </div>
+                      {isNoteOpen && (
+                        <div className="mt-1 whitespace-pre-wrap select-text opacity-85 text-[11px] leading-relaxed">
+                          {note.content}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null;
+
+          const groupQuickOptionsNode =
+            !isUser &&
+            allowedExtraFeatures.allowOptions &&
+            msg.quickOptions &&
+            msg.quickOptions.length > 0 &&
+            msgIdx === displayedMessages.length - 1 ? (
+              <div
+                className="mt-2 flex flex-col gap-1.5 max-w-full"
+                onPointerDown={e => e.stopPropagation()}
+              >
+                {msg.quickOptions.map((opt, oIdx) => (
+                  <button
+                    key={`${msg.id}_opt_${oIdx}`}
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      handleSendText(opt);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl border text-[12px] leading-snug active:scale-[0.98] transition-all cursor-pointer"
+                    style={{
+                      backgroundColor: hexToRgba(charBubbleHex, Math.min(0.65, Math.max(0.22, bubbleOpacity * 0.65))),
+                      borderColor: theme.bubbleBorderColor,
+                      color: charTextColor,
+                      ...bubbleFilterStyle,
+                    }}
+                  >
+                    {opt}
+                  </button>
+                ))}
               </div>
             ) : null;
 
@@ -2163,6 +2264,8 @@ export const GroupChatScreen: React.FC<Props> = ({
                           <span>{playingVoiceId === msg.id ? '朗读中' : '听正文'}</span>
                         </button>
                       </div>
+                      {groupCatNotesNode}
+                      {groupQuickOptionsNode}
                     </div>
                   )}
 
@@ -2467,6 +2570,9 @@ export const GroupChatScreen: React.FC<Props> = ({
                     <span>{playingVoiceId === msg.id ? '播放中' : '语音'}</span>
                   </button>
                 )}
+
+                {groupCatNotesNode}
+                {groupQuickOptionsNode}
 
                 {/* 库快捷卡片 */}
                 {!isUser && msg.type === 'text' && ((msg.attachedWorkbenchIds && msg.attachedWorkbenchIds.length > 0) || /```[\s\S]*?```/.test(msg.content)) && onOpenWorkbench && (

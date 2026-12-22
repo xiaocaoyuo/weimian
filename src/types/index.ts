@@ -164,6 +164,8 @@ export interface Message {
   type: 'text' | 'image' | 'voice' | 'transfer' | 'red_packet' | 'call_log' | 'poke' | 'meme' | 'sing' | 'location' | 'amap_route' | 'weather';
   content: string;
   thoughtContent?: string; // 模型思考链内容（仅在该角色开启思考链时展示）
+  quickOptions?: string[]; // 预设互动行动选项（如 Meowssiah <options>）
+  catNotes?: { label: string; content: string }[]; // 预设附带折叠便签（悄悄话 / 场记卡 / 背景剧情）
   translatedContent?: string; // 非中文消息的中文译文缓存
   showTranslation?: boolean; // 是否展开译文
   swipes?: string[]; // SillyTavern 多版本候选回复 (Swipes)

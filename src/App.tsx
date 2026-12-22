@@ -666,6 +666,8 @@ export default function App() {
               memeTag: idx === segments.length - 1 ? parsed.memeTag : undefined,
               memeImageUrl: idx === segments.length - 1 ? matchedMeme?.imageUrl : undefined,
               thoughtContent: idx === 0 ? res.thoughtContent : undefined,
+              quickOptions: idx === segments.length - 1 ? res.quickOptions : undefined,
+              catNotes: idx === segments.length - 1 ? res.catNotes : undefined,
               timestamp: msgNow + idx,
             }));
             snippet = segments[segments.length - 1] || fallbackFinal;
