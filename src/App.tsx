@@ -113,6 +113,20 @@ export default function App() {
       return false;
     }
   });
+  const [tarotLocked, setTarotLocked] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_tarot_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [tarotOpen, setTarotOpen] = React.useState<boolean>(() => {
+    try {
+      return localStorage.getItem('weimian_tarot_locked') === '1';
+    } catch {
+      return false;
+    }
+  });
   const toggleNovelReaderLocked = React.useCallback(() => {
     setNovelReaderLocked(prev => {
       const next = !prev;
@@ -120,7 +134,9 @@ export default function App() {
         if (next) {
           localStorage.setItem('weimian_novel_reader_locked', '1');
           localStorage.removeItem('weimian_cowrite_locked');
+          localStorage.removeItem('weimian_tarot_locked');
           setCoWriteLocked(false);
+          setTarotLocked(false);
         } else {
           localStorage.removeItem('weimian_novel_reader_locked');
         }
@@ -137,9 +153,30 @@ export default function App() {
         if (next) {
           localStorage.setItem('weimian_cowrite_locked', '1');
           localStorage.removeItem('weimian_novel_reader_locked');
+          localStorage.removeItem('weimian_tarot_locked');
           setNovelReaderLocked(false);
+          setTarotLocked(false);
         } else {
           localStorage.removeItem('weimian_cowrite_locked');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+  const toggleTarotLocked = React.useCallback(() => {
+    setTarotLocked(prev => {
+      const next = !prev;
+      try {
+        if (next) {
+          localStorage.setItem('weimian_tarot_locked', '1');
+          localStorage.removeItem('weimian_novel_reader_locked');
+          localStorage.removeItem('weimian_cowrite_locked');
+          setNovelReaderLocked(false);
+          setCoWriteLocked(false);
+        } else {
+          localStorage.removeItem('weimian_tarot_locked');
         }
       } catch {
         // ignore storage errors
@@ -155,7 +192,10 @@ export default function App() {
     if (!coWriteLocked) {
       setCoWriteOpen(false);
     }
-  }, [novelReaderLocked, coWriteLocked]);
+    if (!tarotLocked) {
+      setTarotOpen(false);
+    }
+  }, [novelReaderLocked, coWriteLocked, tarotLocked]);
   const [homeLibraryDragProgress, setHomeLibraryDragProgress] = React.useState<number | null>(null);
   const homeLibrarySwipeRef = React.useRef<{
     startX: number;
@@ -4110,7 +4150,7 @@ export default function App() {
       )}
 
       {/* 未眠首页 / 聊天页左向右滑出的「库」抽屉（锁定时保持挂载在屏外，避免重开白屏闪烁） */}
-      {(homeLibraryOpen || homeLibraryDragProgress !== null || (novelReaderLocked && novelReaderOpen) || (coWriteLocked && coWriteOpen)) && (() => {
+      {(homeLibraryOpen || homeLibraryDragProgress !== null || (novelReaderLocked && novelReaderOpen) || (coWriteLocked && coWriteOpen) || (tarotLocked && tarotOpen)) && (() => {
         const isLibVisible = homeLibraryOpen || homeLibraryDragProgress !== null;
         const progress = homeLibraryDragProgress !== null ? homeLibraryDragProgress : homeLibraryOpen ? 1 : 0;
         const isDragging = homeLibraryDragProgress !== null;
@@ -4235,6 +4275,10 @@ export default function App() {
                 onSetCoWriteOpen={setCoWriteOpen}
                 coWriteLocked={coWriteLocked}
                 onToggleCoWriteLocked={toggleCoWriteLocked}
+                tarotOpen={tarotOpen}
+                onSetTarotOpen={setTarotOpen}
+                tarotLocked={tarotLocked}
+                onToggleTarotLocked={toggleTarotLocked}
               />
             </div>
           </div>

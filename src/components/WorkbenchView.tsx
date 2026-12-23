@@ -40,6 +40,10 @@ interface Props {
   onSetCoWriteOpen?: (open: boolean) => void;
   coWriteLocked?: boolean;
   onToggleCoWriteLocked?: () => void;
+  tarotOpen?: boolean;
+  onSetTarotOpen?: (open: boolean) => void;
+  tarotLocked?: boolean;
+  onToggleTarotLocked?: () => void;
 }
 
 export const WorkbenchView: React.FC<Props> = ({
@@ -63,6 +67,10 @@ export const WorkbenchView: React.FC<Props> = ({
   onSetCoWriteOpen,
   coWriteLocked: controlledCoWriteLocked,
   onToggleCoWriteLocked,
+  tarotOpen: controlledTarotOpen,
+  onSetTarotOpen,
+  tarotLocked: controlledTarotLocked,
+  onToggleTarotLocked,
 }) => {
   const items = state.workbenchItems || [];
   const pinnedWidgetId = state.pinnedWidgetId || '';
@@ -80,6 +88,7 @@ export const WorkbenchView: React.FC<Props> = ({
   const [localCoWriteOpen, setLocalCoWriteOpen] = React.useState(false);
   const [localCoWriteLocked, setLocalCoWriteLocked] = React.useState(false);
   const [localTarotOpen, setLocalTarotOpen] = React.useState(false);
+  const [localTarotLocked, setLocalTarotLocked] = React.useState(false);
   const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
   const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
   const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
@@ -90,6 +99,11 @@ export const WorkbenchView: React.FC<Props> = ({
   const coWriteLocked = controlledCoWriteLocked ?? localCoWriteLocked;
   const handleToggleCoWriteLocked =
     onToggleCoWriteLocked ?? (() => setLocalCoWriteLocked(prev => !prev));
+  const tarotOpen = controlledTarotOpen ?? localTarotOpen;
+  const setTarotOpen = onSetTarotOpen ?? setLocalTarotOpen;
+  const tarotLocked = controlledTarotLocked ?? localTarotLocked;
+  const handleToggleTarotLocked =
+    onToggleTarotLocked ?? (() => setLocalTarotLocked(prev => !prev));
 
   const [newTitle, setNewTitle] = React.useState('');
   const [newKind, setNewKind] = React.useState<'beautify' | 'widget'>('beautify');
@@ -271,12 +285,21 @@ export const WorkbenchView: React.FC<Props> = ({
     );
   }
 
-  if (localTarotOpen) {
+  if (tarotOpen) {
     return (
       <TarotView
         state={state}
         isActive={isDrawerOpen}
-        onClose={() => setLocalTarotOpen(false)}
+        locked={tarotLocked}
+        onToggleLock={handleToggleTarotLocked}
+        onExitDrawer={onClose}
+        onClose={() => {
+          if (tarotLocked) {
+            onClose();
+          } else {
+            setTarotOpen(false);
+          }
+        }}
       />
     );
   }
@@ -580,7 +603,7 @@ export const WorkbenchView: React.FC<Props> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setLocalTarotOpen(true)}
+                onClick={() => setTarotOpen(true)}
                 className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
               >
                 抽牌

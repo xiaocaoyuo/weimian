@@ -337,7 +337,7 @@ function matchCardByHeading(line: string, lookup: Map<string, TarotCard>, cards:
 function extractLabeledField(block: string, labels: string[]): string {
   const escaped = labels.map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const re = new RegExp(
-    `(?:^|\\n)\\s*(?:${escaped})\\s*[:：]?\\s*([\\s\\S]*?)(?=\\n\\s*(?:正位|逆位|正位含义|逆位含义|说明书原文|原文|牌义|释义|作者解读|作者寄语|作者的话|解读|冥想短句|冥想|肯定句|affirmation|meditation|upright|reversed|keywords?|关键词)\\s*[:：]|$)`,
+    `(?:^|\\n)\\s*(?:${escaped})\\s*[:：]?\\s*([\\s\\S]*?)(?=\\n\\s*(?:正位解释|正位牌意|正位含义|正位关键词|正位|逆位解释|逆位牌意|逆位含义|逆位关键词|逆位|卡牌原文|说明书原文|核心牌意|原文|牌意|释义|作者解读|作者寄语|作者的话|解读|冥想短句|冥想|肯定句|affirmation|meditation|upright|reversed|keywords?|关键词)\\s*[:：]|$)`,
     'i'
   );
   const m = block.match(re);
@@ -389,9 +389,9 @@ export function parseGuidebookPlainText(rawText: string, existingCards: TarotCar
     const body = sec.lines.join('\n').trim();
     if (!body) continue;
 
-    const upright = extractLabeledField(body, ['正位含义', '正位关键词', '正位', 'upright']);
-    const reversed = extractLabeledField(body, ['逆位含义', '逆位关键词', '逆位', 'reversed']);
-    const guidebook = extractLabeledField(body, ['说明书原文', '原文', '完整牌义', '牌义', '释义']);
+    const upright = extractLabeledField(body, ['正位解释', '正位牌意', '正位含义', '正位关键词', '正位', 'upright']);
+    const reversed = extractLabeledField(body, ['逆位解释', '逆位牌意', '逆位含义', '逆位关键词', '逆位', 'reversed']);
+    const guidebook = extractLabeledField(body, ['卡牌原文', '说明书原文', '核心牌意', '牌意', '原文', '完整牌义', '牌义', '释义']);
     const authorNote = extractLabeledField(body, ['作者解读', '作者寄语', '作者的话', '作者注解', '解读']);
     const meditation = extractLabeledField(body, ['冥想短句', '冥想', '肯定句', 'meditation', 'affirmation']);
 
@@ -399,7 +399,11 @@ export function parseGuidebookPlainText(rawText: string, existingCards: TarotCar
     if (reversed) card.reversed = reversed;
     if (authorNote) card.authorNote = authorNote;
     if (meditation) card.meditation = meditation;
-    card.guidebookText = guidebook || body;
+    if (guidebook) {
+      card.guidebookText = guidebook;
+    } else if (!upright && !reversed) {
+      card.guidebookText = body;
+    }
 
     matchedIds.add(card.id);
   }
@@ -436,9 +440,9 @@ function applyJsonRecordToCard(card: TarotCard, item: Record<string, unknown>): 
     }
     return '';
   };
-  const upright = str(['upright', '正位', '正位含义', '正位关键词']);
-  const reversed = str(['reversed', '逆位', '逆位含义', '逆位关键词']);
-  const guidebookText = str(['guidebookText', 'guidebook', 'original', '说明书原文', '原文', '释义']);
+  const upright = str(['upright', '正位解释', '正位牌意', '正位含义', '正位关键词', '正位']);
+  const reversed = str(['reversed', '逆位解释', '逆位牌意', '逆位含义', '逆位关键词', '逆位']);
+  const guidebookText = str(['guidebookText', 'guidebook', 'original', '卡牌原文', '牌意', '核心牌意', '说明书原文', '原文', '释义']);
   const authorNote = str(['authorNote', 'author', '作者解读', '解读']);
   const meditation = str(['meditation', 'affirmation', '冥想短句', '冥想']);
   const nameCn = str(['nameCn', 'name_cn', '牌名', '中文名']);
@@ -545,7 +549,7 @@ export function buildTarotAiPrompt(params: {
     '【绝对铁律】',
     '1. 牌名、牌位、正位/逆位全部已由程序随机抽出，你绝对不得更改、替换、调换顺序或自行编造任何牌名与正逆位。',
     '2. 仅基于用户提供的问题、牌阵牌位、实际抽牌结果与提供的说明书原文进行解析。',
-    '3. 若某张牌的「说明书原文」标注为“未录入 / 说明书资料不足”，你必须在对应位置及“说明书依据”章节如实说明“说明书资料不足，以下结合传统关键词与牌位含义参考解读”，绝不能伪造或编造原作者原文引句。',
+    '3. 若某张牌的「卡牌原文（牌意）」标注为“未录入 / 说明书资料不足”，你必须在对应位置及“说明书依据”章节如实说明“说明书资料不足，以下结合当前正/逆位解释与牌位含义参考解读”，绝不能伪造或编造原作者原文引句。',
     '4. 严格按以下七个一级小标题顺序输出（使用 Markdown `##` 标题，不要增删标题名）：',
     '## 问题概述',
     '## 牌阵总览',
@@ -565,8 +569,8 @@ export function buildTarotAiPrompt(params: {
         `牌位 ${c.slotIndex}【${c.slotName}】（${c.slotMeaning}）`,
         `- 实际抽到：${c.nameCn}（${c.nameEn}）｜${orientation}`,
         `- 所属分类：${c.suitLabel}`,
-        `- 当前位置参考关键词：${meaning || '无'}`,
-        `- 说明书原文：${c.guidebookText.trim() || '未录入 / 说明书资料不足'}`,
+        `- ${orientation}解释：${meaning || '未录入'}`,
+        `- 卡牌原文（牌意）：${c.guidebookText.trim() || '未录入 / 说明书资料不足'}`,
       ];
       if (c.authorNote.trim()) lines.push(`- 作者解读：${c.authorNote.trim()}`);
       if (c.meditation.trim()) lines.push(`- 冥想短句：${c.meditation.trim()}`);
