@@ -3,7 +3,7 @@ import { AppState, ThemeColors, WorkbenchItem } from '../types';
 import {
   ChevronLeft, Code2, Paintbrush, Play, Trash2, Check,
   Copy, Download, Plus, RotateCcw, Pin, MessageSquareQuote, X, PinOff,
-  Pencil, Bookmark, BookOpen, PenLine
+  Pencil, Bookmark, BookOpen, PenLine, Sparkles
 } from 'lucide-react';
 import {
   buildThemeFromPatch,
@@ -16,6 +16,7 @@ import { materializeThemeComponents, resolveComponentStyle, resolveThemeBars } f
 import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { NovelReaderView } from './NovelReaderView';
 import { CoWriteNovelView } from './CoWriteNovelView';
+import { TarotView } from './TarotView';
 import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
@@ -78,6 +79,7 @@ export const WorkbenchView: React.FC<Props> = ({
   const [localNovelReaderLocked, setLocalNovelReaderLocked] = React.useState(false);
   const [localCoWriteOpen, setLocalCoWriteOpen] = React.useState(false);
   const [localCoWriteLocked, setLocalCoWriteLocked] = React.useState(false);
+  const [localTarotOpen, setLocalTarotOpen] = React.useState(false);
   const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
   const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
   const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
@@ -265,6 +267,16 @@ export const WorkbenchView: React.FC<Props> = ({
             setCoWriteOpen(false);
           }
         }}
+      />
+    );
+  }
+
+  if (localTarotOpen) {
+    return (
+      <TarotView
+        state={state}
+        isActive={isDrawerOpen}
+        onClose={() => setLocalTarotOpen(false)}
       />
     );
   }
@@ -549,6 +561,29 @@ export const WorkbenchView: React.FC<Props> = ({
                 className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
               >
                 进入
+              </button>
+            </div>
+
+            <div
+              data-ui-component="homeLibraryCard"
+              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
+              style={{
+                ...cardStyle.boxStyle,
+                color: cardStyle.textColor,
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
+                  <Sparkles className="w-5 h-5" />
+                </div>
+                <div className="text-[13px] font-semibold truncate">仲夏之子塔罗</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLocalTarotOpen(true)}
+                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                抽牌
               </button>
             </div>
           </>

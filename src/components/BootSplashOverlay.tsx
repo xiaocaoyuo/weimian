@@ -209,7 +209,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
       </svg>
 
       {/* 四角极细标尺线 */}
-      <div className="absolute inset-4 sm:inset-8 pointer-events-none animate-boot-corner">
+      <div className={`absolute inset-4 sm:inset-8 pointer-events-none ${forceShow ? 'animate-boot-corner' : ''}`}>
         <div className="absolute top-0 left-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
         <div className="absolute top-0 left-0 w-[1px] h-5" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
         <div className="absolute top-0 right-0 w-5 h-[1px]" style={{ backgroundColor: hexToRgba(accent, 0.35) }} />
@@ -221,7 +221,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
       </div>
 
       {/* 顶部极简时间 */}
-      <header className="relative z-10 flex flex-col items-center pt-2 animate-weimian-clock">
+      <header className={`relative z-10 flex flex-col items-center pt-2 ${forceShow ? 'animate-weimian-clock' : ''}`}>
         <div
           className="flex items-center gap-2.5 text-[11px] tracking-[0.26em] tabular-nums"
           style={{ color: subtitleColor }}
@@ -239,7 +239,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
           </span>
         </div>
         <div
-          className="w-[1px] h-6 mt-3 animate-boot-line-y"
+          className={`w-[1px] h-6 mt-3 ${forceShow ? 'animate-boot-line-y' : ''}`}
           style={{ background: `linear-gradient(to bottom, ${hexToRgba(accent, 0.45)}, transparent)` }}
         />
       </header>
@@ -247,7 +247,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
       {/* 中央主视觉焦点（适配用户波形月牙 Logo 与字体定制） */}
       <main className="relative z-10 flex flex-col items-center justify-center text-center my-auto px-4 max-w-xl w-full">
         {cfg.showLogo && !logoLoadError && (
-          <div className="relative flex items-center justify-center mb-5 animate-boot-logo-in">
+          <div className={`relative flex items-center justify-center mb-5 ${forceShow ? 'animate-boot-logo-in' : 'wm-boot-logo-wrap'}`}>
             <div
               className="rounded-full absolute pointer-events-none blur-3xl animate-moon-halo"
               style={{
@@ -312,7 +312,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
 
         {(cfg.brandScript || '').trim() && (
           <p
-            className="animate-weimian-script leading-tight"
+            className={`${forceShow ? 'animate-weimian-script ' : ''}leading-tight`}
             style={{
               color: accent,
               fontFamily: '"Great Vibes", "Cormorant Garamond", "Snell Roundhand", Georgia, serif',
@@ -325,7 +325,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
           </p>
         )}
 
-        <div className="flex items-center justify-center gap-3 w-full max-w-[220px] my-3 animate-boot-line-x">
+        <div className={`flex items-center justify-center gap-3 w-full max-w-[220px] my-3 ${forceShow ? 'animate-boot-line-x' : ''}`}>
           <div
             className="flex-1 h-[1px]"
             style={{ background: `linear-gradient(to right, transparent, ${hexToRgba(accent, 0.52)})` }}
@@ -339,7 +339,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
 
         {(cfg.brandTitle || '').trim() && (
           <h1
-            className="font-semibold tracking-[0.46em] pl-[0.46em] animate-weimian-title"
+            className={`font-semibold tracking-[0.46em] pl-[0.46em] ${forceShow ? 'animate-weimian-title' : ''}`}
             style={{
               color: titleColor,
               fontSize: 'clamp(1.9rem, 5.2vw, 2.55rem)',
@@ -353,7 +353,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
 
         {(cfg.brandSubtitle || '').trim() && (
           <p
-            className="mt-3 text-[11px] sm:text-xs tracking-[0.22em] animate-weimian-sub"
+            className={`mt-3 text-[11px] sm:text-xs tracking-[0.22em] ${forceShow ? 'animate-weimian-sub' : ''}`}
             style={{ color: subtitleColor }}
           >
             {cfg.brandSubtitle}
@@ -362,7 +362,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
       </main>
 
       {/* 底部收尾与轻触提示 */}
-      <footer className="relative z-10 flex flex-col items-center gap-2 pb-1 animate-weimian-sub">
+      <footer className={`relative z-10 flex flex-col items-center gap-2 pb-1 ${forceShow ? 'animate-weimian-sub' : ''}`}>
         <span className="text-[10px] tracking-[0.2em] opacity-60" style={{ color: subtitleColor }}>
           {cfg.autoDismiss ? '轻触屏幕跳过' : '轻触任意处进入'}
         </span>
