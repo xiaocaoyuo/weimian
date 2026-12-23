@@ -10,7 +10,6 @@
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="theme-color" content="#eef6ff" />
-    <meta name="color-scheme" content="light" />
     <link rel="icon" type="image/png" href="/app-logo.png" />
     <link rel="apple-touch-icon" href="/app-logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -18,168 +17,39 @@
     <link
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap"
       rel="stylesheet"
-      media="print"
-      onload="this.media='all'"
     />
-    <noscript>
-      <link
-        href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400;1,500&family=Great+Vibes&display=swap"
-        rel="stylesheet"
-      />
-    </noscript>
     <style>
       html, body {
         margin: 0;
         padding: 0;
-        background-color: #eef6ff;
         background: var(--wm-splash-bg, linear-gradient(145deg, #eef6ff 0%, #f5eeff 50%, #e6efff 100%));
-      }
-      html[data-boot-disabled="1"] #boot-splash { display: none !important; }
-      #boot-splash {
-        position: fixed;
-        inset: 0;
-        z-index: 9999;
-        width: 100vw;
-        height: 100dvh;
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: space-between;
-        overflow: hidden;
-        padding: max(28px, env(safe-area-inset-top, 28px)) 24px max(28px, env(safe-area-inset-bottom, 28px));
-        box-sizing: border-box;
-        background: var(--wm-splash-bg, linear-gradient(145deg, #eef6ff 0%, #f5eeff 50%, #e6efff 100%));
-        user-select: none;
-        -webkit-user-select: none;
-        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-      }
-      @keyframes wmBootHaloPulse {
-        0%, 100% { transform: scale(0.95); opacity: 0.72; }
-        50% { transform: scale(1.08); opacity: 1; }
-      }
-      @keyframes wmBootBreath {
-        0%, 100% { transform: translateY(0); }
-        50% { transform: translateY(-3px); }
-      }
-      .wm-boot-halo {
-        animation: wmBootHaloPulse 3.6s ease-in-out infinite;
-      }
-      .wm-boot-logo-wrap {
-        animation: wmBootBreath 3.8s ease-in-out infinite;
       }
     </style>
     <script>
       (function () {
         try {
           var raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
-          var cfg = null;
-          if (raw) {
-            cfg = JSON.parse(raw);
+          if (!raw) return;
+          var cfg = JSON.parse(raw);
+          if (!cfg || typeof cfg !== 'object' || cfg.enabled === false) return;
+          var bg = '';
+          if (cfg.backgroundMode === 'image' && cfg.bgImageUrl) {
+            bg = 'url(' + JSON.stringify(cfg.bgImageUrl) + ') center/cover no-repeat';
+          } else if (cfg.backgroundMode === 'solid' && cfg.bgSolidColor) {
+            bg = cfg.bgSolidColor;
+          } else if (cfg.bgStyle) {
+            bg = cfg.bgStyle;
           }
-          var root = document.documentElement;
-          if (cfg && typeof cfg === 'object') {
-            if (cfg.enabled === false) {
-              root.setAttribute('data-boot-disabled', '1');
-              return;
-            }
-            var bg = '';
-            if (cfg.backgroundMode === 'image' && cfg.bgImageUrl) {
-              bg = 'url(' + JSON.stringify(cfg.bgImageUrl) + ') center/cover no-repeat';
-            } else if (cfg.backgroundMode === 'solid' && cfg.bgSolidColor) {
-              bg = cfg.bgSolidColor;
-            } else if (cfg.bgStyle) {
-              bg = cfg.bgStyle;
-            }
-            if (bg) {
-              root.style.setProperty('--wm-splash-bg', bg);
-              root.style.background = bg;
-            }
-            if (cfg.backgroundMode === 'image' && cfg.bgImageUrl && typeof cfg.bgOverlayOpacity === 'number' && cfg.bgOverlayOpacity > 0) {
-              root.style.setProperty('--wm-splash-overlay', 'rgba(10,15,28,' + cfg.bgOverlayOpacity + ')');
-            }
-            if (cfg.accentColor) root.style.setProperty('--wm-splash-accent', cfg.accentColor);
-            if (cfg.titleColor) root.style.setProperty('--wm-splash-title', cfg.titleColor);
-            if (cfg.subtitleColor) root.style.setProperty('--wm-splash-sub', cfg.subtitleColor);
-            window.__WM_BOOT_CFG__ = cfg;
+          if (bg) {
+            document.documentElement.style.setProperty('--wm-splash-bg', bg);
+            document.documentElement.style.background = bg;
           }
         } catch (e) {}
       })();
     </script>
   </head>
   <body>
-    <div id="root">
-      <div id="boot-splash">
-        <div style="position:absolute;inset:0;pointer-events:none;background:var(--wm-splash-overlay,transparent);"></div>
-        <div style="position:relative;z-index:10;display:flex;flex-direction:column;align-items:center;padding-top:8px;">
-          <div style="display:flex;align-items:center;gap:10px;font-size:11px;letter-spacing:0.26em;color:var(--wm-splash-sub,#64748b);font-variant-numeric:tabular-nums;">
-            <span id="wm-boot-clock">00:00</span>
-            <span style="opacity:0.45;">·</span>
-            <span style="font-family:'Cormorant Garamond',Georgia,serif;font-style:italic;letter-spacing:0.14em;">Midnight Pulse</span>
-          </div>
-          <div style="width:1px;height:24px;margin-top:12px;background:linear-gradient(to bottom,var(--wm-splash-accent,#5b7cfa),transparent);opacity:0.45;"></div>
-        </div>
-        <div style="position:relative;z-index:10;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;margin:auto 0;max-width:520px;width:100%;">
-          <div id="wm-boot-logo-box" class="wm-boot-logo-wrap" style="position:relative;display:flex;align-items:center;justify-content:center;margin-bottom:20px;">
-            <div class="wm-boot-halo" style="position:absolute;width:198px;height:198px;border-radius:9999px;pointer-events:none;filter:blur(42px);background:radial-gradient(circle,var(--wm-splash-accent,#5b7cfa) 0%,transparent 72%);opacity:0.32;"></div>
-            <img
-              id="wm-boot-logo-img"
-              src="/app-logo.png"
-              alt="未眠"
-              style="position:relative;z-index:10;width:128px;height:128px;object-fit:contain;filter:drop-shadow(0 8px 22px rgba(91,124,250,0.24));"
-            />
-          </div>
-          <p id="wm-boot-script" style="margin:0;line-height:1.15;color:var(--wm-splash-accent,#5b7cfa);font-family:'Great Vibes','Cormorant Garamond','Snell Roundhand',Georgia,serif;font-style:italic;font-size:clamp(2.05rem,6.2vw,3.1rem);">Still Awake</p>
-          <div style="display:flex;align-items:center;justify-content:center;gap:12px;width:100%;max-width:220px;margin:12px 0;">
-            <div style="flex:1;height:1px;background:linear-gradient(to right,transparent,var(--wm-splash-accent,#5b7cfa));opacity:0.52;"></div>
-            <div style="width:6px;height:6px;transform:rotate(45deg);border:1px solid var(--wm-splash-accent,#5b7cfa);opacity:0.7;"></div>
-            <div style="flex:1;height:1px;background:linear-gradient(to left,transparent,var(--wm-splash-accent,#5b7cfa));opacity:0.52;"></div>
-          </div>
-          <h1 id="wm-boot-title" style="margin:0;font-weight:600;letter-spacing:0.46em;padding-left:0.46em;color:var(--wm-splash-title,#1e293b);font-size:clamp(1.9rem,5.2vw,2.55rem);font-family:'Songti SC','Noto Serif SC','STSong','PingFang SC',serif;">未眠</h1>
-          <p id="wm-boot-sub" style="margin:12px 0 0;font-size:12px;letter-spacing:0.22em;color:var(--wm-splash-sub,#64748b);">夜色再深 · 也有人等你消息</p>
-        </div>
-        <div style="position:relative;z-index:10;display:flex;flex-direction:column;align-items:center;gap:8px;padding-bottom:4px;">
-          <span style="font-size:10px;letter-spacing:0.2em;color:var(--wm-splash-sub,#64748b);opacity:0.6;">载入中</span>
-          <div style="width:1px;height:20px;background:linear-gradient(to top,var(--wm-splash-accent,#5b7cfa),transparent);opacity:0.42;"></div>
-        </div>
-      </div>
-    </div>
-    <script>
-      (function () {
-        try {
-          var now = new Date();
-          var clk = document.getElementById('wm-boot-clock');
-          if (clk) clk.textContent = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-          var cfg = window.__WM_BOOT_CFG__;
-          if (!cfg || typeof cfg !== 'object') return;
-          var titleEl = document.getElementById('wm-boot-title');
-          var scriptEl = document.getElementById('wm-boot-script');
-          var subEl = document.getElementById('wm-boot-sub');
-          var logoBox = document.getElementById('wm-boot-logo-box');
-          var logoImg = document.getElementById('wm-boot-logo-img');
-          if (titleEl && typeof cfg.brandTitle === 'string') titleEl.textContent = cfg.brandTitle;
-          if (scriptEl && typeof cfg.brandScript === 'string') {
-            scriptEl.textContent = cfg.brandScript;
-            if (!cfg.brandScript.trim()) scriptEl.style.display = 'none';
-          }
-          if (subEl && typeof cfg.brandSubtitle === 'string') {
-            subEl.textContent = cfg.brandSubtitle;
-            if (!cfg.brandSubtitle.trim()) subEl.style.display = 'none';
-          }
-          if (logoBox && cfg.showLogo === false) {
-            logoBox.style.display = 'none';
-          } else if (logoImg) {
-            if (cfg.customLogoUrl && typeof cfg.customLogoUrl === 'string') {
-              logoImg.src = cfg.customLogoUrl;
-            }
-            if (typeof cfg.logoSizePx === 'number') {
-              var sz = Math.max(72, Math.min(200, cfg.logoSizePx));
-              logoImg.style.width = sz + 'px';
-              logoImg.style.height = sz + 'px';
-            }
-          }
-        } catch (e) {}
-      })();
-    </script>
+    <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
