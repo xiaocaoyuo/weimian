@@ -154,9 +154,21 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
         transitionTimingFunction: 'cubic-bezier(0.37, 0, 0.63, 1)',
         paddingTop: 'max(28px, env(safe-area-inset-top, 28px))',
         paddingBottom: 'max(28px, env(safe-area-inset-bottom, 28px))',
-        background: hasBgImage ? `url(${cfg.bgImageUrl}) center/cover no-repeat` : bgCss,
+        background: hasBgImage ? '#eef6ff' : bgCss,
       }}
     >
+      {/* 自定义背景图片（用 img decoding="sync" 加速解码，避免黑屏闪烁） */}
+      {hasBgImage && (
+        <img
+          src={cfg.bgImageUrl}
+          alt=""
+          aria-hidden="true"
+          decoding="sync"
+          fetchPriority="high"
+          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+        />
+      )}
+
       {/* 自定义背景图片时的柔光/暗色遮罩 */}
       {hasBgImage && (cfg.bgOverlayOpacity ?? 0) > 0 && (
         <div
