@@ -2,10 +2,13 @@ import {
   DEFAULT_LITHA_DECK,
   DEFAULT_TAROT_SETTINGS,
   DrawnTarotCard,
+  LITHA_DECK_VERSION,
+  LITHA_SUIT_INFO,
   TarotCard,
   TarotReadingRecord,
   TarotSettingsMeta,
   TarotSpread,
+  TarotSpreadSlot,
 } from '../data/lithaTarotDeck';
 
 const DB_NAME = 'weimian_tarot_db_v1';
@@ -44,45 +47,57 @@ function openTarotDb(): Promise<IDBDatabase | null> {
   });
 }
 
-function mergeCardsWithDefaults(stored: TarotCard[]): TarotCard[] {
+export function isDeckVersionOutdated(meta: TarotSettingsMeta): boolean {
+  return (meta.deckVersion ?? 0) < LITHA_DECK_VERSION;
+}
+
+function mergeCardsWithDefaults(stored: TarotCard[], forceGuidebookRefresh = false): TarotCard[] {
   const byId = new Map<string, TarotCard>();
   for (const item of stored) {
     if (item && item.id) {
       byId.set(item.id, item);
     }
   }
-  const merged = DEFAULT_LITHA_DECK.map(def => {
+  return DEFAULT_LITHA_DECK.map(def => {
     const saved = byId.get(def.id);
     if (!saved) return { ...def };
-    byId.delete(def.id);
+    if (forceGuidebookRefresh) {
+      // 版本升级：刷入内置 78 张《仲夏之子》说明书全文，但保留用户上传的牌面图与补充笔记
+      return {
+        ...def,
+        authorNote: saved.authorNote || '',
+        imageUrl: saved.imageUrl || undefined,
+      };
+    }
     return {
       ...def,
       nameCn: saved.nameCn || def.nameCn,
       nameEn: saved.nameEn || def.nameEn,
-      upright: saved.upright ?? def.upright,
-      reversed: saved.reversed ?? def.reversed,
-      guidebookText: saved.guidebookText ?? '',
+      upright: saved.upright?.trim() ? saved.upright : def.upright,
+      reversed: saved.reversed?.trim() ? saved.reversed : def.reversed,
+      guidebookText: saved.guidebookText?.trim() ? saved.guidebookText : def.guidebookText,
       authorNote: saved.authorNote ?? '',
-      meditation: saved.meditation ?? '',
+      meditation: saved.meditation?.trim() ? saved.meditation : def.meditation,
       imageUrl: saved.imageUrl || undefined,
       aliases: Array.from(new Set([...def.aliases, ...(saved.aliases || [])])),
     };
   });
-  return merged;
 }
 
-export async function loadTarotDeck(): Promise<TarotCard[]> {
+export async function loadTarotDeck(forceGuidebookRefresh = false): Promise<TarotCard[]> {
   const db = await openTarotDb();
   if (!db) return memoryCards.map(c => ({ ...c }));
   return new Promise(resolve => {
     try {
       const tx = db.transaction(STORE_CARDS, 'readonly');
-      const store = tx.objectStore(STORE_CARDS);
-      const req = store.getAll();
-      req.onsuccess = () => {
+      const req = tx.objectStore(STORE_CARDS).getAll();
+      req.onsuccess = async () => {
         const list = Array.isArray(req.result) ? (req.result as TarotCard[]) : [];
-        const merged = mergeCardsWithDefaults(list);
+        const merged = mergeCardsWithDefaults(list, forceGuidebookRefresh);
         memoryCards = merged;
+        if (forceGuidebookRefresh || list.length !== DEFAULT_LITHA_DECK.length) {
+          await saveTarotCardsBatch(merged);
+        }
         resolve(merged);
       };
       req.onerror = () => resolve(memoryCards.map(c => ({ ...c })));
@@ -116,6 +131,7 @@ export async function saveTarotCardsBatch(cards: TarotCard[]): Promise<void> {
     try {
       const tx = db.transaction(STORE_CARDS, 'readwrite');
       const store = tx.objectStore(STORE_CARDS);
+      store.clear();
       for (const card of cards) {
         store.put(card);
       }
@@ -137,8 +153,10 @@ export async function loadTarotSettings(): Promise<TarotSettingsMeta> {
       req.onsuccess = () => {
         const val = req.result as Partial<TarotSettingsMeta> | undefined;
         const merged: TarotSettingsMeta = {
-          ...DEFAULT_TAROT_SETTINGS,
-          ...(val && typeof val === 'object' ? val : {}),
+          allowReversed: val?.allowReversed ?? DEFAULT_TAROT_SETTINGS.allowReversed,
+          lastSpreadId: val?.lastSpreadId || DEFAULT_TAROT_SETTINGS.lastSpreadId,
+          cardBackUrl: typeof val?.cardBackUrl === 'string' && val.cardBackUrl.startsWith('data:image/') ? val.cardBackUrl : undefined,
+          deckVersion: typeof val?.deckVersion === 'number' ? val.deckVersion : 0,
         };
         memorySettings = merged;
         resolve(merged);
@@ -220,7 +238,7 @@ export async function deleteTarotReading(id: string): Promise<void> {
   });
 }
 
-// ===== CSPRNG 加密安全洗牌与不放回抽牌 =====
+// ===== CSPRNG 加密安全洗牌、三堆切牌与不放回抽牌 =====
 function randomUint32(): number {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
     const buf = new Uint32Array(1);
@@ -249,272 +267,79 @@ export function shuffleCardsSecure<T>(items: T[]): T[] {
   return arr;
 }
 
+/** 按《仲夏之子》说明书仪式：切牌分成三堆，再随机顺序合并（同时返回三堆合并顺序供动画演示） */
+export function cutDeckThreePilesWithOrder<T>(items: T[]): {
+  cards: T[];
+  order: [number, number, number];
+} {
+  const len = items.length;
+  if (len < 3) return { cards: [...items], order: [0, 1, 2] };
+  const minPart = Math.max(1, Math.floor(len * 0.2));
+  const span = Math.max(1, Math.floor(len * 0.25));
+  const c1 = minPart + randomInt(span);
+  const c2 = Math.min(len - 1, c1 + minPart + randomInt(span));
+  const piles = [
+    items.slice(0, c1),
+    items.slice(c1, c2),
+    items.slice(c2),
+  ];
+  let order = shuffleCardsSecure([0, 1, 2]) as [number, number, number];
+  while (order[0] === 0 && order[1] === 1 && order[2] === 2) {
+    order = shuffleCardsSecure([0, 1, 2]) as [number, number, number];
+  }
+  return {
+    cards: [...piles[order[0]], ...piles[order[1]], ...piles[order[2]]],
+    order,
+  };
+}
+
+export function cutDeckThreePiles<T>(items: T[]): T[] {
+  return cutDeckThreePilesWithOrder(items).cards;
+}
+
+export function createDrawnCard(
+  card: TarotCard,
+  slot: TarotSpreadSlot,
+  allowReversed: boolean
+): DrawnTarotCard {
+  const isReversed = allowReversed ? randomInt(2) === 1 : false;
+  return {
+    slotIndex: slot.index,
+    slotName: slot.name,
+    slotMeaning: slot.meaning,
+    cardId: card.id,
+    nameCn: card.nameCn,
+    nameEn: card.nameEn,
+    arcana: card.arcana,
+    suitLabel: card.suitLabel,
+    isReversed,
+    upright: card.upright,
+    reversed: card.reversed,
+    guidebookText: card.guidebookText,
+    authorNote: card.authorNote,
+    meditation: card.meditation,
+    hasGuidebookText: Boolean(card.guidebookText.trim()),
+  };
+}
+
 export function drawTarotCards(
   pool: TarotCard[],
   spread: TarotSpread,
   allowReversed: boolean
 ): DrawnTarotCard[] {
-  const shuffled = shuffleCardsSecure(pool);
-  const count = Math.min(spread.cardCount, shuffled.length);
+  const prepared = cutDeckThreePiles(shuffleCardsSecure(pool));
+  const count = Math.min(spread.cardCount, prepared.length);
   const drawn: DrawnTarotCard[] = [];
   for (let i = 0; i < count; i++) {
-    const card = shuffled[i];
-    const slot = spread.slots[i];
-    const isReversed = allowReversed ? randomInt(2) === 1 : false;
-    drawn.push({
-      slotIndex: slot.index,
-      slotName: slot.name,
-      slotMeaning: slot.meaning,
-      cardId: card.id,
-      nameCn: card.nameCn,
-      nameEn: card.nameEn,
-      arcana: card.arcana,
-      suitLabel: card.suitLabel,
-      isReversed,
-      upright: card.upright,
-      reversed: card.reversed,
-      guidebookText: card.guidebookText,
-      authorNote: card.authorNote,
-      meditation: card.meditation,
-      hasGuidebookText: Boolean(card.guidebookText.trim()),
-    });
+    drawn.push(createDrawnCard(prepared[i], spread.slots[i], allowReversed));
   }
   return drawn;
-}
-
-// ===== 牌义匹配与导入（JSON / Word .docx / TXT） =====
-function normalizeToken(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/[\s\-_·・.。,:：;；()（）[\]【】「」『』《》"'“”‘’/\\]+/g, '')
-    .trim();
-}
-
-function buildAliasLookup(cards: TarotCard[]): Map<string, TarotCard> {
-  const map = new Map<string, TarotCard>();
-  for (const card of cards) {
-    map.set(normalizeToken(card.id), card);
-    map.set(normalizeToken(card.nameCn), card);
-    map.set(normalizeToken(card.nameEn), card);
-    for (const alias of card.aliases) {
-      const k = normalizeToken(alias);
-      if (k) map.set(k, card);
-    }
-  }
-  return map;
-}
-
-function matchCardByHeading(line: string, lookup: Map<string, TarotCard>, cards: TarotCard[]): TarotCard | null {
-  const trimmed = line.replace(/^[#*\-\s\d.、IVXivx]+(?=[A-Za-z\u4e00-\u9fa5])/, '').trim();
-  const cleanFull = trimmed.replace(/[：:\s（(].*$/, '').trim();
-  const candidates = [trimmed, cleanFull, line.trim()];
-  for (const cand of candidates) {
-    const key = normalizeToken(cand);
-    if (!key) continue;
-    const hit = lookup.get(key);
-    if (hit) return hit;
-  }
-  // 检查短标题行是否以某张牌名开头（例如 "愚者 The Fool" 或 "权杖王牌 / Ace of Wands"）
-  if (trimmed.length <= 42) {
-    const normLine = normalizeToken(trimmed);
-    let bestMatch: { card: TarotCard; len: number } | null = null;
-    for (const card of cards) {
-      for (const alias of [card.nameEn, card.nameCn, ...card.aliases]) {
-        const na = normalizeToken(alias);
-        if (na.length < 2) continue;
-        if (normLine === na || (normLine.startsWith(na) && normLine.length - na.length <= 18)) {
-          if (!bestMatch || na.length > bestMatch.len) {
-            bestMatch = { card, len: na.length };
-          }
-        }
-      }
-    }
-    if (bestMatch) return bestMatch.card;
-  }
-  return null;
-}
-
-function extractLabeledField(block: string, labels: string[]): string {
-  const escaped = labels.map(l => l.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const re = new RegExp(
-    `(?:^|\\n)\\s*(?:${escaped})\\s*[:：]?\\s*([\\s\\S]*?)(?=\\n\\s*(?:正位解释|正位牌意|正位含义|正位关键词|正位|逆位解释|逆位牌意|逆位含义|逆位关键词|逆位|卡牌原文|说明书原文|核心牌意|原文|牌意|释义|作者解读|作者寄语|作者的话|解读|冥想短句|冥想|肯定句|affirmation|meditation|upright|reversed|keywords?|关键词)\\s*[:：]|$)`,
-    'i'
-  );
-  const m = block.match(re);
-  return m?.[1]?.trim() || '';
-}
-
-export interface TarotImportResult {
-  updatedCards: TarotCard[];
-  matchedCount: number;
-  matchedNames: string[];
-}
-
-export function parseGuidebookPlainText(rawText: string, existingCards: TarotCard[]): TarotImportResult {
-  const text = rawText.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
-  const lines = text.split('\n');
-  const lookup = buildAliasLookup(existingCards);
-
-  const sections: Array<{ cardId: string; lines: string[] }> = [];
-  let current: { cardId: string; lines: string[] } | null = null;
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      if (current) current.lines.push('');
-      continue;
-    }
-    const matched = matchCardByHeading(line, lookup, existingCards);
-    if (matched) {
-      // 避免正文内部短句误切分：仅在行较短或带常见分隔符时切入新牌节
-      const looksLikeHeading = line.length <= 48 || /[|｜/·—\-]/.test(line.slice(0, 48));
-      if (looksLikeHeading) {
-        if (current) sections.push(current);
-        current = { cardId: matched.id, lines: [] };
-        continue;
-      }
-    }
-    if (current) {
-      current.lines.push(rawLine);
-    }
-  }
-  if (current) sections.push(current);
-
-  const byId = new Map<string, TarotCard>(existingCards.map(c => [c.id, { ...c }]));
-  const matchedIds = new Set<string>();
-
-  for (const sec of sections) {
-    const card = byId.get(sec.cardId);
-    if (!card) continue;
-    const body = sec.lines.join('\n').trim();
-    if (!body) continue;
-
-    const upright = extractLabeledField(body, ['正位解释', '正位牌意', '正位含义', '正位关键词', '正位', 'upright']);
-    const reversed = extractLabeledField(body, ['逆位解释', '逆位牌意', '逆位含义', '逆位关键词', '逆位', 'reversed']);
-    const guidebook = extractLabeledField(body, ['卡牌原文', '说明书原文', '核心牌意', '牌意', '原文', '完整牌义', '牌义', '释义']);
-    const authorNote = extractLabeledField(body, ['作者解读', '作者寄语', '作者的话', '作者注解', '解读']);
-    const meditation = extractLabeledField(body, ['冥想短句', '冥想', '肯定句', 'meditation', 'affirmation']);
-
-    if (upright) card.upright = upright;
-    if (reversed) card.reversed = reversed;
-    if (authorNote) card.authorNote = authorNote;
-    if (meditation) card.meditation = meditation;
-    if (guidebook) {
-      card.guidebookText = guidebook;
-    } else if (!upright && !reversed) {
-      card.guidebookText = body;
-    }
-
-    matchedIds.add(card.id);
-  }
-
-  const updatedCards = existingCards.map(c => byId.get(c.id) || c);
-  const matchedNames = Array.from(matchedIds)
-    .map(id => byId.get(id)?.nameCn || id)
-    .slice(0, 80);
-
-  return {
-    updatedCards,
-    matchedCount: matchedIds.size,
-    matchedNames,
-  };
-}
-
-export async function parseTarotDocxImport(
-  file: File,
-  existingCards: TarotCard[]
-): Promise<TarotImportResult> {
-  const mammothMod = await import('mammoth');
-  const mammoth = mammothMod.default || mammothMod;
-  const arrayBuffer = await file.arrayBuffer();
-  const result = await mammoth.extractRawText({ arrayBuffer });
-  const rawText = String(result?.value || '');
-  return parseGuidebookPlainText(rawText, existingCards);
-}
-
-function applyJsonRecordToCard(card: TarotCard, item: Record<string, unknown>): void {
-  const str = (keys: string[]) => {
-    for (const k of keys) {
-      const v = item[k];
-      if (typeof v === 'string' && v.trim()) return v.trim();
-    }
-    return '';
-  };
-  const upright = str(['upright', '正位解释', '正位牌意', '正位含义', '正位关键词', '正位']);
-  const reversed = str(['reversed', '逆位解释', '逆位牌意', '逆位含义', '逆位关键词', '逆位']);
-  const guidebookText = str(['guidebookText', 'guidebook', 'original', '卡牌原文', '牌意', '核心牌意', '说明书原文', '原文', '释义']);
-  const authorNote = str(['authorNote', 'author', '作者解读', '解读']);
-  const meditation = str(['meditation', 'affirmation', '冥想短句', '冥想']);
-  const nameCn = str(['nameCn', 'name_cn', '牌名', '中文名']);
-  const nameEn = str(['nameEn', 'name_en', '英文名']);
-  const imageUrl = str(['imageUrl', 'image']);
-
-  if (nameCn) card.nameCn = nameCn;
-  if (nameEn) card.nameEn = nameEn;
-  if (upright) card.upright = upright;
-  if (reversed) card.reversed = reversed;
-  if (guidebookText) card.guidebookText = guidebookText;
-  if (authorNote) card.authorNote = authorNote;
-  if (meditation) card.meditation = meditation;
-  if (imageUrl && imageUrl.startsWith('data:image/')) card.imageUrl = imageUrl;
-}
-
-export function parseTarotJsonImport(rawJson: string, existingCards: TarotCard[]): TarotImportResult {
-  const parsed = JSON.parse(rawJson) as unknown;
-  const lookup = buildAliasLookup(existingCards);
-  const byId = new Map<string, TarotCard>(existingCards.map(c => [c.id, { ...c }]));
-  const matchedIds = new Set<string>();
-
-  const findCard = (keyHints: string[]): TarotCard | undefined => {
-    for (const hint of keyHints) {
-      const norm = normalizeToken(hint);
-      if (!norm) continue;
-      const hit = lookup.get(norm);
-      if (hit) return byId.get(hit.id);
-    }
-    return undefined;
-  };
-
-  if (Array.isArray(parsed)) {
-    for (const entry of parsed) {
-      if (!entry || typeof entry !== 'object') continue;
-      const obj = entry as Record<string, unknown>;
-      const hints = [obj.id, obj.nameCn, obj.nameEn, obj.name, obj['牌名'], obj['中文名'], obj['英文名']]
-        .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()));
-      const card = findCard(hints);
-      if (card) {
-        applyJsonRecordToCard(card, obj);
-        matchedIds.add(card.id);
-      }
-    }
-  } else if (parsed && typeof parsed === 'object') {
-    const root = parsed as Record<string, unknown>;
-    if (Array.isArray(root.cards)) {
-      return parseTarotJsonImport(JSON.stringify(root.cards), existingCards);
-    }
-    for (const [key, val] of Object.entries(root)) {
-      if (!val || typeof val !== 'object') continue;
-      const obj = val as Record<string, unknown>;
-      const hints = [key, obj.id, obj.nameCn, obj.nameEn, obj.name, obj['牌名']]
-        .filter((v): v is string => typeof v === 'string' && Boolean(v.trim()));
-      const card = findCard(hints);
-      if (card) {
-        applyJsonRecordToCard(card, obj);
-        matchedIds.add(card.id);
-      }
-    }
-  }
-
-  return {
-    updatedCards: existingCards.map(c => byId.get(c.id) || c),
-    matchedCount: matchedIds.size,
-    matchedNames: Array.from(matchedIds).map(id => byId.get(id)?.nameCn || id),
-  };
 }
 
 export function exportTarotDeckJson(cards: TarotCard[]): string {
   const payload = {
     deck: 'The Children of Litha Tarot (仲夏之子塔罗)',
+    cardCount: cards.length,
     exportedAt: new Date().toISOString(),
     cards: cards.map(c => ({
       id: c.id,
@@ -523,7 +348,6 @@ export function exportTarotDeckJson(cards: TarotCard[]): string {
       nameEn: c.nameEn,
       arcana: c.arcana,
       suitLabel: c.suitLabel,
-      isBonus: Boolean(c.isBonus),
       upright: c.upright,
       reversed: c.reversed,
       guidebookText: c.guidebookText,
@@ -534,23 +358,38 @@ export function exportTarotDeckJson(cards: TarotCard[]): string {
   return JSON.stringify(payload, null, 2);
 }
 
-// ===== AI 解读提示词（严格七段结构 + 防篡改防编造） =====
+// ===== AI 解读提示词（严格七段结构 + 元素/季节/时间跨度 + 根源牌规则） =====
 export function buildTarotAiPrompt(params: {
   spread: TarotSpread;
   drawnCards: DrawnTarotCard[];
   question: string;
   background: string;
   focus: string;
+  significatorCard?: TarotCard | null;
 }): { system: string; user: string } {
-  const { spread, drawnCards, question, background, focus } = params;
+  const { spread, drawnCards, question, background, focus, significatorCard } = params;
+
+  // 统计牌组元素分布
+  const counts: Record<string, number> = { major: 0, cups: 0, pentacles: 0, swords: 0, wands: 0 };
+  for (const c of drawnCards) {
+    counts[c.arcana] = (counts[c.arcana] || 0) + 1;
+  }
+  const distParts: string[] = [];
+  if (counts.major > 0) distParts.push(`大阿卡纳 ${counts.major} 张（重大生命课题）`);
+  (['cups', 'pentacles', 'swords', 'wands'] as const).forEach(suit => {
+    if (counts[suit] > 0) {
+      const info = LITHA_SUIT_INFO[suit];
+      distParts.push(`${info.labelCn} ${counts[suit]} 张（${info.element}元素 / ${info.season} / ${info.timeUnit}）`);
+    }
+  });
 
   const system = [
     '你是《仲夏之子塔罗》（The Children of Litha Tarot）的专业塔罗解读师。',
     '【绝对铁律】',
     '1. 牌名、牌位、正位/逆位全部已由程序随机抽出，你绝对不得更改、替换、调换顺序或自行编造任何牌名与正逆位。',
-    '2. 仅基于用户提供的问题、牌阵牌位、实际抽牌结果与提供的说明书原文进行解析。',
-    '3. 若某张牌的「卡牌原文（牌意）」标注为“未录入 / 说明书资料不足”，你必须在对应位置及“说明书依据”章节如实说明“说明书资料不足，以下结合当前正/逆位解释与牌位含义参考解读”，绝不能伪造或编造原作者原文引句。',
-    '4. 严格按以下七个一级小标题顺序输出（使用 Markdown `##` 标题，不要增删标题名）：',
+    '2. 必须结合《仲夏之子》说明书的四大牌组元素与时间跨度规律辅助解读：圣杯（水/春季/以月计）、星币（土/冬季/以年计）、宝剑（风/秋季/以天计）、权杖（火/夏季/以周计）。若问卜者预先抽出某张王牌（Ace）作为「根源牌过滤器」置于牌阵一旁，需观察其余抽牌中其他牌组是否干扰或呼应该主题。',
+    '3. 仅基于用户提供的问题、牌阵牌位、实际抽牌结果与说明书原文进行解析；严禁伪造未提供的原文引句。',
+    '4. 严格按以下七个小标题顺序输出（使用 Markdown `##` 标题，不要增删标题名）：',
     '## 问题概述',
     '## 牌阵总览',
     '## 逐张解析',
@@ -565,15 +404,18 @@ export function buildTarotAiPrompt(params: {
     .map(c => {
       const orientation = c.isReversed ? '逆位' : '正位';
       const meaning = c.isReversed ? c.reversed : c.upright;
+      const suitNote = c.arcana === 'major'
+        ? '大阿卡纳（宇宙 / 重大课题）'
+        : `${c.suitLabel}（${LITHA_SUIT_INFO[c.arcana].element} / ${LITHA_SUIT_INFO[c.arcana].season} / ${LITHA_SUIT_INFO[c.arcana].timeUnit}）`;
       const lines = [
         `牌位 ${c.slotIndex}【${c.slotName}】（${c.slotMeaning}）`,
         `- 实际抽到：${c.nameCn}（${c.nameEn}）｜${orientation}`,
-        `- 所属分类：${c.suitLabel}`,
+        `- 分类与属性：${suitNote}`,
         `- ${orientation}解释：${meaning || '未录入'}`,
-        `- 卡牌原文（牌意）：${c.guidebookText.trim() || '未录入 / 说明书资料不足'}`,
+        `- 说明书牌意原文：${c.guidebookText.trim() || '未录入'}`,
       ];
-      if (c.authorNote.trim()) lines.push(`- 作者解读：${c.authorNote.trim()}`);
-      if (c.meditation.trim()) lines.push(`- 冥想短句：${c.meditation.trim()}`);
+      if (c.meditation.trim()) lines.push(`- 说明书诗句：${c.meditation.replace(/\n/g, ' / ')}`);
+      if (c.authorNote.trim()) lines.push(`- 补充笔记：${c.authorNote.trim()}`);
       return lines.join('\n');
     })
     .join('\n\n');
@@ -583,8 +425,12 @@ export function buildTarotAiPrompt(params: {
     `【用户问题】${question.trim() || '（用户未填写具体问题，请结合牌阵做近期能量指引）'}`,
     background.trim() ? `【问题背景】${background.trim()}` : '【问题背景】未填写',
     focus.trim() ? `【关注方向】${focus.trim()}` : '【关注方向】未指定',
+    significatorCard
+      ? `【根源牌（Ace 过滤器，正面朝上置于一旁）】${significatorCard.nameCn}（${significatorCard.nameEn}）— ${significatorCard.upright}`
+      : '【根源牌】未设置（78 张完整参与抽牌）',
+    `【牌面元素分布】${distParts.join('、')}`,
     '',
-    '【程序实际抽牌结果与资料】',
+    '【程序实际抽牌结果与说明书资料】',
     cardsBlock,
     '',
     '请严格按照规定的 7 个章节结构输出完整解读。',

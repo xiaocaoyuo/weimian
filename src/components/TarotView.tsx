@@ -2,16 +2,19 @@ import React from 'react';
 import { createPortal } from 'react-dom';
 import {
   ChevronLeft, Sparkles, Shuffle, RotateCcw, BookOpen, History,
-  Upload, Download, Search, Trash2, Check, Copy, X, Image as ImageIcon,
-  Loader2, Layers, Eye, Lock, Unlock
+  Download, Search, Trash2, Check, Copy, X, Image as ImageIcon,
+  Loader2, Eye, Lock, Unlock, Scissors, Layers
 } from 'lucide-react';
 import { AppState } from '../types';
 import {
+  ACE_FILTER_OPTIONS,
   ARCANA_TABS,
   BUILT_IN_TAROT_SPREADS,
   DEFAULT_LITHA_DECK,
   DEFAULT_TAROT_SETTINGS,
   DrawnTarotCard,
+  LITHA_DECK_VERSION,
+  LITHA_SUIT_INFO,
   TarotArcana,
   TarotCard,
   TarotReadingRecord,
@@ -20,25 +23,25 @@ import {
 } from '../data/lithaTarotDeck';
 import {
   buildTarotAiPrompt,
+  createDrawnCard,
+  cutDeckThreePilesWithOrder,
   deleteTarotReading,
   drawTarotCards,
   exportTarotDeckJson,
+  isDeckVersionOutdated,
   loadTarotDeck,
   loadTarotHistory,
   loadTarotSettings,
-  parseGuidebookPlainText,
-  parseTarotDocxImport,
-  parseTarotJsonImport,
   saveTarotCard,
-  saveTarotCardsBatch,
   saveTarotReading,
   saveTarotSettings,
+  shuffleCardsSecure,
 } from '../utils/tarotStorage';
 import { performLlmRequest } from '../utils/ai';
 import { compressImageFile } from '../utils/storage';
-import { resolveComponentStyle } from '../utils/themeStyle';
 import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
+import { RitualViewStage, TarotRitualStage } from './TarotRitualStage';
 
 interface Props {
   state: AppState;
@@ -55,11 +58,10 @@ const FOCUS_PRESETS = ['感情', '事业', '人际', '成长', '财运', '抉择
 
 const SUIT_GLYPH: Record<TarotArcana, string> = {
   major: '✦',
-  wands: '🜂',
   cups: '🜄',
-  swords: '🜁',
   pentacles: '🜃',
-  bonus: '✧',
+  swords: '🜁',
+  wands: '🜂',
 };
 
 function formatDateTime(ts: number): string {
@@ -89,29 +91,49 @@ function renderReadingSections(text: string): Array<{ title: string; body: strin
   return sections;
 }
 
-/** 轻量无模糊塔罗牌背（避免 Android WebView GPU 瓦片卡顿） */
+/** 轻量无模糊塔罗牌背（优先使用整套共享上传的背面图） */
 const TarotCardBack: React.FC<{
-  slotIndex: number;
+  slotIndex?: number;
+  cardBackUrl?: string;
   tiny?: boolean;
-}> = ({ slotIndex, tiny = false }) => (
-  <div
-    className="relative w-full h-full rounded-[10px] overflow-hidden flex flex-col items-center justify-center border border-[#d8bd84]/60 select-none"
-    style={{
-      background: 'linear-gradient(155deg, #1b2234 0%, #2b2440 52%, #171c29 100%)',
-      color: '#e8cf95',
-    }}
-  >
+}> = ({ slotIndex, cardBackUrl, tiny = false }) => {
+  if (cardBackUrl) {
+    return (
+      <div className="relative w-full h-full rounded-[10px] overflow-hidden border border-[#d8bd84]/65 bg-[#1b2234] select-none">
+        <img
+          src={cardBackUrl}
+          alt="卡牌背面"
+          className="w-full h-full object-cover"
+          loading="lazy"
+        />
+        {typeof slotIndex === 'number' && !tiny && (
+          <span className="absolute bottom-1 right-1 px-1.5 py-0.5 rounded bg-black/55 text-[#f6e3b4] text-[9px] font-semibold tabular-nums leading-none">
+            {slotIndex}
+          </span>
+        )}
+      </div>
+    );
+  }
+  return (
     <div
-      className={`absolute ${tiny ? 'inset-[2px] rounded-[7px]' : 'inset-[4px] rounded-[8px]'} border border-[#d8bd84]/35 pointer-events-none`}
-    />
-    <span className={tiny ? 'text-[10px] leading-none' : 'text-lg leading-none'}>✦</span>
-    {!tiny && (
-      <span className="text-[10px] mt-1 tracking-[0.16em] text-[#e8cf95]/85 tabular-nums">
-        {slotIndex}
-      </span>
-    )}
-  </div>
-);
+      className="relative w-full h-full rounded-[10px] overflow-hidden flex flex-col items-center justify-center border border-[#d8bd84]/60 select-none"
+      style={{
+        background: 'linear-gradient(155deg, #1b2234 0%, #2b2440 52%, #171c29 100%)',
+        color: '#e8cf95',
+      }}
+    >
+      <div
+        className={`absolute ${tiny ? 'inset-[2px] rounded-[7px]' : 'inset-[4px] rounded-[8px]'} border border-[#d8bd84]/35 pointer-events-none`}
+      />
+      <span className={tiny ? 'text-[10px] leading-none' : 'text-base leading-none'}>✦</span>
+      {typeof slotIndex === 'number' && !tiny && (
+        <span className="text-[10px] mt-1 tracking-[0.14em] text-[#e8cf95]/85 tabular-nums">
+          {slotIndex}
+        </span>
+      )}
+    </div>
+  );
+};
 
 /** 轻量无模糊塔罗牌面 */
 const TarotCardFace: React.FC<{
@@ -119,98 +141,54 @@ const TarotCardFace: React.FC<{
     nameCn: string;
     nameEn: string;
     arcana: TarotArcana;
-    suitLabel: string;
     isReversed?: boolean;
-    imageUrl?: string;
   };
+  imageUrl?: string;
   compact?: boolean;
-  tiny?: boolean;
-}> = ({ card, compact = false, tiny = false }) => {
-  const reversed = Boolean(card.isReversed);
-  if (card.imageUrl) {
-    return (
-      <div className="relative w-full h-full rounded-[10px] overflow-hidden bg-[#161922] border border-[#d8bd84]/55">
-        <img
-          src={card.imageUrl}
-          alt={card.nameCn}
-          className={`w-full h-full object-cover ${reversed ? 'rotate-180' : ''}`}
-          draggable={false}
-        />
-        {!tiny && (
-          <div
-            className={`absolute bottom-1 right-1 px-1.5 py-0.5 rounded text-[9px] font-semibold ${
-              reversed
-                ? 'bg-rose-900/90 text-rose-100'
-                : 'bg-emerald-900/90 text-emerald-100'
-            }`}
-          >
-            {reversed ? '逆' : '正'}
-          </div>
-        )}
-      </div>
-    );
-  }
-
-  if (tiny) {
-    return (
-      <div
-        className="relative w-full h-full rounded-[10px] overflow-hidden flex flex-col items-center justify-center text-center border border-[#d8bd84]/65 px-0.5"
-        style={{
-          background: reversed
-            ? 'linear-gradient(158deg, #311d29 0%, #24192a 100%)'
-            : 'linear-gradient(158deg, #1b2838 0%, #212438 100%)',
-          color: '#f5e7c6',
-        }}
-      >
-        <div className={`text-[9px] leading-tight font-semibold line-clamp-2 ${reversed ? 'text-rose-200' : 'text-[#f5e7c6]'}`}>
-          {card.nameCn}
-        </div>
-        <div className={`text-[8px] mt-0.5 ${reversed ? 'text-rose-300' : 'text-emerald-300'}`}>
-          {reversed ? '逆' : '正'}
-        </div>
-      </div>
-    );
-  }
-
+}> = ({ card, imageUrl, compact = false }) => {
+  const isRev = Boolean(card.isReversed);
   return (
     <div
-      className={`relative w-full h-full rounded-[10px] overflow-hidden flex flex-col items-center justify-between text-center border border-[#d8bd84]/55 ${
-        compact ? 'p-1.5' : 'p-3'
-      }`}
-      style={{
-        background: 'linear-gradient(158deg, #1a2130 0%, #26223a 52%, #171e26 100%)',
-        color: '#f2e4c2',
-      }}
+      className="relative w-full h-full rounded-[10px] overflow-hidden border border-[#b99b62]/65 bg-[#faf6ee] text-[#2b2620] flex flex-col items-center justify-center select-none"
     >
-      <div className="absolute inset-[4px] rounded-[7px] border border-[#d8bd84]/25 pointer-events-none" />
-      <div className={`${compact ? 'text-[8px]' : 'text-[10px]'} tracking-[0.14em] text-[#d8bd84]/85 z-10`}>
-        {card.suitLabel}
-      </div>
-      <div className={`z-10 flex flex-col items-center gap-0.5 ${reversed ? 'rotate-180' : ''}`}>
-        <div className={compact ? 'text-base text-[#e8cf95]' : 'text-2xl text-[#e8cf95]'}>
-          {SUIT_GLYPH[card.arcana]}
-        </div>
+      {imageUrl ? (
+        <img
+          src={imageUrl}
+          alt={card.nameCn}
+          className={`w-full h-full object-cover ${isRev ? 'rotate-180' : ''}`}
+          loading="lazy"
+        />
+      ) : (
         <div
-          className={compact ? 'text-[11px] font-semibold leading-tight' : 'text-[13px] font-semibold leading-tight'}
-          style={{ fontFamily: '"Songti SC", "Noto Serif SC", "STSong", serif' }}
+          className={`w-full h-full flex flex-col items-center justify-center text-center px-1 ${
+            isRev ? 'rotate-180' : ''
+          }`}
+          style={{
+            background: 'linear-gradient(165deg, #fbf7ef 0%, #f1e6d2 100%)',
+          }}
         >
-          {card.nameCn}
+          <span className={compact ? 'text-xs text-[#8f6c31]' : 'text-base text-[#8f6c31]'}>
+            {SUIT_GLYPH[card.arcana]}
+          </span>
+          <span
+            className={`font-semibold text-[#2e261c] leading-tight mt-0.5 line-clamp-2 ${
+              compact ? 'text-[9.5px]' : 'text-[11px]'
+            }`}
+          >
+            {card.nameCn}
+          </span>
+          {!compact && (
+            <span className="text-[8px] text-[#786a56] leading-tight mt-0.5 line-clamp-1 px-0.5">
+              {card.nameEn}
+            </span>
+          )}
         </div>
-        {!compact && (
-          <div className="text-[9px] text-[#e8cf95]/70 tracking-wide leading-tight line-clamp-2">
-            {card.nameEn}
-          </div>
-        )}
-      </div>
-      <div
-        className={`z-10 px-1.5 py-0.5 rounded-full ${compact ? 'text-[8px]' : 'text-[9px]'} font-medium ${
-          reversed
-            ? 'bg-rose-500/25 text-rose-200 border border-rose-300/35'
-            : 'bg-emerald-500/25 text-emerald-200 border border-emerald-300/35'
-        }`}
-      >
-        {reversed ? '逆位' : '正位'}
-      </div>
+      )}
+      {isRev && (
+        <span className="absolute top-1 right-1 px-1 py-0.5 rounded bg-[#8c3d32]/90 text-white text-[8px] font-semibold leading-none">
+          逆
+        </span>
+      )}
     </div>
   );
 };
@@ -223,161 +201,261 @@ export const TarotView: React.FC<Props> = ({
   onExitDrawer,
   onClose,
 }) => {
-  const [tab, setTab] = React.useState<TarotTab>('draw');
-  const [deck, setDeck] = React.useState<TarotCard[]>(DEFAULT_LITHA_DECK);
+  const [activeTab, setActiveTab] = React.useState<TarotTab>('draw');
+  const [deck, setDeck] = React.useState<TarotCard[]>(() => DEFAULT_LITHA_DECK);
   const [settings, setSettings] = React.useState<TarotSettingsMeta>(DEFAULT_TAROT_SETTINGS);
   const [history, setHistory] = React.useState<TarotReadingRecord[]>([]);
-  const [loaded, setLoaded] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
 
   // 抽牌状态
-  const [selectedSpreadId, setSelectedSpreadId] = React.useState<string>('three_card');
+  const [spreadId, setSpreadId] = React.useState<string>(DEFAULT_TAROT_SETTINGS.lastSpreadId);
+  const [significatorId, setSignificatorId] = React.useState<string>('');
   const [question, setQuestion] = React.useState('');
   const [background, setBackground] = React.useState('');
   const [focus, setFocus] = React.useState('');
-  const [isShuffling, setIsShuffling] = React.useState(false);
+  const [showBgFields, setShowBgFields] = React.useState(false);
+
+  // 仪式阶段：待机 -> 手滑搓牌洗牌 -> 三堆切牌动画 -> 全量扇形抽牌
+  const [ritualStage, setRitualStage] = React.useState<RitualViewStage>('idle');
+  const [cutOrder, setCutOrder] = React.useState<[number, number, number]>([0, 1, 2]);
+  const [fanPool, setFanPool] = React.useState<TarotCard[]>([]);
   const [drawnCards, setDrawnCards] = React.useState<DrawnTarotCard[]>([]);
   const [flippedSlots, setFlippedSlots] = React.useState<Record<number, boolean>>({});
-  const [aiReading, setAiReading] = React.useState('');
-  const [isGenerating, setIsGenerating] = React.useState(false);
   const [peekCard, setPeekCard] = React.useState<DrawnTarotCard | null>(null);
-  const [copiedReading, setCopiedReading] = React.useState(false);
+
+  // AI 解读状态
+  const [aiReading, setAiReading] = React.useState('');
+  const [aiLoading, setAiLoading] = React.useState(false);
+  const [aiError, setAiError] = React.useState('');
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
+  const [notice, setNotice] = React.useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   // 牌库状态
-  const [deckArcanaFilter, setDeckArcanaFilter] = React.useState<'all' | TarotArcana>('all');
+  const [arcanaFilter, setArcanaFilter] = React.useState<'all' | TarotArcana>('all');
   const [deckSearch, setDeckSearch] = React.useState('');
   const [editingCard, setEditingCard] = React.useState<TarotCard | null>(null);
-  const [isImporting, setIsImporting] = React.useState(false);
-  const importInputRef = React.useRef<HTMLInputElement>(null);
-  const cardImgInputRef = React.useRef<HTMLInputElement>(null);
+  const [editDraft, setEditDraft] = React.useState<TarotCard | null>(null);
 
   // 历史状态
-  const [historySearch, setHistorySearch] = React.useState('');
   const [selectedRecord, setSelectedRecord] = React.useState<TarotReadingRecord | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
 
-  const [toast, setToast] = React.useState<string | null>(null);
-  const showToast = React.useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => setToast(null), 2600);
+  const cardFaceInputRef = React.useRef<HTMLInputElement | null>(null);
+  const cardBackInputRef = React.useRef<HTMLInputElement | null>(null);
+  const toastTimerRef = React.useRef<number | null>(null);
+
+  const showNotice = React.useCallback((type: 'ok' | 'err', text: string) => {
+    setNotice({ type, text });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setNotice(null), 2600);
   }, []);
 
   React.useEffect(() => {
-    let alive = true;
+    let mounted = true;
     (async () => {
-      const [loadedDeck, loadedSettings, loadedHistory] = await Promise.all([
-        loadTarotDeck(),
-        loadTarotSettings(),
-        loadTarotHistory(),
-      ]);
-      if (!alive) return;
-      setDeck(loadedDeck);
-      setSettings(loadedSettings);
-      setSelectedSpreadId(loadedSettings.lastSpreadId || 'three_card');
-      setHistory(loadedHistory);
-      setLoaded(true);
+      try {
+        const loadedSettings = await loadTarotSettings();
+        const needsRefresh = isDeckVersionOutdated(loadedSettings);
+        const [loadedDeck, loadedHistory] = await Promise.all([
+          loadTarotDeck(needsRefresh),
+          loadTarotHistory(),
+        ]);
+        if (!mounted) return;
+        let nextSettings = loadedSettings;
+        if (needsRefresh) {
+          nextSettings = { ...loadedSettings, deckVersion: LITHA_DECK_VERSION };
+          await saveTarotSettings(nextSettings);
+        }
+        const validSpreadId = BUILT_IN_TAROT_SPREADS.some(s => s.id === nextSettings.lastSpreadId)
+          ? nextSettings.lastSpreadId
+          : BUILT_IN_TAROT_SPREADS[0].id;
+        setDeck(loadedDeck);
+        setSettings({ ...nextSettings, lastSpreadId: validSpreadId });
+        setSpreadId(validSpreadId);
+        setHistory(loadedHistory);
+      } finally {
+        if (mounted) setLoading(false);
+      }
     })();
     return () => {
-      alive = false;
+      mounted = false;
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     };
   }, []);
 
-  const handleBack = React.useCallback(() => {
-    if (locked && onExitDrawer) {
-      onExitDrawer();
-    } else {
-      onClose();
-    }
-  }, [locked, onExitDrawer, onClose]);
+  const currentSpread: TarotSpread = React.useMemo(() => {
+    return BUILT_IN_TAROT_SPREADS.find(s => s.id === spreadId) || BUILT_IN_TAROT_SPREADS[0];
+  }, [spreadId]);
 
-  useBackHandler(isActive && Boolean(editingCard), () => setEditingCard(null), 90);
-  useBackHandler(isActive && Boolean(peekCard), () => setPeekCard(null), 89);
-  useBackHandler(isActive && Boolean(selectedRecord), () => setSelectedRecord(null), 88);
-  useBackHandler(isActive && !editingCard && !peekCard && !selectedRecord, handleBack, 70);
-
-  const activePool = React.useMemo(
-    () => deck.filter(c => settings.includeBonusCards || !c.isBonus),
-    [deck, settings.includeBonusCards]
-  );
-
-  const deckImageMap = React.useMemo(() => {
-    const m = new Map<string, string>();
-    for (const c of deck) {
-      if (c.imageUrl) m.set(c.id, c.imageUrl);
-    }
+  const deckById = React.useMemo(() => {
+    const m = new Map<string, TarotCard>();
+    for (const c of deck) m.set(c.id, c);
     return m;
   }, [deck]);
 
-  const currentSpread: TarotSpread = React.useMemo(
-    () => BUILT_IN_TAROT_SPREADS.find(s => s.id === selectedSpreadId) || BUILT_IN_TAROT_SPREADS[0],
-    [selectedSpreadId]
+  const significatorCard = React.useMemo(
+    () => (significatorId ? deckById.get(significatorId) || null : null),
+    [significatorId, deckById]
   );
 
-  const guidebookFilledCount = React.useMemo(
-    () => activePool.filter(c => Boolean(c.guidebookText.trim())).length,
-    [activePool]
-  );
+  const drawPool = React.useMemo(() => {
+    if (!significatorId) return deck;
+    return deck.filter(c => c.id !== significatorId);
+  }, [deck, significatorId]);
 
   const flippedCount = React.useMemo(
     () => drawnCards.filter(c => flippedSlots[c.slotIndex]).length,
     [drawnCards, flippedSlots]
   );
-  const allFlipped = drawnCards.length > 0 && flippedCount === drawnCards.length;
 
-  const updateSettings = async (patch: Partial<TarotSettingsMeta>) => {
-    const next = { ...settings, ...patch };
-    setSettings(next);
-    await saveTarotSettings(next);
-  };
+  const allSpreadDealt = drawnCards.length === currentSpread.cardCount && currentSpread.cardCount > 0;
+  const allFlipped = allSpreadDealt && flippedCount === drawnCards.length;
 
-  const handleSelectSpread = async (id: string) => {
-    setSelectedSpreadId(id);
+  const suitStats = React.useMemo(() => {
+    const counts: Record<TarotArcana, number> = {
+      major: 0, cups: 0, pentacles: 0, swords: 0, wands: 0,
+    };
+    for (const c of drawnCards) counts[c.arcana] += 1;
+    return counts;
+  }, [drawnCards]);
+
+  // 硬件返回键支持
+  useBackHandler(isActive, () => {
+    if (peekCard) { setPeekCard(null); return; }
+    if (editingCard) { setEditingCard(null); setEditDraft(null); return; }
+    if (selectedRecord) { setSelectedRecord(null); return; }
+    if (locked && onExitDrawer) { onExitDrawer(); return; }
+    onClose();
+  });
+
+  const updateSettings = React.useCallback(async (patch: Partial<TarotSettingsMeta>) => {
+    setSettings(prev => {
+      const next = { ...prev, ...patch };
+      void saveTarotSettings(next);
+      return next;
+    });
+  }, []);
+
+  const resetCurrentSpread = React.useCallback(() => {
     setDrawnCards([]);
     setFlippedSlots({});
     setAiReading('');
-    await updateSettings({ lastSpreadId: id });
+    setAiError('');
+    setPeekCard(null);
+  }, []);
+
+  const handleSpreadChange = (id: string) => {
+    setSpreadId(id);
+    resetCurrentSpread();
+    setRitualStage('idle');
+    setFanPool([]);
+    void updateSettings({ lastSpreadId: id });
   };
 
-  const handleShuffleAndDraw = () => {
-    if (isShuffling) return;
-    setIsShuffling(true);
+  const handleSignificatorChange = (id: string) => {
+    setSignificatorId(id);
+    resetCurrentSpread();
+    setRitualStage('idle');
+    setFanPool([]);
+  };
+
+  const handleShuffle = () => {
+    const shuffled = shuffleCardsSecure(drawPool);
+    setFanPool(shuffled);
+    resetCurrentSpread();
+    setRitualStage('shuffling');
+  };
+
+  const handleMixStep = React.useCallback(() => {
+    setFanPool(prev => {
+      const source = prev.length > 0 ? prev : drawPool;
+      return shuffleCardsSecure(source);
+    });
+  }, [drawPool]);
+
+  const handleCutDeck = () => {
+    const base = fanPool.length > 0 ? fanPool : shuffleCardsSecure(drawPool);
+    const { cards: cut, order } = cutDeckThreePilesWithOrder(base);
+    setCutOrder(order);
+    setFanPool(cut);
+    resetCurrentSpread();
+    setRitualStage('cutting');
+  };
+
+  const handleCutComplete = React.useCallback(() => {
+    setRitualStage('fan');
+    showNotice('ok', '切牌合并完成，左右滑动浏览全部牌并点牌背抽牌');
+  }, [showNotice]);
+
+  const handlePickFromFan = (card: TarotCard) => {
+    if (drawnCards.length >= currentSpread.cardCount) return;
+    const slot = currentSpread.slots[drawnCards.length];
+    const picked = createDrawnCard(card, slot, true);
+    setDrawnCards(prev => [...prev, picked]);
+    setFanPool(prev => prev.filter(c => c.id !== card.id));
     setAiReading('');
-    window.setTimeout(() => {
-      const drawn = drawTarotCards(activePool, currentSpread, settings.allowReversed);
-      setDrawnCards(drawn);
-      setFlippedSlots({});
-      setIsShuffling(false);
-    }, 380);
+    setAiError('');
   };
 
-  const handleCardTap = (dc: DrawnTarotCard) => {
-    if (!flippedSlots[dc.slotIndex]) {
-      setFlippedSlots(prev => ({ ...prev, [dc.slotIndex]: true }));
-    } else {
-      setPeekCard(dc);
-    }
-  };
-
-  const handleFlipAll = (nextState: boolean) => {
-    if (!nextState) {
-      setFlippedSlots({});
+  const handleAutoDeal = () => {
+    const remainingSlots = currentSpread.slots.slice(drawnCards.length);
+    if (drawnCards.length > 0 && remainingSlots.length > 0 && fanPool.length >= remainingSlots.length) {
+      // 补齐剩余牌位（逆位默认开启）
+      const extra = remainingSlots.map((slot, idx) =>
+        createDrawnCard(fanPool[idx], slot, true)
+      );
+      setDrawnCards(prev => [...prev, ...extra]);
+      const usedIds = new Set(extra.map(e => e.cardId));
+      setFanPool(prev => prev.filter(c => !usedIds.has(c.id)));
       return;
     }
+    const drawn = drawTarotCards(drawPool, currentSpread, true);
+    setDrawnCards(drawn);
+    setFlippedSlots({});
+    setAiReading('');
+    setAiError('');
+    setFanPool([]);
+    setRitualStage('idle');
+    showNotice('ok', `已铺开「${currentSpread.name}」，点击牌背逐张翻面`);
+  };
+
+  const handleCardSlotClick = (card: DrawnTarotCard) => {
+    if (!flippedSlots[card.slotIndex]) {
+      setFlippedSlots(prev => ({ ...prev, [card.slotIndex]: true }));
+      return;
+    }
+    setPeekCard(card);
+  };
+
+  const handleFlipAll = () => {
     const next: Record<number, boolean> = {};
-    for (const dc of drawnCards) next[dc.slotIndex] = true;
+    for (const c of drawnCards) next[c.slotIndex] = true;
     setFlippedSlots(next);
   };
 
-  const handleGenerateAiReading = async () => {
-    if (drawnCards.length === 0 || isGenerating) return;
+  const handleCoverAll = () => {
+    setFlippedSlots({});
+  };
+
+  const handleCopyText = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (ok) {
+      setCopiedKey(key);
+      window.setTimeout(() => setCopiedKey(k => (k === key ? null : k)), 1800);
+    }
+  };
+
+  const handleGenerateAi = async () => {
     if (!allFlipped) {
-      showToast('请先翻开所有牌面');
+      showNotice('err', '请先将牌阵上的所有牌翻面后再解析');
       return;
     }
-    if (state.apiConfig.mode !== 'api' || !state.apiConfig.chatEndpoint) {
-      showToast('请先在设置中配置可用 API');
+    if (!state.apiConfig?.chatEndpoint || !state.apiConfig?.apiKey || !state.apiConfig?.modelName) {
+      setAiError('请先在主界面 API 设置中配置接口地址、密钥与模型。');
       return;
     }
-    setIsGenerating(true);
+    setAiLoading(true);
+    setAiError('');
+    setAiReading('');
     try {
       const { system, user } = buildTarotAiPrompt({
         spread: currentSpread,
@@ -385,155 +463,115 @@ export const TarotView: React.FC<Props> = ({
         question,
         background,
         focus,
+        significatorCard,
       });
-      const text = await performLlmRequest(
+      const result = await performLlmRequest(
         state.apiConfig.chatEndpoint,
         state.apiConfig.apiType || 'openai',
-        state.apiConfig.modelName || 'gpt-4o-mini',
-        state.apiConfig.apiKey || '',
+        state.apiConfig.modelName,
+        state.apiConfig.apiKey,
         [
           { role: 'system', content: system },
           { role: 'user', content: user },
         ],
-        {
-          temperature: 0.72,
-          topP: 0.92,
-          maxTokens: 3200,
-          stripThoughtTags: true,
-        },
+        { temperature: 0.65, maxTokens: 2800, stripThoughtTags: true },
         120000
       );
-      const clean = (text || '').trim();
-      if (!clean) {
-        showToast('模型返回内容为空，请重试');
+      const cleaned = (result || '').trim();
+      if (!cleaned) {
+        setAiError('AI 未返回解读内容，请稍后重试。');
         return;
       }
-      setAiReading(clean);
+      setAiReading(cleaned);
       const record: TarotReadingRecord = {
         id: `tarot_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         createdAt: Date.now(),
         spreadId: currentSpread.id,
         spreadName: currentSpread.name,
-        question: question.trim() || '未填写具体问题',
+        question: question.trim(),
         background: background.trim(),
         focus: focus.trim(),
-        allowReversed: settings.allowReversed,
+        allowReversed: true,
+        significatorCardId: significatorCard?.id,
+        significatorLabel: significatorCard ? `${significatorCard.nameCn}（${significatorCard.nameEn}）` : undefined,
         drawnCards,
-        aiReading: clean,
-        modelUsed: state.apiConfig.modelName || undefined,
+        aiReading: cleaned,
+        modelUsed: state.apiConfig.modelName,
       };
       await saveTarotReading(record);
       setHistory(prev => [record, ...prev]);
-      showToast('解读完成并已存入历史');
+      showNotice('ok', '解读已生成并存入历史');
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '请求失败';
-      showToast(`解读失败：${msg.slice(0, 60)}`);
+      setAiError(err instanceof Error ? err.message : '解读请求失败，请检查网络或 API 设置。');
     } finally {
-      setIsGenerating(false);
+      setAiLoading(false);
     }
   };
 
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadCardBack = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    setIsImporting(true);
     try {
-      const lower = file.name.toLowerCase();
-      let res;
-      if (lower.endsWith('.docx')) {
-        res = await parseTarotDocxImport(file, deck);
-      } else if (lower.endsWith('.json')) {
-        const text = await file.text();
-        res = parseTarotJsonImport(text, deck);
-      } else {
-        const text = await file.text();
-        res = parseGuidebookPlainText(text, deck);
-      }
-      if (res.matchedCount === 0) {
-        showToast('未匹配到牌名，请检查文档格式');
-        return;
-      }
-      setDeck(res.updatedCards);
-      await saveTarotCardsBatch(res.updatedCards);
-      showToast(`已导入并匹配 ${res.matchedCount} 张牌义`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '解析失败';
-      showToast(`导入失败：${msg.slice(0, 50)}`);
-    } finally {
-      setIsImporting(false);
+      const dataUrl = await compressImageFile(file, 720, 0.84);
+      await updateSettings({ cardBackUrl: dataUrl });
+      showNotice('ok', '已更新整套卡牌背面图');
+    } catch {
+      showNotice('err', '背面图片处理失败，请换一张图片重试');
     }
   };
 
-  const handleExportJson = async () => {
-    const content = exportTarotDeckJson(deck);
-    const res = await saveExportFile({
-      filename: 'children-of-litha-tarot-deck.json',
-      content,
-      mimeType: 'application/json',
-    });
-    showToast(res.detail);
-  };
-
-  const handleUploadCardImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleUploadCardFace = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !editingCard) return;
+    if (!file || !editDraft) return;
     try {
-      const dataUrl = await compressImageFile(file, 720, 0.82);
-      setEditingCard(prev => (prev ? { ...prev, imageUrl: dataUrl } : prev));
+      const dataUrl = await compressImageFile(file, 720, 0.84);
+      setEditDraft(prev => (prev ? { ...prev, imageUrl: dataUrl } : prev));
     } catch {
-      showToast('图片读取失败');
+      showNotice('err', '牌面图片处理失败');
     }
   };
 
   const handleSaveCardEdit = async () => {
-    if (!editingCard) return;
-    const nextDeck = deck.map(c => (c.id === editingCard.id ? editingCard : c));
-    setDeck(nextDeck);
-    await saveTarotCard(editingCard);
+    if (!editDraft) return;
+    await saveTarotCard(editDraft);
+    setDeck(prev => prev.map(c => (c.id === editDraft.id ? editDraft : c)));
     setEditingCard(null);
-    showToast(`已保存「${editingCard.nameCn}」`);
+    setEditDraft(null);
+    showNotice('ok', `已保存「${editDraft.nameCn}」`);
+  };
+
+  const handleExportDeck = async () => {
+    const content = exportTarotDeckJson(deck);
+    await saveExportFile({
+      filename: `litha-tarot-78-${new Date().toISOString().slice(0, 10)}.json`,
+      content,
+      mimeType: 'application/json',
+    });
+    showNotice('ok', '已导出 78 张牌库 JSON');
   };
 
   const handleDeleteRecord = async (id: string) => {
     await deleteTarotReading(id);
     setHistory(prev => prev.filter(r => r.id !== id));
     if (selectedRecord?.id === id) setSelectedRecord(null);
-    setConfirmDeleteId(null);
-    showToast('已删除记录');
+    showNotice('ok', '已删除记录');
   };
 
   const filteredDeck = React.useMemo(() => {
     const q = deckSearch.trim().toLowerCase();
-    return deck.filter(c => {
-      if (deckArcanaFilter !== 'all' && c.arcana !== deckArcanaFilter) return false;
+    return deck.filter(card => {
+      if (arcanaFilter !== 'all' && card.arcana !== arcanaFilter) return false;
       if (!q) return true;
       return (
-        c.nameCn.toLowerCase().includes(q) ||
-        c.nameEn.toLowerCase().includes(q) ||
-        c.upright.toLowerCase().includes(q) ||
-        c.guidebookText.toLowerCase().includes(q)
+        card.nameCn.toLowerCase().includes(q) ||
+        card.nameEn.toLowerCase().includes(q) ||
+        card.upright.toLowerCase().includes(q) ||
+        card.reversed.toLowerCase().includes(q)
       );
     });
-  }, [deck, deckArcanaFilter, deckSearch]);
-
-  const filteredHistory = React.useMemo(() => {
-    const q = historySearch.trim().toLowerCase();
-    if (!q) return history;
-    return history.filter(r => {
-      if (r.question.toLowerCase().includes(q)) return true;
-      if (r.spreadName.toLowerCase().includes(q)) return true;
-      if (r.aiReading.toLowerCase().includes(q)) return true;
-      return r.drawnCards.some(
-        c => c.nameCn.toLowerCase().includes(q) || c.nameEn.toLowerCase().includes(q)
-      );
-    });
-  }, [history, historySearch]);
-
-  const drawerStyle = resolveComponentStyle(state.theme, 'homeLibraryDrawer');
-  const drawerRadius = drawerStyle.config.radiusPx ?? 24;
-  const readingSections = React.useMemo(() => renderReadingSections(aiReading), [aiReading]);
+  }, [deck, arcanaFilter, deckSearch]);
 
   const drawnBySlot = React.useMemo(() => {
     const m = new Map<number, DrawnTarotCard>();
@@ -541,945 +579,1096 @@ export const TarotView: React.FC<Props> = ({
     return m;
   }, [drawnCards]);
 
-  const renderCrossSlot = (slotIdx: number, tiny = true) => {
-    const dc = drawnBySlot.get(slotIdx);
-    if (!dc) return null;
-    const isFlipped = Boolean(flippedSlots[slotIdx]);
+  // 渲染单个牌位（空位虚线框 / 牌背 / 已翻面）
+  const renderSpreadSlot = (slotIdx: number, compact = false) => {
+    const slot = currentSpread.slots.find(s => s.index === slotIdx);
+    if (!slot) return null;
+    const drawn = drawnBySlot.get(slotIdx);
+    const isFlipped = Boolean(drawn && flippedSlots[slotIdx]);
+    const widthClass = compact
+      ? 'w-[58px]'
+      : currentSpread.cardCount === 3
+      ? 'w-[74px]'
+      : 'w-[66px]';
+    const aspectClass = 'aspect-[2/3]';
     return (
-      <button
-        type="button"
-        onClick={() => handleCardTap(dc)}
-        aria-label={`${slotIdx} ${dc.slotName}`}
-        className="w-full h-full cursor-pointer active:scale-95 transition-transform"
-      >
-        {isFlipped ? (
-          <TarotCardFace
-            tiny={tiny}
-            card={{
-              nameCn: dc.nameCn,
-              nameEn: dc.nameEn,
-              arcana: dc.arcana,
-              suitLabel: dc.suitLabel,
-              isReversed: dc.isReversed,
-              imageUrl: deckImageMap.get(dc.cardId),
-            }}
-          />
-        ) : (
-          <TarotCardBack slotIndex={slotIdx} tiny={tiny} />
-        )}
-      </button>
+      <div key={slotIdx} className="flex flex-col items-center shrink-0 min-w-0">
+        <button
+          type="button"
+          onClick={() => drawn && handleCardSlotClick(drawn)}
+          disabled={!drawn}
+          className={`${widthClass} ${aspectClass} rounded-[10px] transition-transform active:scale-95 focus:outline-none`}
+          title={slot.meaning}
+        >
+          {!drawn ? (
+            <div className="w-full h-full rounded-[10px] border border-dashed border-[#8a7a62]/45 bg-white/35 flex flex-col items-center justify-center text-[#6e604b]">
+              <span className="text-xs font-semibold tabular-nums">{slot.index}</span>
+            </div>
+          ) : isFlipped ? (
+            <TarotCardFace
+              card={drawn}
+              imageUrl={deckById.get(drawn.cardId)?.imageUrl}
+              compact={compact || currentSpread.cardCount >= 5}
+            />
+          ) : (
+            <TarotCardBack slotIndex={slot.index} cardBackUrl={settings.cardBackUrl} />
+          )}
+        </button>
+        <span
+          className={`mt-1 text-center text-[#2f2820] leading-tight truncate ${
+            compact ? 'text-[9.5px] max-w-[66px]' : 'text-[10.5px] max-w-[76px]'
+          } font-medium`}
+        >
+          {slot.index}.{slot.name}
+        </span>
+      </div>
+    );
+  };
+
+  // 严格对照《仲夏之子》说明书的 8 种牌阵排布
+  const renderSpreadDiagram = () => {
+    const id = currentSpread.id;
+    if (id.startsWith('three_card_')) {
+      return (
+        <div className="w-full overflow-hidden flex items-start justify-center gap-2.5 px-1 py-2">
+          {renderSpreadSlot(1)}
+          {renderSpreadSlot(2)}
+          {renderSpreadSlot(3)}
+        </div>
+      );
+    }
+    if (id === 'five_cross') {
+      return (
+        <div className="flex flex-col items-center gap-2 py-2 overflow-hidden">
+          <div className="flex justify-center">{renderSpreadSlot(5, true)}</div>
+          <div className="flex items-start justify-center gap-3">
+            {renderSpreadSlot(2, true)}
+            {renderSpreadSlot(1, true)}
+            {renderSpreadSlot(3, true)}
+          </div>
+          <div className="flex justify-center">{renderSpreadSlot(4, true)}</div>
+        </div>
+      );
+    }
+    if (id === 'lovers_spread') {
+      return (
+        <div className="flex flex-col items-center gap-2 py-2 overflow-hidden">
+          <div className="flex items-start justify-center gap-3">
+            {renderSpreadSlot(1, true)}
+            {renderSpreadSlot(2, true)}
+          </div>
+          <div className="flex items-start justify-center gap-2.5">
+            {renderSpreadSlot(3, true)}
+            {renderSpreadSlot(4, true)}
+            {renderSpreadSlot(5, true)}
+          </div>
+          <div className="flex justify-center">{renderSpreadSlot(6, true)}</div>
+        </div>
+      );
+    }
+    if (id === 'litha_finance') {
+      return (
+        <div className="flex flex-col items-center gap-2 py-2 overflow-hidden">
+          <div className="flex justify-center">{renderSpreadSlot(6, true)}</div>
+          <div className="flex items-start justify-center gap-3">
+            {renderSpreadSlot(4, true)}
+            {renderSpreadSlot(5, true)}
+          </div>
+          <div className="flex items-start justify-center gap-2.5">
+            {renderSpreadSlot(1, true)}
+            {renderSpreadSlot(2, true)}
+            {renderSpreadSlot(3, true)}
+          </div>
+        </div>
+      );
+    }
+    if (id === 'litha_anxiety') {
+      // 严格对照原图三列错落布局：左列(2, 4)｜中列(1, 7, 6)｜右列(3, 5)
+      return (
+        <div className="flex items-start justify-center gap-3 py-2 overflow-hidden">
+          <div className="flex flex-col items-center gap-8 pt-10">
+            {renderSpreadSlot(2, true)}
+            {renderSpreadSlot(4, true)}
+          </div>
+          <div className="flex flex-col items-center gap-2.5">
+            {renderSpreadSlot(1, true)}
+            {renderSpreadSlot(7, true)}
+            {renderSpreadSlot(6, true)}
+          </div>
+          <div className="flex flex-col items-center gap-8 pt-10">
+            {renderSpreadSlot(3, true)}
+            {renderSpreadSlot(5, true)}
+          </div>
+        </div>
+      );
+    }
+    // litha_wheel（9 牌）：严格对照原图三列环形错落布局
+    // 左列(4, 3, 2)｜中列(5, 9, 1，顶略高底略低)｜右列(6, 7, 8)
+    return (
+      <div className="flex items-center justify-center gap-3 py-2 overflow-hidden">
+        <div className="flex flex-col items-center gap-2.5">
+          {renderSpreadSlot(4, true)}
+          {renderSpreadSlot(3, true)}
+          {renderSpreadSlot(2, true)}
+        </div>
+        <div className="flex flex-col items-center gap-7">
+          {renderSpreadSlot(5, true)}
+          {renderSpreadSlot(9, true)}
+          {renderSpreadSlot(1, true)}
+        </div>
+        <div className="flex flex-col items-center gap-2.5">
+          {renderSpreadSlot(6, true)}
+          {renderSpreadSlot(7, true)}
+          {renderSpreadSlot(8, true)}
+        </div>
+      </div>
     );
   };
 
   return (
     <div
-      data-ui-component="homeLibraryDrawer"
-      className="flex flex-col h-full w-full m-0 relative overflow-hidden"
+      className="flex flex-col h-full w-full text-[#1f2430] overflow-hidden"
       style={{
-        // 抽屉内使用清爽半透明底色，不再叠多层 backdrop-blur，彻底消除 Android WebView 灰块与卡顿
-        background: 'linear-gradient(180deg, rgba(247,246,251,0.96) 0%, rgba(240,242,249,0.97) 100%)',
-        borderTopLeftRadius: '0px',
-        borderBottomLeftRadius: '0px',
-        borderTopRightRadius: `${drawerRadius}px`,
-        borderBottomRightRadius: `${drawerRadius}px`,
-        color: '#1e293b',
+        background: 'linear-gradient(180deg, rgba(246,241,232,0.92) 0%, rgba(235,229,220,0.94) 100%)',
       }}
     >
-      {/* 顶栏 */}
-      <header className="px-3 py-2.5 flex items-center justify-between shrink-0 border-b border-slate-200/80 bg-white/80">
+      {/* 顶部栏 */}
+      <div className="shrink-0 flex items-center justify-between px-3 py-2.5 border-b border-black/10 bg-[#f6f1e8]/95">
         <button
           type="button"
-          onClick={handleBack}
-          className="flex-1 min-w-[44px] min-h-[38px] -ml-1 px-1.5 flex items-center gap-0.5 text-slate-800 hover:opacity-75 cursor-pointer"
+          onClick={() => {
+            if (locked && onExitDrawer) onExitDrawer();
+            else onClose();
+          }}
+          className="flex items-center gap-0.5 text-[14px] font-medium text-[#2c251c] active:opacity-60 whitespace-nowrap shrink-0"
         >
-          <ChevronLeft className="w-5 h-5" />
-          <span className="text-sm font-medium whitespace-nowrap">返回</span>
+          <ChevronLeft className="w-4.5 h-4.5" />
+          <span>返回</span>
         </button>
-
-        <div
-          className="text-[15px] font-semibold tracking-wide text-slate-900 shrink-0"
-          style={{ fontFamily: '"Songti SC", "Noto Serif SC", "STSong", sans-serif' }}
-        >
+        <div className="text-[15px] font-semibold tracking-wide text-[#241d15] whitespace-nowrap">
           仲夏之子
         </div>
-
-        <div className="flex-1 flex items-center justify-end gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           {onToggleLock && (
             <button
               type="button"
               onClick={onToggleLock}
-              aria-label={locked ? '取消锁定塔罗界面' : '锁定塔罗界面'}
-              className={`min-w-[32px] h-8 px-2 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
-                locked
-                  ? 'bg-slate-900 text-[#f3e5c5]'
-                  : 'bg-slate-900/8 text-slate-600 hover:bg-slate-900/15'
+              title={locked ? '已锁定在侧边栏' : '锁定当前页'}
+              className={`p-1.5 rounded-full transition-colors ${
+                locked ? 'bg-[#2a231c] text-[#f3dca2]' : 'bg-black/6 text-[#4a4136]'
               }`}
             >
               {locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
             </button>
           )}
-          <span className="text-[10px] font-medium px-2 py-1 rounded-lg bg-slate-900/8 text-slate-700 whitespace-nowrap tabular-nums">
-            {activePool.length}张
+          <span className="px-2 py-0.5 rounded-full bg-black/8 text-[#3e352a] text-[11px] font-medium tabular-nums whitespace-nowrap">
+            78 张
           </span>
-        </div>
-      </header>
-
-      {/* 分栏标签 */}
-      <div className="px-3 py-2 shrink-0 border-b border-slate-200/70 bg-white/55">
-        <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-900/[0.06]">
-          {([
-            { id: 'draw', label: '抽牌解读', icon: Sparkles },
-            { id: 'deck', label: `牌库 (${guidebookFilledCount}/${activePool.length})`, icon: BookOpen },
-            { id: 'history', label: `历史 (${history.length})`, icon: History },
-          ] as const).map(item => {
-            const Icon = item.icon;
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`py-1.5 px-1 rounded-lg text-[11px] font-medium flex items-center justify-center gap-1 whitespace-nowrap cursor-pointer ${
-                  active ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{item.label}</span>
-              </button>
-            );
-          })}
         </div>
       </div>
 
-      {toast && (
-        <div className="mx-3 mt-2 px-3 py-2 rounded-xl bg-slate-900 text-white text-xs text-center shadow-sm shrink-0">
-          {toast}
+      {/* 轻提示条 */}
+      {notice && (
+        <div
+          className={`shrink-0 mx-3 mt-2 px-3 py-1.5 rounded-xl text-[12px] font-medium text-center ${
+            notice.type === 'ok'
+              ? 'bg-[#24322b] text-[#e8f5ec]'
+              : 'bg-[#5c2520] text-[#ffeae6]'
+          }`}
+        >
+          {notice.text}
         </div>
       )}
 
-      {!loaded ? (
-        <div className="flex-1 flex items-center justify-center text-slate-500">
-          <Loader2 className="w-5 h-5 animate-spin" />
+      {/* 三栏导航 */}
+      <div className="shrink-0 px-3 pt-2.5 pb-1.5">
+        <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-black/8">
+          {(
+            [
+              { id: 'draw', label: '抽牌解读', Icon: Sparkles },
+              { id: 'deck', label: '牌库 (78)', Icon: BookOpen },
+              { id: 'history', label: `历史 (${history.length})`, Icon: History },
+            ] as Array<{ id: TarotTab; label: string; Icon: React.ComponentType<{ className?: string }> }>
+          ).map(({ id, label, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`flex items-center justify-center gap-1 py-1.5 rounded-xl text-[12px] font-medium whitespace-nowrap transition-colors ${
+                activeTab === id
+                  ? 'bg-white text-[#231d16] shadow-xs'
+                  : 'text-[#5b5042]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0" />
+              <span>{label}</span>
+            </button>
+          ))}
         </div>
-      ) : tab === 'draw' ? (
-        <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-3 space-y-3">
-          {/* 牌阵选择 */}
-          <div className="grid grid-cols-2 gap-2">
-            {BUILT_IN_TAROT_SPREADS.map(sp => {
-              const selected = sp.id === currentSpread.id;
-              return (
-                <button
-                  key={sp.id}
-                  type="button"
-                  onClick={() => handleSelectSpread(sp.id)}
-                  className={`p-2.5 rounded-2xl text-left border transition-colors cursor-pointer ${
-                    selected
-                      ? 'bg-[#1f2433] text-[#f3e5c5] border-[#d8bd84]/60'
-                      : 'bg-white text-slate-800 border-slate-200/80'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="text-[13px] font-semibold whitespace-nowrap">{sp.name}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded-md whitespace-nowrap tabular-nums ${
-                        selected ? 'bg-[#d8bd84]/20 text-[#f0dba6]' : 'bg-slate-100 text-slate-600'
+      </div>
+
+      {/* 主体滚动区：加 data-no-lib-swipe 防止选牌/选牌阵/洗牌时误触右向左滑关闭整个库 */}
+      <div
+        data-no-lib-swipe="true"
+        className="flex-1 overflow-y-auto px-3 pb-6 space-y-3 overscroll-contain"
+      >
+        {loading ? (
+          <div className="flex items-center justify-center py-16 text-[#6b5e4c] text-sm gap-2">
+            <Loader2 className="w-4 h-4 animate-spin" />
+            <span>正在载入 78 张牌库…</span>
+          </div>
+        ) : activeTab === 'draw' ? (
+          <>
+            {/* 牌阵选择（仅《仲夏之子》8 个牌阵） */}
+            <div className="rounded-2xl bg-[#fbf8f2] border border-black/8 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-[#3c3226]">选择牌阵（8）</span>
+                <span className="text-[11px] text-[#7a6b57]">{currentSpread.subtitle}</span>
+              </div>
+              <div
+                data-no-lib-swipe="true"
+                onTouchStart={e => e.stopPropagation()}
+                onTouchMove={e => e.stopPropagation()}
+                className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar overscroll-x-contain"
+              >
+                {BUILT_IN_TAROT_SPREADS.map(sp => {
+                  const active = sp.id === spreadId;
+                  return (
+                    <button
+                      key={sp.id}
+                      type="button"
+                      onClick={() => handleSpreadChange(sp.id)}
+                      className={`px-2.5 py-1.5 rounded-xl text-[11.5px] font-medium whitespace-nowrap shrink-0 border transition-colors ${
+                        active
+                          ? 'bg-[#261f18] text-[#f4dfa8] border-[#261f18]'
+                          : 'bg-[#f2ece1] text-[#3c3328] border-black/6'
                       }`}
                     >
-                      {sp.cardCount}张
+                      {sp.name}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 可选：王牌根源牌过滤器 */}
+              <div className="pt-1 border-t border-black/6">
+                <div className="flex items-center justify-between mb-1.5">
+                  <span className="text-[11px] font-medium text-[#5f5242]">
+                    根源牌（Ace 过滤器 · 可选）
+                  </span>
+                  {significatorCard && (
+                    <span className="text-[10.5px] text-[#87642b] font-medium">
+                      已置旁 · 余 {drawPool.length} 张抽牌
                     </span>
-                  </div>
-                  <div className={`text-[10px] mt-1 truncate ${selected ? 'text-[#f3e5c5]/70' : 'text-slate-500'}`}>
-                    {sp.subtitle}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* 问题输入区 */}
-          <div className="rounded-2xl p-3 space-y-2 border border-slate-200/80 bg-white">
-            <input
-              type="text"
-              value={question}
-              onChange={e => setQuestion(e.target.value)}
-              placeholder="输入你想问的问题"
-              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/70 outline-none focus:border-slate-400"
-            />
-            <textarea
-              rows={2}
-              value={background}
-              onChange={e => setBackground(e.target.value)}
-              placeholder="问题背景（可选）"
-              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 bg-slate-50/70 outline-none focus:border-slate-400 resize-none"
-            />
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {FOCUS_PRESETS.map(tag => (
-                <button
-                  key={tag}
-                  type="button"
-                  onClick={() => setFocus(prev => (prev === tag ? '' : tag))}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap cursor-pointer ${
-                    focus === tag
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-700'
-                  }`}
-                >
-                  {tag}
-                </button>
-              ))}
-              <input
-                type="text"
-                value={focus}
-                onChange={e => setFocus(e.target.value)}
-                placeholder="其他方向"
-                className="flex-1 min-w-[80px] px-2.5 py-1 text-[11px] rounded-lg border border-slate-200 bg-slate-50/70 outline-none"
-              />
-            </div>
-          </div>
-
-          {/* 控制条 */}
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => updateSettings({ allowReversed: !settings.allowReversed })}
-              className="flex items-center gap-1.5 px-2.5 py-2 rounded-xl bg-white border border-slate-200/80 text-xs text-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span
-                className={`w-7 h-4 rounded-full relative transition-colors flex items-center shrink-0 ${
-                  settings.allowReversed ? 'bg-slate-900' : 'bg-slate-300'
-                }`}
-              >
-                <span
-                  className={`w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform ${
-                    settings.allowReversed ? 'translate-x-3.5' : 'translate-x-0.5'
-                  }`}
-                />
-              </span>
-              <span>逆位</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleShuffleAndDraw}
-              disabled={isShuffling}
-              className="flex-1 py-2.5 px-3 rounded-2xl bg-[#1f2433] active:bg-[#2a3145] disabled:opacity-60 text-[#f5e7c6] text-xs font-semibold flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
-            >
-              {isShuffling ? (
-                <>
-                  <Shuffle className="w-3.5 h-3.5 animate-spin shrink-0" />
-                  <span>洗牌中</span>
-                </>
-              ) : drawnCards.length > 0 ? (
-                <>
-                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-                  <span>重新抽牌</span>
-                </>
-              ) : (
-                <>
-                  <Layers className="w-3.5 h-3.5 shrink-0" />
-                  <span>洗牌并抽牌</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* 空间牌阵展示区（全部先盖牌，点击单张翻面或一键全部翻面） */}
-          {drawnCards.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between px-0.5">
-                <span className="text-[11px] font-medium text-slate-600 tabular-nums">
-                  已翻开 {flippedCount} / {drawnCards.length}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleFlipAll(!allFlipped)}
-                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[11px] font-medium text-slate-800 whitespace-nowrap cursor-pointer"
-                >
-                  {allFlipped ? '全部盖回' : '全部翻面'}
-                </button>
-              </div>
-
-              {currentSpread.id === 'three_card' ? (
-                /* 三牌阵：标准 左 - 中 - 右 */
-                <div className="rounded-2xl p-3 bg-[#141824] border border-[#d8bd84]/35">
-                  <div className="grid grid-cols-3 gap-2.5 items-start">
-                    {drawnCards.map(dc => {
-                      const isFlipped = Boolean(flippedSlots[dc.slotIndex]);
-                      return (
-                        <button
-                          key={dc.slotIndex}
-                          type="button"
-                          onClick={() => handleCardTap(dc)}
-                          className="flex flex-col items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
-                        >
-                          <div className="text-[10px] font-medium text-[#e8cf95] whitespace-nowrap">
-                            {dc.slotIndex} · {dc.slotName}
-                          </div>
-                          <div className="w-full aspect-[2/3.2]">
-                            {isFlipped ? (
-                              <TarotCardFace
-                                compact
-                                card={{
-                                  nameCn: dc.nameCn,
-                                  nameEn: dc.nameEn,
-                                  arcana: dc.arcana,
-                                  suitLabel: dc.suitLabel,
-                                  isReversed: dc.isReversed,
-                                  imageUrl: deckImageMap.get(dc.cardId),
-                                }}
-                              />
-                            ) : (
-                              <TarotCardBack slotIndex={dc.slotIndex} />
-                            )}
-                          </div>
-                        </button>
-                      );
-                    })}
-                  </div>
+                  )}
                 </div>
-              ) : (
-                /* 凯尔特十字：经典十字 + 右侧竖排权杖 */
-                <div className="space-y-2">
-                  <div className="rounded-2xl p-2.5 bg-[#141824] border border-[#d8bd84]/35">
-                    <div className="flex items-center gap-2">
-                      {/* 左侧十字（5在上 / 4在左 / 1+2交叉在中 / 6在右 / 3在下） */}
-                      <div className="flex-1 relative aspect-[3/3.45] grid grid-cols-3 grid-rows-3 gap-1.5 items-center justify-items-center">
-                        <div />
-                        <div className="w-full h-full p-0.5">{renderCrossSlot(5, true)}</div>
-                        <div />
-
-                        <div className="w-full h-full p-0.5">{renderCrossSlot(4, true)}</div>
-                        <div className="relative w-full h-full p-0.5 flex items-center justify-center">
-                          {/* 1 现状核心 */}
-                          <div className="w-full h-full">{renderCrossSlot(1, true)}</div>
-                          {/* 2 横跨阻碍（横置盖在中间） */}
-                          <div
-                            className="absolute w-[112%] h-[58%] z-10 shadow-lg"
-                            style={{ transform: 'rotate(90deg)' }}
-                          >
-                            {renderCrossSlot(2, true)}
-                          </div>
-                        </div>
-                        <div className="w-full h-full p-0.5">{renderCrossSlot(6, true)}</div>
-
-                        <div />
-                        <div className="w-full h-full p-0.5">{renderCrossSlot(3, true)}</div>
-                        <div />
-                      </div>
-
-                      {/* 右侧权杖柱（自上而下 10 -> 9 -> 8 -> 7） */}
-                      <div className="w-[54px] shrink-0 flex flex-col gap-1.5">
-                        {[10, 9, 8, 7].map(idx => (
-                          <div key={idx} className="w-full aspect-[2/2.8]">
-                            {renderCrossSlot(idx, true)}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 凯尔特十字快捷牌位列表（方便直接点击 1/2 及各牌位翻面或看详情） */}
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {drawnCards.map(dc => {
-                      const isFlipped = Boolean(flippedSlots[dc.slotIndex]);
-                      return (
-                        <button
-                          key={dc.slotIndex}
-                          type="button"
-                          onClick={() => handleCardTap(dc)}
-                          className="px-2.5 py-1.5 rounded-xl bg-white border border-slate-200/80 flex items-center justify-between gap-1 text-left cursor-pointer"
-                        >
-                          <span className="text-[11px] font-medium text-slate-800 truncate">
-                            {dc.slotIndex}.{dc.slotName}
-                          </span>
-                          <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded whitespace-nowrap shrink-0 ${
-                              !isFlipped
-                                ? 'bg-slate-100 text-slate-500'
-                                : dc.isReversed
-                                ? 'bg-rose-500/12 text-rose-700'
-                                : 'bg-emerald-500/12 text-emerald-700'
-                            }`}
-                          >
-                            {!isFlipped ? '翻面' : `${dc.nameCn}·${dc.isReversed ? '逆' : '正'}`}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={handleGenerateAiReading}
-                disabled={isGenerating}
-                className="w-full py-3 rounded-2xl bg-slate-900 active:bg-slate-800 disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-              >
-                {isGenerating ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>正在生成七段结构解析...</span>
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4 text-[#e8cf95]" />
-                    <span>{allFlipped ? 'AI 生成解读' : `AI 生成解读（剩 ${drawnCards.length - flippedCount} 张未翻）`}</span>
-                  </>
-                )}
-              </button>
-            </div>
-          )}
-
-          {/* AI 解读展示 */}
-          {aiReading && (
-            <div className="space-y-2 pb-4">
-              <div className="flex items-center justify-between px-0.5">
-                <div className="text-xs font-semibold text-slate-900">AI 解读结果</div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const ok = await copyTextToClipboard(aiReading, '已复制解读');
-                    if (ok) {
-                      setCopiedReading(true);
-                      setTimeout(() => setCopiedReading(false), 1600);
-                    }
-                  }}
-                  className="text-[11px] flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-slate-700 whitespace-nowrap cursor-pointer"
-                >
-                  {copiedReading ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
-                  <span>{copiedReading ? '已复制' : '复制'}</span>
-                </button>
-              </div>
-              {readingSections.map((sec, idx) => (
                 <div
-                  key={`${sec.title}_${idx}`}
-                  className="rounded-2xl p-3 bg-white border border-slate-200/80 space-y-1"
+                  data-no-lib-swipe="true"
+                  onTouchStart={e => e.stopPropagation()}
+                  onTouchMove={e => e.stopPropagation()}
+                  className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar overscroll-x-contain"
                 >
-                  <div
-                    className="text-[13px] font-semibold text-slate-900"
-                    style={{ fontFamily: '"Songti SC", "Noto Serif SC", "STSong", serif' }}
-                  >
-                    {sec.title}
-                  </div>
-                  <div className="text-[12px] leading-relaxed whitespace-pre-wrap text-slate-700">
-                    {sec.body}
+                  {ACE_FILTER_OPTIONS.map(opt => {
+                    const active = significatorId === opt.id;
+                    return (
+                      <button
+                        key={opt.id || 'none'}
+                        type="button"
+                        onClick={() => handleSignificatorChange(opt.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap shrink-0 border ${
+                          active
+                            ? 'bg-[#7d5e2b] text-white border-[#7d5e2b]'
+                            : 'bg-white text-[#4b4032] border-black/8'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* 问题输入 */}
+            <div className="rounded-2xl bg-[#fbf8f2] border border-black/8 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[12px] font-semibold text-[#3c3226]">问题与背景</span>
+                <button
+                  type="button"
+                  onClick={() => setShowBgFields(v => !v)}
+                  className="text-[11px] text-[#7c6131] font-medium whitespace-nowrap"
+                >
+                  {showBgFields ? '收起背景' : '补充背景 / 方向'}
+                </button>
+              </div>
+              <textarea
+                value={question}
+                onChange={e => setQuestion(e.target.value)}
+                rows={2}
+                placeholder="默念你的问题，写下想向《仲夏之子》询问的事…"
+                className="w-full rounded-xl bg-white border border-black/10 px-3 py-2 text-[13px] text-[#241e17] placeholder:text-[#9c8f7d] focus:outline-none focus:border-[#8f6e34] resize-none"
+              />
+              {showBgFields && (
+                <div className="space-y-2 pt-0.5">
+                  <textarea
+                    value={background}
+                    onChange={e => setBackground(e.target.value)}
+                    rows={2}
+                    placeholder="问题背景（可选）"
+                    className="w-full rounded-xl bg-white border border-black/10 px-3 py-2 text-[12.5px] text-[#241e17] placeholder:text-[#9c8f7d] focus:outline-none resize-none"
+                  />
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {FOCUS_PRESETS.map(tag => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => setFocus(prev => (prev === tag ? '' : tag))}
+                        className={`px-2 py-0.5 rounded-lg text-[11px] border whitespace-nowrap ${
+                          focus === tag
+                            ? 'bg-[#2b231b] text-[#f2dba2] border-[#2b231b]'
+                            : 'bg-white text-[#5a4e3f] border-black/8'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </div>
-      ) : tab === 'deck' ? (
-        <div className="flex-1 flex flex-col overflow-hidden">
-          {/* 牌库顶部工具条（单行防折行排版） */}
-          <div className="px-3 py-2.5 space-y-2 shrink-0 border-b border-slate-200/70 bg-white/75">
+
+            {/* 说明书仪式按钮区（逆位默认常开，无需开关）：洗牌 + 三堆切牌 + 铺阵/重抽 */}
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => updateSettings({ includeBonusCards: !settings.includeBonusCards })}
-                className="flex-1 min-w-0 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-800 cursor-pointer"
+                onClick={handleShuffle}
+                className={`flex-1 flex items-center justify-center gap-1 py-2.5 rounded-xl border text-[12.5px] font-medium whitespace-nowrap active:scale-[0.98] ${
+                  ritualStage === 'shuffling'
+                    ? 'bg-[#efe4ce] border-[#b89657] text-[#3a2a12]'
+                    : 'bg-[#fbf8f2] border-black/10 text-[#2b231b]'
+                }`}
               >
-                <span
-                  className={`w-7 h-4 rounded-full relative transition-colors flex items-center shrink-0 ${
-                    settings.includeBonusCards ? 'bg-slate-900' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`w-3 h-3 rounded-full bg-white shadow-xs transform transition-transform ${
-                      settings.includeBonusCards ? 'translate-x-3.5' : 'translate-x-0.5'
-                    }`}
-                  />
+                <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                <span>1. 洗牌</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCutDeck}
+                disabled={ritualStage === 'cutting'}
+                className={`flex-1 flex items-center justify-center gap-1 py-2.5 rounded-xl border text-[12.5px] font-medium whitespace-nowrap active:scale-[0.98] ${
+                  ritualStage === 'cutting'
+                    ? 'bg-[#efe4ce] border-[#b89657] text-[#3a2a12]'
+                    : 'bg-[#fbf8f2] border-black/10 text-[#2b231b]'
+                }`}
+              >
+                <Scissors className="w-3.5 h-3.5 shrink-0" />
+                <span>2. 切牌</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAutoDeal}
+                className="flex-1 flex items-center justify-center gap-1 py-2.5 rounded-xl bg-[#261f18] text-[#f3dca2] text-[12.5px] font-semibold whitespace-nowrap active:scale-[0.98]"
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {drawnCards.length > 0 && !allSpreadDealt
+                    ? '补齐'
+                    : allSpreadDealt
+                    ? '重抽'
+                    : '直接铺阵'}
                 </span>
-                <span className="truncate">万物 / 虚空</span>
               </button>
+            </div>
 
-              <input
-                ref={importInputRef}
-                type="file"
-                accept=".json,.docx,.txt,.md"
-                className="hidden"
-                onChange={handleImportFile}
+            {/* 交互式洗牌桌面 / 三堆切牌动画 / 全量扇形抽牌 */}
+            {drawnCards.length < currentSpread.cardCount && (
+              <TarotRitualStage
+                cardBackUrl={settings.cardBackUrl}
+                fanPool={fanPool}
+                drawnCount={drawnCards.length}
+                spreadCardCount={currentSpread.cardCount}
+                nextSlotName={currentSpread.slots[drawnCards.length]?.name}
+                stage={ritualStage}
+                cutOrder={cutOrder}
+                onMixStep={handleMixStep}
+                onRequestCut={handleCutDeck}
+                onRequestReshuffle={handleShuffle}
+                onEnterFanDirectly={() => {
+                  if (fanPool.length === 0) setFanPool(shuffleCardsSecure(drawPool));
+                  setRitualStage('fan');
+                }}
+                onCutComplete={handleCutComplete}
+                onPickCard={handlePickFromFan}
+                onAutoDeal={handleAutoDeal}
               />
+            )}
+
+            {/* 牌阵空间排布区 */}
+            <div className="rounded-2xl bg-[#f4ede0] border border-[#c7b494]/45 p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[#3c3124]">
+                  {currentSpread.name}
+                  {allSpreadDealt && (
+                    <span className="ml-1.5 text-[11px] font-normal text-[#726350] tabular-nums">
+                      已翻开 {flippedCount}/{drawnCards.length}
+                    </span>
+                  )}
+                </span>
+                {drawnCards.length > 0 && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleFlipAll}
+                      className="px-2 py-0.5 rounded-lg bg-[#261f18] text-[#f3dca2] text-[11px] font-medium whitespace-nowrap"
+                    >
+                      全部翻面
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCoverAll}
+                      className="px-2 py-0.5 rounded-lg bg-white/80 text-[#4a3f32] border border-black/10 text-[11px] whitespace-nowrap"
+                    >
+                      全部盖回
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* 若设置了根源牌，正面朝上置于一旁 */}
+              {significatorCard && (
+                <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white/65 border border-[#b99b62]/40">
+                  <div className="w-[38px] h-[57px] shrink-0">
+                    <TarotCardFace
+                      card={significatorCard}
+                      imageUrl={significatorCard.imageUrl}
+                      compact
+                    />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[11px] font-semibold text-[#6e501f]">
+                      根源牌（正面朝上置旁）· {significatorCard.nameCn}
+                    </div>
+                    <div className="text-[10.5px] text-[#5e5243] truncate">
+                      {significatorCard.upright}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {renderSpreadDiagram()}
+
+              {/* 全部翻面后显示元素 / 季节 / 时间跨度分布 */}
+              {allFlipped && (
+                <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[#c7b494]/35">
+                  {suitStats.major > 0 && (
+                    <span className="px-2 py-0.5 rounded-lg bg-[#2b231b] text-[#f3dca2] text-[10.5px] font-medium">
+                      大阿卡纳 ×{suitStats.major} · 重大课题
+                    </span>
+                  )}
+                  {(['cups', 'pentacles', 'swords', 'wands'] as const).map(suit => {
+                    const n = suitStats[suit];
+                    if (n <= 0) return null;
+                    const info = LITHA_SUIT_INFO[suit];
+                    return (
+                      <span
+                        key={suit}
+                        className="px-2 py-0.5 rounded-lg bg-white/85 border border-black/8 text-[#3e3429] text-[10.5px]"
+                      >
+                        {info.labelCn} ×{n} · {info.element}/{info.season}/{info.timeUnit}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 逐张速览列表（仅显示已翻开的牌） */}
+            {flippedCount > 0 && (
+              <div className="rounded-2xl bg-[#fbf8f2] border border-black/8 p-3 space-y-2">
+                <div className="text-[12px] font-semibold text-[#3c3226]">已翻开牌面（点卡片查看全文）</div>
+                <div className="space-y-1.5">
+                  {drawnCards
+                    .filter(c => flippedSlots[c.slotIndex])
+                    .map(c => (
+                      <button
+                        key={c.slotIndex}
+                        type="button"
+                        onClick={() => setPeekCard(c)}
+                        className="w-full flex items-center gap-2.5 p-2 rounded-xl bg-white border border-black/6 text-left active:bg-[#f6f1e8]"
+                      >
+                        <div className="w-[34px] h-[51px] shrink-0">
+                          <TarotCardFace
+                            card={c}
+                            imageUrl={deckById.get(c.cardId)?.imageUrl}
+                            compact
+                          />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[11px] text-[#7a6443] font-medium shrink-0">
+                              {c.slotIndex}.{c.slotName}
+                            </span>
+                            <span className="text-[12.5px] font-semibold text-[#231d16] truncate">
+                              {c.nameCn}
+                            </span>
+                            <span
+                              className={`text-[10px] px-1.5 py-0.5 rounded font-medium shrink-0 ${
+                                c.isReversed
+                                  ? 'bg-[#f5e1de] text-[#8a3126]'
+                                  : 'bg-[#e6f0e6] text-[#285e35]'
+                              }`}
+                            >
+                              {c.isReversed ? '逆位' : '正位'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#685b4a] line-clamp-1 mt-0.5">
+                            {c.isReversed ? c.reversed : c.upright}
+                          </div>
+                        </div>
+                        <Eye className="w-3.5 h-3.5 text-[#8a7c68] shrink-0" />
+                      </button>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {/* AI 解读按钮 */}
+            <button
+              type="button"
+              onClick={handleGenerateAi}
+              disabled={aiLoading || !allFlipped}
+              className={`w-full py-2.5 rounded-2xl flex items-center justify-center gap-2 text-[13.5px] font-semibold transition-all ${
+                allFlipped && !aiLoading
+                  ? 'bg-[#261f18] text-[#f4dfa8] active:scale-[0.99]'
+                  : 'bg-black/10 text-[#6e6456] cursor-not-allowed'
+              }`}
+            >
+              {aiLoading ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <span>正在依据说明书解析…</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-4 h-4" />
+                  <span>
+                    {allFlipped
+                      ? '开始 AI 深度解析'
+                      : allSpreadDealt
+                      ? `翻开全部 ${drawnCards.length} 张牌后可解析`
+                      : '抽完牌阵并全部翻面后可解析'}
+                  </span>
+                </>
+              )}
+            </button>
+
+            {aiError && (
+              <div className="rounded-xl bg-[#fceae7] border border-[#e3b4ad] px-3 py-2 text-[12px] text-[#832d22]">
+                {aiError}
+              </div>
+            )}
+
+            {aiReading && (
+              <div className="rounded-2xl bg-[#fbf8f2] border border-[#c7b494]/50 p-3.5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[13px] font-semibold text-[#2a2219]">AI 七段解读</span>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText('ai_now', aiReading)}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg bg-black/6 text-[11px] text-[#3f3528] whitespace-nowrap"
+                  >
+                    {copiedKey === 'ai_now' ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copiedKey === 'ai_now' ? '已复制' : '复制'}</span>
+                  </button>
+                </div>
+                {renderReadingSections(aiReading).map((sec, idx) => (
+                  <div key={idx} className="space-y-1">
+                    <h4 className="text-[12.5px] font-semibold text-[#7a5a24]">{sec.title}</h4>
+                    <div className="text-[12.5px] leading-relaxed text-[#2d261e] whitespace-pre-wrap">
+                      {sec.body}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        ) : activeTab === 'deck' ? (
+          <>
+            {/* 统一卡牌背面上传卡片 */}
+            <div className="rounded-2xl bg-[#fbf8f2] border border-black/8 p-3 flex items-center gap-3">
+              <div className="w-[46px] h-[69px] shrink-0">
+                <TarotCardBack cardBackUrl={settings.cardBackUrl} tiny />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[13px] font-semibold text-[#241d15]">卡牌背面（整套通用）</div>
+                <div className="text-[11px] text-[#746552] mt-0.5">
+                  {settings.cardBackUrl
+                    ? '已使用你上传的背面图，翻面前全部展示此图'
+                    : '未上传，当前使用默认星月牌背'}
+                </div>
+                <div className="flex items-center gap-2 mt-2">
+                  <button
+                    type="button"
+                    onClick={() => cardBackInputRef.current?.click()}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#261f18] text-[#f3dca2] text-[11.5px] font-medium whitespace-nowrap shrink-0"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" />
+                    <span>{settings.cardBackUrl ? '更换背面' : '上传背面'}</span>
+                  </button>
+                  {settings.cardBackUrl && (
+                    <button
+                      type="button"
+                      onClick={() => updateSettings({ cardBackUrl: undefined })}
+                      className="flex items-center gap-1 px-2 py-1 rounded-lg bg-black/8 text-[#4b4032] text-[11px] whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>恢复默认</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+              <input
+                ref={cardBackInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleUploadCardBack}
+              />
+            </div>
+
+            {/* 搜索与导出（已内置 78 张全文，无需再导入说明书） */}
+            <div className="flex items-center gap-2">
+              <div className="flex-1 flex items-center gap-1.5 rounded-xl bg-[#fbf8f2] border border-black/10 px-2.5 py-1.5">
+                <Search className="w-3.5 h-3.5 text-[#877863] shrink-0" />
+                <input
+                  value={deckSearch}
+                  onChange={e => setDeckSearch(e.target.value)}
+                  placeholder="搜索牌名或正逆位关键词…"
+                  className="w-full bg-transparent text-[12.5px] text-[#241e17] placeholder:text-[#9c8f7d] focus:outline-none"
+                />
+                {deckSearch && (
+                  <button type="button" onClick={() => setDeckSearch('')}>
+                    <X className="w-3.5 h-3.5 text-[#877863]" />
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
-                disabled={isImporting}
-                onClick={() => importInputRef.current?.click()}
-                className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-medium flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                onClick={handleExportDeck}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#fbf8f2] border border-black/10 text-[#2e261c] text-[12px] font-medium whitespace-nowrap shrink-0"
               >
-                {isImporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Upload className="w-3 h-3" />}
-                <span>导入</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleExportJson}
-                className="px-3 py-1.5 rounded-xl bg-white text-slate-800 text-[11px] font-medium flex items-center gap-1 border border-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Download className="w-3 h-3" />
+                <Download className="w-3.5 h-3.5" />
                 <span>导出</span>
               </button>
             </div>
 
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={deckSearch}
-                onChange={e => setDeckSearch(e.target.value)}
-                placeholder="搜索牌名或关键词"
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 border border-slate-200 outline-none text-slate-800"
-              />
-            </div>
-
-            <div className="flex items-center gap-1 overflow-x-auto pb-0.5 no-scrollbar">
-              {ARCANA_TABS.map(at => (
+            {/* 分类筛选 */}
+            <div
+              data-no-lib-swipe="true"
+              onTouchStart={e => e.stopPropagation()}
+              onTouchMove={e => e.stopPropagation()}
+              className="flex gap-1.5 overflow-x-auto pb-0.5 no-scrollbar overscroll-x-contain"
+            >
+              {ARCANA_TABS.map(tab => (
                 <button
-                  key={at.id}
+                  key={tab.id}
                   type="button"
-                  onClick={() => setDeckArcanaFilter(at.id)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer ${
-                    deckArcanaFilter === at.id
-                      ? 'bg-slate-900 text-white'
-                      : 'bg-slate-100 text-slate-700'
+                  onClick={() => setArcanaFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-xl text-[11.5px] font-medium whitespace-nowrap shrink-0 border ${
+                    arcanaFilter === tab.id
+                      ? 'bg-[#261f18] text-[#f3dca2] border-[#261f18]'
+                      : 'bg-[#fbf8f2] text-[#4b4032] border-black/8'
                   }`}
                 >
-                  {at.label}
+                  {tab.label}
                 </button>
               ))}
             </div>
-          </div>
 
-          {/* 轻量纯白卡片列表（无 backdrop-filter，60fps 丝滑无灰块） */}
-          <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-2.5 space-y-2">
-            {filteredDeck.map(card => (
-              <button
-                key={card.id}
-                type="button"
-                onClick={() => setEditingCard({ ...card })}
-                className="w-full rounded-2xl p-2.5 bg-white border border-slate-200/80 flex items-center gap-3 text-left cursor-pointer active:bg-slate-50"
-              >
-                <div className="w-10 h-14 rounded-lg overflow-hidden shrink-0 border border-[#d8bd84]/45 bg-[#1a2130] flex items-center justify-center text-[#e8cf95]">
-                  {card.imageUrl ? (
-                    <img
-                      src={card.imageUrl}
-                      alt={card.nameCn}
-                      loading="lazy"
-                      className="w-full h-full object-cover"
-                    />
-                  ) : (
-                    <span className="text-base">{SUIT_GLYPH[card.arcana]}</span>
-                  )}
-                </div>
-                <div className="min-w-0 flex-1 text-slate-900">
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[13px] font-semibold truncate">{card.nameCn}</span>
-                    <span className="text-[10px] text-slate-400 truncate">{card.nameEn}</span>
-                  </div>
-                  <div className="text-[10px] text-slate-500 truncate mt-0.5">
-                    {card.suitLabel}
-                    {card.isBonus && !settings.includeBonusCards ? ' · 未启用' : ''}
-                    {card.guidebookText.trim() ? ' · 已录原文' : ' · 待录原文'}
-                  </div>
-                  <div className="text-[11px] text-slate-600 truncate mt-0.5">{card.upright}</div>
-                </div>
-              </button>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <div className="flex-1 flex flex-col overflow-hidden">
-          <div className="px-3 py-2.5 shrink-0 border-b border-slate-200/70 bg-white/75">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={historySearch}
-                onChange={e => setHistorySearch(e.target.value)}
-                placeholder="搜索问题、牌名或解读"
-                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-xl bg-slate-50 border border-slate-200 outline-none text-slate-800"
-              />
-            </div>
-          </div>
-
-          <div className="flex-1 overflow-y-auto overscroll-contain px-3 py-2.5 space-y-2">
-            {filteredHistory.length === 0 ? (
-              <div className="py-12 text-center text-xs text-slate-400">暂无历史记录</div>
-            ) : (
-              filteredHistory.map(rec => (
-                <div
-                  key={rec.id}
-                  className="rounded-2xl p-3 bg-white border border-slate-200/80 space-y-2"
+            {/* 78 张卡牌列表（实色卡片无模糊，顺滑不卡顿） */}
+            <div className="space-y-1.5">
+              {filteredDeck.map(card => (
+                <button
+                  key={card.id}
+                  type="button"
+                  onClick={() => {
+                    setEditingCard(card);
+                    setEditDraft({ ...card });
+                  }}
+                  className="w-full flex items-center gap-2.5 p-2 rounded-2xl bg-[#fbf8f2] border border-black/8 text-left active:bg-[#f1e9dc]"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSelectedRecord(rec)}
-                      className="min-w-0 flex-1 text-left cursor-pointer"
-                    >
-                      <div className="text-[13px] font-semibold text-slate-900 line-clamp-2">{rec.question}</div>
-                      <div className="text-[10px] text-slate-500 mt-0.5">
-                        {formatDateTime(rec.createdAt)} · {rec.spreadName}
-                      </div>
-                    </button>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setSelectedRecord(rec)}
-                        className="p-1.5 rounded-lg bg-slate-100 text-slate-700 cursor-pointer"
-                        aria-label="查看解读"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                      {confirmDeleteId === rec.id ? (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteRecord(rec.id)}
-                          className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[10px] font-medium whitespace-nowrap cursor-pointer"
-                        >
-                          确认
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(rec.id)}
-                          className="p-1.5 rounded-lg text-rose-500 bg-rose-50 cursor-pointer"
-                          aria-label="删除"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
+                  <div className="w-[40px] h-[60px] shrink-0">
+                    {card.imageUrl ? (
+                      <TarotCardFace card={card} imageUrl={card.imageUrl} compact />
+                    ) : (
+                      <TarotCardBack cardBackUrl={settings.cardBackUrl} tiny />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[13px] font-semibold text-[#231d16] truncate">
+                        {card.nameCn}
+                      </span>
+                      <span className="text-[11px] text-[#7a6b57] truncate">
+                        {card.nameEn}
+                      </span>
+                    </div>
+                    <div className="text-[10.5px] text-[#7c5d27] mt-0.5">
+                      {card.suitLabel}
+                      {card.arcana !== 'major'
+                        ? ` · ${LITHA_SUIT_INFO[card.arcana].element} / ${LITHA_SUIT_INFO[card.arcana].timeUnit}`
+                        : ' · 已内置原文'}
+                    </div>
+                    <div className="text-[11px] text-[#5e5243] line-clamp-1 mt-0.5">
+                      {card.upright}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1">
-                    {rec.drawnCards.map(dc => (
-                      <span
-                        key={`${rec.id}_${dc.slotIndex}`}
-                        className={`text-[10px] px-1.5 py-0.5 rounded-md ${
-                          dc.isReversed
-                            ? 'bg-rose-500/12 text-rose-700'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {dc.nameCn}·{dc.isReversed ? '逆' : '正'}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          /* 历史记录 */
+          <div className="space-y-2">
+            {history.length === 0 ? (
+              <div className="text-center py-14 text-[13px] text-[#7a6b57]">
+                暂无解读记录，完成一次抽牌与 AI 解析后会自动保存在这里。
+              </div>
+            ) : (
+              history.map(rec => (
+                <div
+                  key={rec.id}
+                  className="rounded-2xl bg-[#fbf8f2] border border-black/8 p-3 space-y-2"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSelectedRecord(rec)}
+                    className="w-full text-left space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[12.5px] font-semibold text-[#231d16]">
+                        {rec.spreadName}
                       </span>
-                    ))}
+                      <span className="text-[10.5px] text-[#7e6f5c] tabular-nums shrink-0">
+                        {formatDateTime(rec.createdAt)}
+                      </span>
+                    </div>
+                    {rec.question && (
+                      <div className="text-[12px] text-[#3d3328] line-clamp-2">{rec.question}</div>
+                    )}
+                    {rec.significatorLabel && (
+                      <div className="text-[10.5px] text-[#836026]">
+                        根源牌：{rec.significatorLabel}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1">
+                      {rec.drawnCards.map(c => (
+                        <span
+                          key={c.slotIndex}
+                          className="px-1.5 py-0.5 rounded bg-black/5 text-[10.5px] text-[#42382c]"
+                        >
+                          {c.nameCn}
+                          {c.isReversed ? '↓' : ''}
+                        </span>
+                      ))}
+                    </div>
+                  </button>
+                  <div className="flex justify-end pt-1 border-t border-black/6">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteRecord(rec.id)}
+                      className="flex items-center gap-1 text-[11px] text-[#8b3a2f]"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      <span>删除</span>
+                    </button>
                   </div>
                 </div>
               ))
             )}
           </div>
-        </div>
-      )}
+        )}
+      </div>
 
-      {/* 抽牌详情浮层（Portal 到 body，彻底摆脱抽屉 transform 裁剪） */}
-      {peekCard && createPortal(
-        <div
-          className="fixed inset-0 z-[140] bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setPeekCard(null)}
-        >
+      {/* Portal 弹窗 1：已翻开单张牌详情 */}
+      {peekCard &&
+        createPortal(
           <div
-            className="w-full max-w-sm rounded-3xl bg-[#1b2030] text-[#f3e5c5] border border-[#d8bd84]/45 p-4 space-y-3 max-h-[85dvh] overflow-y-auto overscroll-contain shadow-2xl"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-[140] bg-black/50 flex items-center justify-center p-4"
+            onClick={() => setPeekCard(null)}
           >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] text-[#d8bd84]">
-                  牌位 {peekCard.slotIndex} · {peekCard.slotName}
+            <div
+              className="w-full max-w-[380px] max-h-[84vh] rounded-3xl bg-[#fbf8f2] text-[#241d15] flex flex-col overflow-hidden shadow-2xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-black/8">
+                <div className="min-w-0">
+                  <div className="text-[14.5px] font-semibold truncate">
+                    {peekCard.nameCn} · {peekCard.isReversed ? '逆位' : '正位'}
+                  </div>
+                  <div className="text-[11px] text-[#786854] truncate">
+                    牌位 {peekCard.slotIndex}【{peekCard.slotName}】 · {peekCard.nameEn}
+                  </div>
                 </div>
-                <div className="text-base font-semibold mt-0.5">
-                  {peekCard.nameCn}{' '}
-                  <span className="text-xs font-normal opacity-70">{peekCard.nameEn}</span>
-                </div>
-                <div className="text-[11px] opacity-75 mt-0.5">{peekCard.slotMeaning}</div>
+                <button
+                  type="button"
+                  onClick={() => setPeekCard(null)}
+                  className="p-1.5 rounded-full bg-black/6"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setPeekCard(null)}
-                className="p-1.5 rounded-xl bg-white/10 hover:bg-white/20 shrink-0 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="w-28 aspect-[2/3.2] mx-auto">
-              <TarotCardFace
-                card={{
-                  nameCn: peekCard.nameCn,
-                  nameEn: peekCard.nameEn,
-                  arcana: peekCard.arcana,
-                  suitLabel: peekCard.suitLabel,
-                  isReversed: peekCard.isReversed,
-                  imageUrl: deckImageMap.get(peekCard.cardId),
-                }}
-              />
-            </div>
-            <div className="space-y-2 text-xs leading-relaxed">
-              <div className="rounded-xl p-2.5 bg-white/6">
-                <div className="text-[10px] text-[#d8bd84] mb-0.5">
-                  {peekCard.isReversed ? '逆位解释' : '正位解释'}
-                </div>
-                <div className="whitespace-pre-wrap">
-                  {peekCard.isReversed ? peekCard.reversed : peekCard.upright}
-                </div>
-              </div>
-              <div className="rounded-xl p-2.5 bg-white/6">
-                <div className="text-[10px] text-[#d8bd84] mb-0.5">卡牌原文（牌意）</div>
-                <div className="whitespace-pre-wrap">
-                  {peekCard.guidebookText.trim() || '说明书资料不足'}
-                </div>
-              </div>
-              {peekCard.authorNote.trim() && (
-                <div className="rounded-xl p-2.5 bg-white/6">
-                  <div className="text-[10px] text-[#d8bd84] mb-0.5">作者解读</div>
-                  <div className="whitespace-pre-wrap">{peekCard.authorNote}</div>
-                </div>
-              )}
-              {peekCard.meditation.trim() && (
-                <div className="rounded-xl p-2.5 bg-white/6 italic opacity-90">
-                  “{peekCard.meditation}”
-                </div>
-              )}
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
-
-      {/* 牌义编辑浮层（Portal 到 body，彻底摆脱抽屉 transform 裁剪与键盘遮挡） */}
-      {editingCard && createPortal(
-        <div
-          className="fixed inset-0 z-[140] bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setEditingCard(null)}
-        >
-          <div
-            className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl flex flex-col max-h-[86dvh] overflow-hidden"
-            onClick={e => e.stopPropagation()}
-          >
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
-              <div className="text-sm font-semibold truncate">
-                编辑 · {editingCard.nameCn} ({editingCard.nameEn})
-              </div>
-              <button
-                type="button"
-                onClick={() => setEditingCard(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 shrink-0 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 text-xs">
-              <div className="flex items-center gap-3">
-                <div className="w-16 h-24 rounded-xl overflow-hidden bg-[#1a2130] border border-slate-200 shrink-0 flex items-center justify-center text-[#e8cf95]">
-                  {editingCard.imageUrl ? (
-                    <img
-                      src={editingCard.imageUrl}
-                      alt={editingCard.nameCn}
-                      className="w-full h-full object-cover"
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[12.5px] leading-relaxed">
+                <div className="flex justify-center">
+                  <div className="w-[104px] h-[156px]">
+                    <TarotCardFace
+                      card={peekCard}
+                      imageUrl={deckById.get(peekCard.cardId)?.imageUrl}
                     />
-                  ) : (
-                    <ImageIcon className="w-5 h-5 opacity-60" />
-                  )}
+                  </div>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <input
-                    ref={cardImgInputRef}
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={handleUploadCardImage}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => cardImgInputRef.current?.click()}
-                    className="px-3.5 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-                  >
-                    上传牌面图
-                  </button>
-                  {editingCard.imageUrl && (
+                {peekCard.meditation && (
+                  <div className="rounded-xl bg-[#f3ebdc] px-3 py-2.5 text-[#5b4628] italic whitespace-pre-wrap text-center text-[12px]">
+                    {peekCard.meditation}
+                  </div>
+                )}
+                <div>
+                  <div className="text-[11.5px] font-semibold text-[#7b5c26] mb-0.5">
+                    {peekCard.isReversed ? '逆位解释' : '正位解释'}
+                  </div>
+                  <div className="text-[#2c241b]">
+                    {peekCard.isReversed ? peekCard.reversed : peekCard.upright}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11.5px] font-semibold text-[#7b5c26] mb-0.5">
+                    卡牌原文（牌意）
+                  </div>
+                  <div className="text-[#2c241b] whitespace-pre-wrap">{peekCard.guidebookText}</div>
+                </div>
+                {peekCard.authorNote && (
+                  <div>
+                    <div className="text-[11.5px] font-semibold text-[#7b5c26] mb-0.5">
+                      补充笔记
+                    </div>
+                    <div className="text-[#2c241b] whitespace-pre-wrap">{peekCard.authorNote}</div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* Portal 弹窗 2：编辑单张牌（上传牌面图 + 修订说明书文本） */}
+      {editingCard &&
+        editDraft &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[140] bg-black/50 flex items-center justify-center p-4"
+            onClick={() => {
+              setEditingCard(null);
+              setEditDraft(null);
+            }}
+          >
+            <div
+              className="w-full max-w-[400px] max-h-[86vh] rounded-3xl bg-[#fbf8f2] text-[#241d15] flex flex-col overflow-hidden shadow-2xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-black/8">
+                <div className="text-[14px] font-semibold truncate">
+                  编辑 · {editDraft.nameCn} ({editDraft.nameEn})
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCard(null);
+                    setEditDraft(null);
+                  }}
+                  className="p-1.5 rounded-full bg-black/6"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[12.5px]">
+                <div className="flex items-center gap-3">
+                  <div className="w-[62px] h-[93px] shrink-0">
+                    {editDraft.imageUrl ? (
+                      <TarotCardFace card={editDraft} imageUrl={editDraft.imageUrl} compact />
+                    ) : (
+                      <TarotCardBack cardBackUrl={settings.cardBackUrl} tiny />
+                    )}
+                  </div>
+                  <div className="space-y-1.5">
                     <button
                       type="button"
-                      onClick={() => setEditingCard(prev => (prev ? { ...prev, imageUrl: undefined } : prev))}
-                      className="px-3 py-1 rounded-xl bg-slate-100 text-slate-600 text-[11px] whitespace-nowrap cursor-pointer"
+                      onClick={() => cardFaceInputRef.current?.click()}
+                      className="flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#261f18] text-[#f3dca2] text-[12px] font-medium whitespace-nowrap"
                     >
-                      移除图片
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      <span>{editDraft.imageUrl ? '更换牌面图' : '上传牌面图'}</span>
                     </button>
-                  )}
+                    {editDraft.imageUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setEditDraft(prev => (prev ? { ...prev, imageUrl: undefined } : prev))}
+                        className="text-[11px] text-[#8a3a2f] block"
+                      >
+                        移除牌面图
+                      </button>
+                    )}
+                    <input
+                      ref={cardFaceInputRef}
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={handleUploadCardFace}
+                    />
+                  </div>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">中文牌名</span>
-                  <input
-                    type="text"
-                    value={editingCard.nameCn}
-                    onChange={e => setEditingCard(prev => (prev ? { ...prev, nameCn: e.target.value } : prev))}
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none"
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-semibold text-[#6b5530]">正位解释</span>
+                  <textarea
+                    value={editDraft.upright}
+                    onChange={e => setEditDraft({ ...editDraft, upright: e.target.value })}
+                    rows={2}
+                    className="w-full rounded-xl bg-white border border-black/10 px-2.5 py-2 text-[12.5px] resize-none focus:outline-none"
                   />
                 </label>
-                <label className="space-y-1">
-                  <span className="text-[11px] text-slate-500">英文牌名</span>
-                  <input
-                    type="text"
-                    value={editingCard.nameEn}
-                    onChange={e => setEditingCard(prev => (prev ? { ...prev, nameEn: e.target.value } : prev))}
-                    className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none"
+
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-semibold text-[#6b5530]">逆位解释</span>
+                  <textarea
+                    value={editDraft.reversed}
+                    onChange={e => setEditDraft({ ...editDraft, reversed: e.target.value })}
+                    rows={2}
+                    className="w-full rounded-xl bg-white border border-black/10 px-2.5 py-2 text-[12.5px] resize-none focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-semibold text-[#6b5530]">卡牌原文（牌意）</span>
+                  <textarea
+                    value={editDraft.guidebookText}
+                    onChange={e => setEditDraft({ ...editDraft, guidebookText: e.target.value })}
+                    rows={5}
+                    className="w-full rounded-xl bg-white border border-black/10 px-2.5 py-2 text-[12.5px] resize-none focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-semibold text-[#6b5530]">冥想诗句</span>
+                  <textarea
+                    value={editDraft.meditation}
+                    onChange={e => setEditDraft({ ...editDraft, meditation: e.target.value })}
+                    rows={3}
+                    className="w-full rounded-xl bg-white border border-black/10 px-2.5 py-2 text-[12.5px] resize-none focus:outline-none"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <span className="text-[11.5px] font-semibold text-[#6b5530]">个人补充笔记</span>
+                  <textarea
+                    value={editDraft.authorNote}
+                    onChange={e => setEditDraft({ ...editDraft, authorNote: e.target.value })}
+                    rows={2}
+                    placeholder="可选填你的直觉笔记…"
+                    className="w-full rounded-xl bg-white border border-black/10 px-2.5 py-2 text-[12.5px] resize-none focus:outline-none"
                   />
                 </label>
               </div>
-
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-500">正位解释</span>
-                <textarea
-                  rows={3}
-                  value={editingCard.upright}
-                  onChange={e => setEditingCard(prev => (prev ? { ...prev, upright: e.target.value } : prev))}
-                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none resize-y"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-500">逆位解释</span>
-                <textarea
-                  rows={3}
-                  value={editingCard.reversed}
-                  onChange={e => setEditingCard(prev => (prev ? { ...prev, reversed: e.target.value } : prev))}
-                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none resize-y"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-500">卡牌原文（牌意）</span>
-                <textarea
-                  rows={4}
-                  value={editingCard.guidebookText}
-                  onChange={e =>
-                    setEditingCard(prev => (prev ? { ...prev, guidebookText: e.target.value } : prev))
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none resize-y"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-500">作者解读</span>
-                <textarea
-                  rows={3}
-                  value={editingCard.authorNote}
-                  onChange={e =>
-                    setEditingCard(prev => (prev ? { ...prev, authorNote: e.target.value } : prev))
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none resize-y"
-                />
-              </label>
-
-              <label className="block space-y-1">
-                <span className="text-[11px] text-slate-500">冥想短句</span>
-                <input
-                  type="text"
-                  value={editingCard.meditation}
-                  onChange={e =>
-                    setEditingCard(prev => (prev ? { ...prev, meditation: e.target.value } : prev))
-                  }
-                  className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200 outline-none"
-                />
-              </label>
+              <div className="shrink-0 px-4 py-3 border-t border-black/8 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingCard(null);
+                    setEditDraft(null);
+                  }}
+                  className="flex-1 py-2 rounded-xl bg-black/8 text-[#3e352a] text-[13px] font-medium"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveCardEdit}
+                  className="flex-1 py-2 rounded-xl bg-[#261f18] text-[#f3dca2] text-[13px] font-semibold"
+                >
+                  保存修改
+                </button>
+              </div>
             </div>
-            <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-end gap-2 shrink-0 bg-white">
-              <button
-                type="button"
-                onClick={() => setEditingCard(null)}
-                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-600 text-xs whitespace-nowrap cursor-pointer"
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveCardEdit}
-                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
-              >
-                保存
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+          </div>,
+          document.body
+        )}
 
-      {/* 历史详情浮层（Portal 到 body） */}
-      {selectedRecord && createPortal(
-        <div
-          className="fixed inset-0 z-[140] bg-black/60 flex items-center justify-center p-4"
-          onClick={() => setSelectedRecord(null)}
-        >
+      {/* Portal 弹窗 3：查看历史解读 */}
+      {selectedRecord &&
+        createPortal(
           <div
-            className="w-full max-w-md rounded-3xl bg-white text-slate-900 shadow-2xl flex flex-col max-h-[86dvh] overflow-hidden"
-            onClick={e => e.stopPropagation()}
+            className="fixed inset-0 z-[140] bg-black/50 flex items-center justify-center p-4"
+            onClick={() => setSelectedRecord(null)}
           >
-            <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
-              <div className="min-w-0">
-                <div className="text-sm font-semibold truncate">{selectedRecord.spreadName}</div>
-                <div className="text-[10px] text-slate-500">{formatDateTime(selectedRecord.createdAt)}</div>
+            <div
+              className="w-full max-w-[400px] max-h-[86vh] rounded-3xl bg-[#fbf8f2] text-[#241d15] flex flex-col overflow-hidden shadow-2xl"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="shrink-0 flex items-center justify-between px-4 py-3 border-b border-black/8">
+                <div className="min-w-0">
+                  <div className="text-[14px] font-semibold truncate">{selectedRecord.spreadName}</div>
+                  <div className="text-[11px] text-[#7a6b57]">{formatDateTime(selectedRecord.createdAt)}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecord(null)}
+                  className="p-1.5 rounded-full bg-black/6"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedRecord(null)}
-                className="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 shrink-0 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-3 text-xs">
-              <div className="rounded-xl p-3 bg-slate-50 space-y-1">
-                <div className="font-semibold text-slate-900">{selectedRecord.question}</div>
-                {selectedRecord.background && (
-                  <div className="text-slate-600">背景：{selectedRecord.background}</div>
+              <div className="flex-1 overflow-y-auto p-4 space-y-3 text-[12.5px] leading-relaxed">
+                {selectedRecord.question && (
+                  <div className="rounded-xl bg-[#f3ebdc] px-3 py-2 text-[#2d251b]">
+                    <span className="font-semibold">问题：</span>
+                    {selectedRecord.question}
+                  </div>
                 )}
-                {selectedRecord.focus && (
-                  <div className="text-slate-600">方向：{selectedRecord.focus}</div>
+                {selectedRecord.significatorLabel && (
+                  <div className="text-[11.5px] text-[#7b5c26]">
+                    根源牌：{selectedRecord.significatorLabel}
+                  </div>
                 )}
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {selectedRecord.drawnCards.map(dc => (
-                  <span
-                    key={`${selectedRecord.id}_d_${dc.slotIndex}`}
-                    className={`px-2 py-1 rounded-lg text-[11px] font-medium ${
-                      dc.isReversed
-                        ? 'bg-rose-500/12 text-rose-700'
-                        : 'bg-emerald-500/12 text-emerald-700'
-                    }`}
-                  >
-                    {dc.slotIndex}.{dc.slotName}：{dc.nameCn}（{dc.isReversed ? '逆' : '正'}）
-                  </span>
-                ))}
-              </div>
-              <div className="space-y-2">
+                <div className="flex flex-wrap gap-1.5">
+                  {selectedRecord.drawnCards.map(c => (
+                    <span
+                      key={c.slotIndex}
+                      className="px-2 py-0.5 rounded-lg bg-white border border-black/8 text-[11px]"
+                    >
+                      {c.slotIndex}.{c.slotName}：{c.nameCn}（{c.isReversed ? '逆' : '正'}）
+                    </span>
+                  ))}
+                </div>
                 {renderReadingSections(selectedRecord.aiReading).map((sec, idx) => (
-                  <div key={`${sec.title}_${idx}`} className="rounded-xl p-3 bg-slate-50 space-y-1">
-                    <div className="font-semibold text-slate-900">{sec.title}</div>
-                    <div className="text-slate-700 leading-relaxed whitespace-pre-wrap">{sec.body}</div>
+                  <div key={idx} className="space-y-1">
+                    <h4 className="text-[12.5px] font-semibold text-[#7a5a24]">{sec.title}</h4>
+                    <div className="whitespace-pre-wrap text-[#2b231b]">{sec.body}</div>
                   </div>
                 ))}
               </div>
+              <div className="shrink-0 px-4 py-3 border-t border-black/8 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => handleCopyText(selectedRecord.id, selectedRecord.aiReading)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#261f18] text-[#f3dca2] text-[12px] font-medium"
+                >
+                  {copiedKey === selectedRecord.id ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedKey === selectedRecord.id ? '已复制全文' : '复制解读'}</span>
+                </button>
+              </div>
             </div>
-            <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between gap-2 shrink-0 bg-white">
-              <button
-                type="button"
-                onClick={() => handleDeleteRecord(selectedRecord.id)}
-                className="px-3.5 py-2 rounded-xl bg-rose-50 text-rose-600 text-xs font-medium whitespace-nowrap cursor-pointer"
-              >
-                删除
-              </button>
-              <button
-                type="button"
-                onClick={() => copyTextToClipboard(selectedRecord.aiReading, '已复制解读')}
-                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
-              >
-                <Copy className="w-3.5 h-3.5" /> 复制解读
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };
