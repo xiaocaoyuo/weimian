@@ -26,78 +26,8 @@
         rel="stylesheet"
       />
     </noscript>
-    <style>
-      html, body {
-        margin: 0;
-        padding: 0;
-        width: 100%;
-        height: 100%;
-        min-height: 100dvh;
-        background-color: #eef6ff;
-        background-image: linear-gradient(145deg, #eef6ff 0%, #f5eeff 50%, #e6efff 100%);
-        background-size: cover;
-        background-position: center center;
-        background-repeat: no-repeat;
-        background-attachment: fixed;
-      }
-      #wm-preboot-bg {
-        position: fixed;
-        inset: 0;
-        width: 100vw;
-        height: 100dvh;
-        z-index: 0;
-        pointer-events: none;
-        background-size: cover;
-        background-position: center center;
-        background-repeat: no-repeat;
-      }
-    </style>
-    <script>
-      (function () {
-        try {
-          var raw = localStorage.getItem('weimian_boot_splash_cfg_v1');
-          if (!raw) return;
-          var cfg = JSON.parse(raw);
-          if (!cfg || typeof cfg !== 'object' || cfg.enabled === false) return;
-          window.__WM_BOOT_BG_APPLY__ = function () {
-            var root = document.documentElement;
-            if (cfg.backgroundMode === 'image' && cfg.bgImageUrl) {
-              var el = document.getElementById('wm-preboot-bg');
-              if (!el) {
-                el = document.createElement('div');
-                el.id = 'wm-preboot-bg';
-                document.body.insertBefore(el, document.body.firstChild);
-              }
-              el.style.backgroundImage = 'url(' + JSON.stringify(cfg.bgImageUrl) + ')';
-              root.style.backgroundImage = 'none';
-              root.style.backgroundColor = '#0b0f19';
-              if (document.body) {
-                document.body.style.backgroundImage = 'none';
-                document.body.style.backgroundColor = '#0b0f19';
-              }
-            } else if (cfg.backgroundMode === 'solid' && cfg.bgSolidColor) {
-              root.style.backgroundImage = 'none';
-              root.style.backgroundColor = cfg.bgSolidColor;
-              if (document.body) {
-                document.body.style.backgroundImage = 'none';
-                document.body.style.backgroundColor = cfg.bgSolidColor;
-              }
-            } else if (cfg.bgStyle) {
-              root.style.background = cfg.bgStyle;
-              root.style.backgroundSize = 'cover';
-              root.style.backgroundPosition = 'center center';
-              root.style.backgroundRepeat = 'no-repeat';
-              root.style.backgroundAttachment = 'fixed';
-            }
-          };
-        } catch (e) {}
-      })();
-    </script>
   </head>
   <body>
-    <script>
-      if (window.__WM_BOOT_BG_APPLY__) window.__WM_BOOT_BG_APPLY__();
-    </script>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

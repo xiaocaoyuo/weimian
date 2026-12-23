@@ -44,20 +44,7 @@ export const BootSplashOverlay: React.FC<Props> = ({ config, forceShow = false, 
   React.useEffect(() => {
     if (unmounted) {
       try {
-        const pre = document.getElementById('wm-preboot-bg');
-        if (pre) pre.remove();
-        document.documentElement.style.background = '';
-        document.documentElement.style.backgroundImage = '';
-        document.documentElement.style.backgroundColor = '';
-        document.documentElement.style.backgroundSize = '';
-        document.documentElement.style.backgroundPosition = '';
-        document.documentElement.style.backgroundRepeat = '';
-        document.documentElement.style.backgroundAttachment = '';
         document.documentElement.removeAttribute('data-boot-disabled');
-        if (document.body) {
-          document.body.style.backgroundImage = '';
-          document.body.style.backgroundColor = '';
-        }
       } catch {
         // ignore
       }
