@@ -318,14 +318,14 @@ export const TarotView: React.FC<Props> = ({
     return counts;
   }, [drawnCards]);
 
-  // 硬件返回键支持
+  // 硬件返回键与侧边栏返回支持（高于库抽屉优先级 55，未锁定时逐级回到库列表）
   useBackHandler(isActive, () => {
     if (peekCard) { setPeekCard(null); return; }
     if (editingCard) { setEditingCard(null); setEditDraft(null); return; }
     if (selectedRecord) { setSelectedRecord(null); return; }
     if (locked && onExitDrawer) { onExitDrawer(); return; }
     onClose();
-  });
+  }, 94);
 
   const updateSettings = React.useCallback(async (patch: Partial<TarotSettingsMeta>) => {
     setSettings(prev => {

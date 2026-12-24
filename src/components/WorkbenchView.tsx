@@ -3,7 +3,7 @@ import { AppState, ThemeColors, WorkbenchItem } from '../types';
 import {
   ChevronLeft, Code2, Paintbrush, Play, Trash2, Check,
   Copy, Download, Plus, RotateCcw, Pin, MessageSquareQuote, X, PinOff,
-  Pencil, Bookmark, BookOpen, PenLine, Sparkles
+  Pencil, Bookmark, BookOpen, PenLine, Sparkles, Globe
 } from 'lucide-react';
 import {
   buildThemeFromPatch,
@@ -17,6 +17,7 @@ import { copyTextToClipboard, saveExportFile } from '../utils/deviceTransfer';
 import { NovelReaderView } from './NovelReaderView';
 import { CoWriteNovelView } from './CoWriteNovelView';
 import { TarotView } from './TarotView';
+import { BrowserView } from './BrowserView';
 import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
@@ -44,6 +45,10 @@ interface Props {
   onSetTarotOpen?: (open: boolean) => void;
   tarotLocked?: boolean;
   onToggleTarotLocked?: () => void;
+  browserOpen?: boolean;
+  onSetBrowserOpen?: (open: boolean) => void;
+  browserLocked?: boolean;
+  onToggleBrowserLocked?: () => void;
 }
 
 export const WorkbenchView: React.FC<Props> = ({
@@ -71,6 +76,10 @@ export const WorkbenchView: React.FC<Props> = ({
   onSetTarotOpen,
   tarotLocked: controlledTarotLocked,
   onToggleTarotLocked,
+  browserOpen: controlledBrowserOpen,
+  onSetBrowserOpen,
+  browserLocked: controlledBrowserLocked,
+  onToggleBrowserLocked,
 }) => {
   const items = state.workbenchItems || [];
   const pinnedWidgetId = state.pinnedWidgetId || '';
@@ -89,6 +98,8 @@ export const WorkbenchView: React.FC<Props> = ({
   const [localCoWriteLocked, setLocalCoWriteLocked] = React.useState(false);
   const [localTarotOpen, setLocalTarotOpen] = React.useState(false);
   const [localTarotLocked, setLocalTarotLocked] = React.useState(false);
+  const [localBrowserOpen, setLocalBrowserOpen] = React.useState(false);
+  const [localBrowserLocked, setLocalBrowserLocked] = React.useState(false);
   const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
   const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
   const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
@@ -104,6 +115,11 @@ export const WorkbenchView: React.FC<Props> = ({
   const tarotLocked = controlledTarotLocked ?? localTarotLocked;
   const handleToggleTarotLocked =
     onToggleTarotLocked ?? (() => setLocalTarotLocked(prev => !prev));
+  const browserOpen = controlledBrowserOpen ?? localBrowserOpen;
+  const setBrowserOpen = onSetBrowserOpen ?? setLocalBrowserOpen;
+  const browserLocked = controlledBrowserLocked ?? localBrowserLocked;
+  const handleToggleBrowserLocked =
+    onToggleBrowserLocked ?? (() => setLocalBrowserLocked(prev => !prev));
 
   const [newTitle, setNewTitle] = React.useState('');
   const [newKind, setNewKind] = React.useState<'beautify' | 'widget'>('beautify');
@@ -317,6 +333,24 @@ export const WorkbenchView: React.FC<Props> = ({
             onClose();
           } else {
             setNovelReaderOpen(false);
+          }
+        }}
+      />
+    );
+  }
+
+  if (browserOpen) {
+    return (
+      <BrowserView
+        isActive={isDrawerOpen}
+        locked={browserLocked}
+        onToggleLock={handleToggleBrowserLocked}
+        onExitDrawer={onClose}
+        onClose={() => {
+          if (browserLocked) {
+            onClose();
+          } else {
+            setBrowserOpen(false);
           }
         }}
       />
@@ -607,6 +641,29 @@ export const WorkbenchView: React.FC<Props> = ({
                 className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
               >
                 抽牌
+              </button>
+            </div>
+
+            <div
+              data-ui-component="homeLibraryCard"
+              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
+              style={{
+                ...cardStyle.boxStyle,
+                color: cardStyle.textColor,
+              }}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
+                  <Globe className="w-5 h-5" />
+                </div>
+                <div className="text-[13px] font-semibold truncate">浏览器</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBrowserOpen(true)}
+                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+              >
+                打开
               </button>
             </div>
           </>

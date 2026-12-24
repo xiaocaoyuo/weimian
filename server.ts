@@ -4190,6 +4190,322 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     }
   });
 
+  // ── 内置浏览器辅助接口：安全站点探测 & 中转站/公益站可用模型查询 ──
+  const validateSafeBrowserUrl = async (rawUrl: string): Promise<string> => {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new Error('网址格式无效，请检查是否以 https:// 或 http:// 开头');
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('仅支持 http 或 https 协议');
+    }
+    if (parsed.username || parsed.password) {
+      throw new Error('网址不允许包含用户名或密码');
+    }
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (
+      !host ||
+      host === 'localhost' ||
+      host === 'localhost.localdomain' ||
+      host === 'ip6-localhost' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host.endsWith('.localhost')
+    ) {
+      throw new Error('不允许访问本机或内网域名');
+    }
+    if (isIP(host) !== 0) {
+      if (isPrivateOrReservedIp(host)) {
+        throw new Error('不允许访问私有或保留 IP 地址');
+      }
+      return parsed.toString();
+    }
+    const records = await lookup(host, { all: true });
+    if (!records.length) {
+      throw new Error('无法解析该域名');
+    }
+    if (records.some(r => isPrivateOrReservedIp(r.address))) {
+      throw new Error('域名解析指向受限内网地址，已阻止访问');
+    }
+    return parsed.toString();
+  };
+
+  const fetchWithSafeRedirects = async (
+    initialUrl: string,
+    init: RequestInit,
+    maxHops = 3
+  ): Promise<{ response: Response; finalUrl: string }> => {
+    let currentUrl = await validateSafeBrowserUrl(initialUrl);
+    for (let hop = 0; hop <= maxHops; hop++) {
+      const response = await fetch(currentUrl, {
+        ...init,
+        redirect: 'manual',
+      });
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        if (!location || hop === maxHops) {
+          return { response, finalUrl: currentUrl };
+        }
+        const nextUrl = new URL(location, currentUrl).toString();
+        currentUrl = await validateSafeBrowserUrl(nextUrl);
+        continue;
+      }
+      return { response, finalUrl: currentUrl };
+    }
+    throw new Error('重定向次数过多');
+  };
+
+  const readLimitedUtf8 = async (response: Response, maxBytes: number): Promise<string> => {
+    if (!response.body) {
+      const buf = Buffer.from(await response.arrayBuffer());
+      return buf.subarray(0, maxBytes).toString('utf-8');
+    }
+    const reader = response.body.getReader();
+    const chunks: Buffer[] = [];
+    let total = 0;
+    try {
+      while (total < maxBytes) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          const remaining = maxBytes - total;
+          const piece = Buffer.from(value.subarray(0, remaining));
+          chunks.push(piece);
+          total += piece.byteLength;
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // ignore cancel errors
+      }
+    }
+    return Buffer.concat(chunks).toString('utf-8');
+  };
+
+  const decodeBasicEntities = (input: string): string =>
+    input
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&#(\d+);/g, (_m, code) => {
+        const num = Number(code);
+        return Number.isFinite(num) && num > 0 && num < 0x110000 ? String.fromCodePoint(num) : '';
+      })
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  const detectFrameRestriction = (
+    headers: Headers
+  ): { blocked: boolean; reason?: string } => {
+    const xfo = (headers.get('x-frame-options') || '').trim().toUpperCase();
+    if (xfo === 'DENY' || xfo.startsWith('DENY')) {
+      return { blocked: true, reason: '该网站设置了禁止被其他网页内嵌（X-Frame-Options: DENY）' };
+    }
+    if (xfo === 'SAMEORIGIN' || xfo.startsWith('SAMEORIGIN')) {
+      return { blocked: true, reason: '该网站仅允许同源页面内嵌（X-Frame-Options: SAMEORIGIN）' };
+    }
+    const csp = headers.get('content-security-policy') || '';
+    const faMatch = csp.match(/frame-ancestors\s+([^;]+)/i);
+    if (faMatch) {
+      const directives = faMatch[1].trim().toLowerCase();
+      if (directives.includes("'none'")) {
+        return { blocked: true, reason: "该网站的安全策略禁止任何网页内嵌（CSP frame-ancestors 'none'）" };
+      }
+      if (!directives.includes('*') && !directives.includes('https:')) {
+        return { blocked: true, reason: '该网站的安全策略限制了允许内嵌的来源（CSP frame-ancestors）' };
+      }
+    }
+    return { blocked: false };
+  };
+
+  app.post('/api/browser/probe', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: '缺少目标网址' });
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    try {
+      const { response, finalUrl } = await fetchWithSafeRedirects(
+        rawUrl,
+        {
+          method: 'GET',
+          signal: controller.signal,
+          headers: {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+          },
+        },
+        3
+      );
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const frame = detectFrameRestriction(response.headers);
+      let title = '';
+      if (contentType.includes('text/html') || contentType.includes('application/xhtml')) {
+        const htmlHead = await readLimitedUtf8(response, 192 * 1024);
+        const titleMatch = htmlHead.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+        if (titleMatch?.[1]) {
+          title = decodeBasicEntities(titleMatch[1]).slice(0, 120);
+        }
+      }
+      return res.json({
+        ok: true,
+        reachable: response.status > 0 && response.status < 500,
+        statusCode: response.status,
+        finalUrl,
+        title,
+        contentType,
+        frameBlocked: frame.blocked,
+        frameReason: frame.reason,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const isAbort = err instanceof Error && err.name === 'AbortError';
+      return res.json({
+        ok: false,
+        reachable: false,
+        error: isAbort ? '网站响应超时' : msg,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/browser/probe-models', async (req, res) => {
+    const rawUrl = typeof req.body?.url === 'string' ? req.body.url.trim() : '';
+    const rawKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: '缺少目标网址' });
+    }
+    let validatedUrl: string;
+    try {
+      validatedUrl = await validateSafeBrowserUrl(rawUrl);
+    } catch (err: unknown) {
+      return res.status(400).json({ ok: false, error: err instanceof Error ? err.message : '网址无效' });
+    }
+
+    const parsed = new URL(validatedUrl);
+    const origin = parsed.origin;
+    const cleanedPath = parsed.pathname.replace(/\/+$/, '').replace(/\/v1(\/models)?$/i, '');
+    const apiBase = cleanedPath && cleanedPath !== '/' ? `${origin}${cleanedPath}` : origin;
+
+    let siteName = '';
+    const pricingModels = new Set<string>();
+    const authModels = new Set<string>();
+    const errors: string[] = [];
+
+    const runTimedJsonFetch = async (target: string, headers: Record<string, string>) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      try {
+        const { response } = await fetchWithSafeRedirects(
+          target,
+          { method: 'GET', signal: controller.signal, headers },
+          2
+        );
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+        const text = await readLimitedUtf8(response, 1024 * 1024);
+        return JSON.parse(text) as unknown;
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    const baseHeaders = {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+      Accept: 'application/json',
+    };
+
+    await Promise.all([
+      (async () => {
+        try {
+          const data = (await runTimedJsonFetch(`${origin}/api/status`, baseHeaders)) as {
+            data?: { system_name?: string };
+          };
+          const name = data?.data?.system_name;
+          if (typeof name === 'string' && name.trim()) {
+            siteName = name.trim().slice(0, 80);
+          }
+        } catch {
+          // Optional endpoint
+        }
+      })(),
+      (async () => {
+        try {
+          const data = (await runTimedJsonFetch(`${origin}/api/pricing`, baseHeaders)) as {
+            data?: unknown;
+          };
+          const list = Array.isArray(data?.data) ? data.data : [];
+          for (const item of list) {
+            if (item && typeof item === 'object') {
+              const name = (item as { model_name?: unknown; id?: unknown }).model_name ?? (item as { id?: unknown }).id;
+              if (typeof name === 'string' && name.trim()) {
+                pricingModels.add(name.trim());
+              }
+            }
+          }
+        } catch (err: unknown) {
+          errors.push(`公开模型列表(${err instanceof Error ? err.message : '不可用'})`);
+        }
+      })(),
+      rawKey
+        ? (async () => {
+            try {
+              const data = (await runTimedJsonFetch(`${apiBase}/v1/models`, {
+                ...baseHeaders,
+                Authorization: `Bearer ${rawKey}`,
+              })) as { data?: unknown };
+              const list = Array.isArray(data?.data) ? data.data : [];
+              for (const item of list) {
+                if (item && typeof item === 'object') {
+                  const id = (item as { id?: unknown; name?: unknown }).id ?? (item as { name?: unknown }).name;
+                  if (typeof id === 'string' && id.trim()) {
+                    authModels.add(id.trim());
+                  }
+                }
+              }
+            } catch (err: unknown) {
+              errors.push(`/v1/models(${err instanceof Error ? err.message : '请求失败'})`);
+            }
+          })()
+        : Promise.resolve(),
+    ]);
+
+    const merged = Array.from(new Set([...authModels, ...pricingModels]))
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 500);
+
+    const source =
+      authModels.size > 0 && pricingModels.size > 0
+        ? 'mixed'
+        : authModels.size > 0
+          ? 'v1_models'
+          : pricingModels.size > 0
+            ? 'pricing'
+            : 'none';
+
+    return res.json({
+      ok: true,
+      origin,
+      siteName,
+      models: merged,
+      pricingModelCount: pricingModels.size,
+      authenticatedModelCount: authModels.size,
+      source,
+      errors: errors.length > 0 ? errors : undefined,
+    });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
