@@ -10,6 +10,7 @@ import {
   Lock,
   Unlock,
   ExternalLink,
+  Copy,
 } from 'lucide-react';
 import {
   BrowserBookmark,
@@ -21,6 +22,7 @@ import {
   normalizeBrowserUrl,
   saveBrowserBookmarks,
 } from '../utils/browserStorage';
+import { copyTextToClipboard } from '../utils/deviceTransfer';
 import { useBackHandler } from '../utils/backNav';
 
 interface Props {
@@ -31,28 +33,63 @@ interface Props {
   onExitDrawer?: () => void;
 }
 
-function getChromeHref(rawUrl: string): { href: string; openNewTab: boolean } {
-  const normalized = normalizeBrowserUrl(rawUrl);
-  if (!normalized.ok) {
-    return { href: '#', openNewTab: false };
-  }
-  const safeUrl = normalized.url;
-  const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-  if (isAndroid) {
-    try {
-      const parsed = new URL(safeUrl);
-      const scheme = parsed.protocol === 'http:' ? 'http' : 'https';
-      const withoutScheme = safeUrl.replace(/^https?:\/\//i, '');
-      const fallback = encodeURIComponent(safeUrl);
-      return {
-        href: `intent://${withoutScheme}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${fallback};end`,
-        openNewTab: false,
-      };
-    } catch {
-      return { href: safeUrl, openNewTab: true };
+type ShellBridgeWindow = Window & {
+  AndroidBridge?: {
+    openUrl?: (url: string) => void;
+    openExternalUrl?: (url: string) => void;
+    openBrowser?: (url: string) => void;
+  };
+  WeimianNativeFiles?: {
+    openUrl?: (url: string) => void;
+  };
+  plus?: {
+    runtime?: {
+      openURL?: (url: string, errorCB?: () => void) => void;
+    };
+  };
+};
+
+function isAndroidWebViewShell(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const w = typeof window !== 'undefined' ? (window as ShellBridgeWindow) : undefined;
+  if (/Android/i.test(ua) && /;\s*wv\b/i.test(ua)) return true;
+  if (w && (w.Capacitor || w.AndroidBridge || w.WeimianNativeFiles || w.plus)) return true;
+  return false;
+}
+
+function tryOpenViaNativeOrWebView(safeUrl: string): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as ShellBridgeWindow;
+  try {
+    if (typeof w.plus?.runtime?.openURL === 'function') {
+      w.plus.runtime.openURL(safeUrl);
+      return true;
     }
+    if (typeof w.AndroidBridge?.openExternalUrl === 'function') {
+      w.AndroidBridge.openExternalUrl(safeUrl);
+      return true;
+    }
+    if (typeof w.AndroidBridge?.openBrowser === 'function') {
+      w.AndroidBridge.openBrowser(safeUrl);
+      return true;
+    }
+    if (typeof w.AndroidBridge?.openUrl === 'function') {
+      w.AndroidBridge.openUrl(safeUrl);
+      return true;
+    }
+    if (typeof w.WeimianNativeFiles?.openUrl === 'function') {
+      w.WeimianNativeFiles.openUrl(safeUrl);
+      return true;
+    }
+  } catch {
+    // fall through to standard navigation
   }
-  return { href: safeUrl, openNewTab: true };
+  if (isAndroidWebViewShell()) {
+    window.location.href = safeUrl;
+    return true;
+  }
+  return false;
 }
 
 export const BrowserView: React.FC<Props> = ({
@@ -280,7 +317,9 @@ export const BrowserView: React.FC<Props> = ({
           items.map(item => {
             const host = extractHostname(item.url);
             const isEditing = editingId === item.id;
-            const target = getChromeHref(item.url);
+            const normalized = normalizeBrowserUrl(item.url);
+            const safeUrl = normalized.ok ? normalized.url : '';
+            const isShell = isAndroidWebViewShell();
 
             return (
               <div
@@ -328,8 +367,18 @@ export const BrowserView: React.FC<Props> = ({
                 ) : (
                   <div className="flex items-center gap-2.5">
                     <a
-                      href={target.href}
-                      {...(target.openNewTab ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                      href={safeUrl || '#'}
+                      {...(!isShell && safeUrl ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+                      onClick={e => {
+                        if (!safeUrl) {
+                          e.preventDefault();
+                          showToast('网址无效');
+                          return;
+                        }
+                        if (tryOpenViaNativeOrWebView(safeUrl)) {
+                          e.preventDefault();
+                        }
+                      }}
                       className="flex-1 min-w-0 flex items-center gap-2.5 cursor-pointer"
                     >
                       <div
@@ -349,6 +398,14 @@ export const BrowserView: React.FC<Props> = ({
                     </a>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void copyTextToClipboard(item.url, '已复制')}
+                        aria-label="复制"
+                        className="w-8 h-8 rounded-xl bg-white/40 hover:bg-white/70 text-slate-700 flex items-center justify-center cursor-pointer"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => handleStartEdit(item)}
