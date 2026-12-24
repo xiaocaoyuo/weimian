@@ -312,7 +312,12 @@ export const MomentsScreen: React.FC<Props> = ({
         {/* 顶部封面贴顶展示（独立组件：momentsCoverArea，空与有动态共用），右上角悬浮胶囊操作 */}
         <div
           data-ui-component="momentsCoverArea"
-          className="relative h-52 overflow-hidden group"
+          onClick={() => {
+            if (state.momentsCoverImage) {
+              setPreviewImage(state.momentsCoverImage);
+            }
+          }}
+          className={`relative h-52 overflow-hidden group ${state.momentsCoverImage ? 'cursor-pointer' : ''}`}
           style={coverStyle.surfaceStyle}
         >
           {state.momentsCoverImage && (
@@ -328,7 +333,7 @@ export const MomentsScreen: React.FC<Props> = ({
           <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/35 via-black/10 to-transparent pointer-events-none" />
 
           {/* 悬浮右上角动作胶囊：清空 / TA发动态 / 相机发动态 */}
-          <div className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
+          <div onClick={e => e.stopPropagation()} className="absolute right-3 top-3 z-20 flex items-center gap-1.5">
             {moments.length > 0 && (
               confirmClearAll ? (
                 <div className="flex items-center gap-1">
@@ -384,7 +389,7 @@ export const MomentsScreen: React.FC<Props> = ({
           </div>
 
           {/* 封面上传与恢复按钮 */}
-          <div className="absolute left-3 bottom-3 z-10 flex items-center gap-1.5">
+          <div onClick={e => e.stopPropagation()} className="absolute left-3 bottom-3 z-10 flex items-center gap-1.5">
             <label className="px-2.5 py-1 rounded-xl bg-black/40 hover:bg-black/60 text-white text-[10px] font-medium backdrop-blur-md border border-white/25 flex items-center gap-1 cursor-pointer transition-all">
               <Camera className="w-3 h-3" />
               <span>更换封面</span>
@@ -401,7 +406,7 @@ export const MomentsScreen: React.FC<Props> = ({
             )}
           </div>
 
-          <div className="absolute right-4 bottom-3 flex items-center gap-3 z-10">
+          <div onClick={e => e.stopPropagation()} className="absolute right-4 bottom-3 flex items-center gap-3 z-10">
             <span className="text-white font-bold text-sm drop-shadow">
               {userDisplayName}
             </span>

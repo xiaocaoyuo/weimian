@@ -1413,8 +1413,11 @@ export const NovelReaderView: React.FC<Props> = ({
   // ==================== 书架视图 ====================
   if (!activeBook) {
     return (
-      <div className="flex flex-col h-full bg-white text-slate-800 relative">
-        <header className="px-3 py-3 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white">
+      <div
+        className="flex flex-col h-full bg-white/20 backdrop-blur-3xl text-slate-900 relative"
+        style={{ WebkitBackdropFilter: 'blur(64px)', backdropFilter: 'blur(64px)' }}
+      >
+        <header className="px-3 py-3 border-b border-white/30 flex items-center justify-between shrink-0 bg-white/10">
           <button
             type="button"
             onClick={onClose}
@@ -1435,7 +1438,7 @@ export const NovelReaderView: React.FC<Props> = ({
                 className={`min-w-[34px] min-h-[34px] rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
                   locked
                     ? 'bg-slate-900 text-white'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    : 'bg-white/40 text-slate-700 hover:bg-white/60'
                 }`}
                 aria-label={locked ? '解锁阅读器' : '锁定阅读器'}
                 title={locked ? '已锁定' : '锁定'}
@@ -1468,17 +1471,17 @@ export const NovelReaderView: React.FC<Props> = ({
           </div>
         )}
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/60">
+        <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-transparent">
           {loading ? (
-            <div className="py-20 flex justify-center text-slate-400">
+            <div className="py-20 flex justify-center text-slate-600">
               <Loader2 className="w-6 h-6 animate-spin" />
             </div>
           ) : books.length === 0 ? (
             <div className="py-16 text-center space-y-3">
-              <div className="w-14 h-14 rounded-3xl bg-amber-100 text-amber-600 mx-auto flex items-center justify-center">
+              <div className="w-14 h-14 rounded-3xl bg-white/40 text-amber-700 mx-auto flex items-center justify-center backdrop-blur-md">
                 <BookOpen className="w-7 h-7" />
               </div>
-              <div className="text-sm font-medium text-slate-700">书架暂无小说</div>
+              <div className="text-sm font-medium text-slate-800">书架暂无小说</div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -1495,7 +1498,7 @@ export const NovelReaderView: React.FC<Props> = ({
               return (
                 <div
                   key={book.id}
-                  className="rounded-2xl bg-white border border-slate-200/80 p-3.5 shadow-2xs space-y-2.5"
+                  className="rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 p-3.5 shadow-2xs space-y-2.5"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">

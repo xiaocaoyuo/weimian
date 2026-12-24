@@ -298,8 +298,11 @@ export const CoWriteNovelView: React.FC<Props> = ({
   // ==================== 创建表单 ====================
   if (creating) {
     return (
-      <div className="flex flex-col h-full bg-white text-slate-800">
-        <header className="px-3 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
+      <div
+        className="flex flex-col h-full bg-white/20 backdrop-blur-3xl text-slate-900"
+        style={{ WebkitBackdropFilter: 'blur(64px)', backdropFilter: 'blur(64px)' }}
+      >
+        <header className="px-3 py-3 border-b border-white/30 bg-white/10 flex items-center justify-between shrink-0">
           <button
             type="button"
             onClick={() => setCreating(false)}
@@ -319,18 +322,18 @@ export const CoWriteNovelView: React.FC<Props> = ({
               value={newTitle}
               onChange={e => setNewTitle(e.target.value)}
               placeholder="书名"
-              className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm outline-none focus:border-slate-900"
+              className="w-full px-3 py-2.5 rounded-xl bg-white/60 border border-white/55 text-sm outline-none focus:bg-white/85"
               required
             />
           </div>
           <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-700">设定</label>
+            <label className="text-xs font-semibold text-slate-800">设定</label>
             <ExpandableTextarea
               modalTitle="设定"
               value={newPremise}
               onChange={e => setNewPremise(e.target.value)}
               placeholder="设定"
-              className="w-full p-3 rounded-xl border border-slate-200 text-xs h-24 outline-none focus:border-slate-900"
+              className="w-full p-3 rounded-xl bg-white/60 border border-white/55 text-xs h-24 outline-none focus:bg-white/85"
             />
           </div>
           <div className="space-y-2">
@@ -382,8 +385,11 @@ export const CoWriteNovelView: React.FC<Props> = ({
       Date.now() - (activeStory.waitingUserSince || 0) >= FOUR_HOURS_MS;
 
     return (
-      <div className="flex flex-col h-full bg-white text-slate-800 relative">
-        <header className="px-3 py-2.5 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+      <div
+        className="flex flex-col h-full bg-white/20 backdrop-blur-3xl text-slate-900 relative"
+        style={{ WebkitBackdropFilter: 'blur(64px)', backdropFilter: 'blur(64px)' }}
+      >
+        <header className="px-3 py-2.5 border-b border-white/30 bg-white/10 flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setActiveId(null)}
@@ -463,10 +469,10 @@ export const CoWriteNovelView: React.FC<Props> = ({
         )}
 
         {/* 单页备忘录本子式连续正文区 */}
-        <div className="flex-1 overflow-y-auto px-5 py-5 bg-[#fafaf7]">
+        <div className="flex-1 overflow-y-auto px-5 py-5 bg-transparent">
           <div className="min-h-full space-y-4">
             {activeStory.premise && (
-              <div className="pb-3 border-b border-slate-200/80 text-[12px] text-slate-500 leading-relaxed whitespace-pre-wrap">
+              <div className="pb-3 border-b border-white/35 text-[12px] text-slate-700 leading-relaxed whitespace-pre-wrap">
                 {activeStory.premise}
               </div>
             )}
@@ -582,7 +588,7 @@ export const CoWriteNovelView: React.FC<Props> = ({
           </div>
         )}
 
-        <div className="p-3 border-t border-slate-100 bg-white space-y-2 shrink-0">
+        <div className="p-3 border-t border-white/30 bg-white/15 backdrop-blur-md space-y-2 shrink-0">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -630,8 +636,11 @@ export const CoWriteNovelView: React.FC<Props> = ({
 
   // ==================== 作品列表 ====================
   return (
-    <div className="flex flex-col h-full bg-white text-slate-800 relative">
-      <header className="px-3 py-3 border-b border-slate-100 flex items-center justify-between shrink-0">
+    <div
+      className="flex flex-col h-full bg-white/20 backdrop-blur-3xl text-slate-900 relative"
+      style={{ WebkitBackdropFilter: 'blur(64px)', backdropFilter: 'blur(64px)' }}
+    >
+      <header className="px-3 py-3 border-b border-white/30 bg-white/10 flex items-center justify-between shrink-0">
         <button
           type="button"
           onClick={onClose}
@@ -670,14 +679,14 @@ export const CoWriteNovelView: React.FC<Props> = ({
         </div>
       </header>
 
-      <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-slate-50/60">
+      <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-transparent">
         {stories.length === 0 ? (
-          <div className="py-16 text-center text-xs text-slate-400">暂无作品</div>
+          <div className="py-16 text-center text-xs text-slate-700/70">暂无作品</div>
         ) : (
           stories.map(s => (
             <div
               key={s.id}
-              className="p-3.5 rounded-2xl bg-white border border-slate-100 shadow-2xs flex items-center justify-between gap-3"
+              className="p-3.5 rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 shadow-2xs flex items-center justify-between gap-3"
             >
               <button
                 type="button"

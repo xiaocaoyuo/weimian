@@ -656,7 +656,7 @@ export const WorkbenchView: React.FC<Props> = ({
                 <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
                   <Globe className="w-5 h-5" />
                 </div>
-                <div className="text-[13px] font-semibold truncate">浏览器</div>
+                <div className="text-[13px] font-semibold truncate">API快捷查询</div>
               </div>
               <button
                 type="button"
