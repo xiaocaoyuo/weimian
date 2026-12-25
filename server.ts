@@ -863,27 +863,58 @@ async function startServer() {
         sl = sourceLang.split('-')[0] || 'auto';
       }
 
-      // 1) 主通道：Google 翻译免 Key 代理
-      try {
+      const norm = (s: string) => s.replace(/[\s\p{P}\p{S}]+/gu, '').toLowerCase();
+      const sourceHasForeign =
+        /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}|[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
+          clean
+        );
+      const isGoodZh = (candidate: string): boolean => {
+        const t = candidate.trim();
+        if (!t || /MYMEMORY WARNING/i.test(t)) return false;
+        const hanCount = (t.match(/[\u4e00-\u9fff]/g) || []).length;
+        if (hanCount === 0) return false;
+        if (norm(t) && norm(t) === norm(clean)) return false;
+        if (sourceHasForeign) {
+          const latinChars = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+          const latinWords = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
+          if (latinWords >= 2 && latinChars > hanCount * 2) return false;
+        }
+        return true;
+      };
+
+      const fetchGtx = async (srcLang: string): Promise<string> => {
         const gtxUrl =
           `https://translate.googleapis.com/translate_a/single?client=gtx` +
-          `&sl=${encodeURIComponent(sl)}&tl=zh-CN&dt=t&q=${encodeURIComponent(clean)}`;
+          `&sl=${encodeURIComponent(srcLang)}&tl=zh-CN&dt=t&q=${encodeURIComponent(clean)}`;
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 9000);
-        const r = await fetch(gtxUrl, {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'Mozilla/5.0' },
-        });
-        clearTimeout(timer);
-        if (r.ok) {
+        try {
+          const r = await fetch(gtxUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': 'Mozilla/5.0' },
+          });
+          if (!r.ok) return '';
           const data = await r.json().catch(() => null);
           const segments = Array.isArray(data?.[0]) ? data[0] : [];
-          const translatedText = segments
+          return segments
             .map((seg: unknown) => (Array.isArray(seg) && typeof seg[0] === 'string' ? seg[0] : ''))
             .join('')
             .trim();
-          if (translatedText) {
-            return res.json({ translatedText });
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+
+      // 1) 主通道：Google 翻译免 Key 代理（强制目标语言 zh-CN）
+      try {
+        const primary = await fetchGtx(sl);
+        if (isGoodZh(primary)) {
+          return res.json({ translatedText: primary });
+        }
+        if (sl !== 'auto') {
+          const autoRetry = await fetchGtx('auto');
+          if (isGoodZh(autoRetry)) {
+            return res.json({ translatedText: autoRetry });
           }
         }
       } catch {
@@ -892,12 +923,20 @@ async function startServer() {
 
       // 2) 备选通道：MyMemory 免费多语种翻译（当直连受限或语种为外语时兜底）
       try {
-        const mmSource =
-          sl === 'auto'
-            ? 'en'
-            : sl === 'yue' || sl === 'zh-TW'
-              ? 'zh-TW'
-              : sl;
+        const detectMmSource = (): string => {
+          if (sl === 'yue' || sl === 'zh-TW') return 'zh-TW';
+          if (sl !== 'auto' && sl !== 'zh') return sl;
+          if (/[\u3040-\u30ff]/.test(clean)) return 'ja';
+          if (/[\uac00-\ud7af]/.test(clean)) return 'ko';
+          if (/[\u0400-\u04ff]/.test(clean)) return 'ru';
+          if (/[\u0600-\u06ff]/.test(clean)) return 'ar';
+          if (/[\u0e00-\u0e7f]/.test(clean)) return 'th';
+          if (!/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/.test(clean) && /[\u4e00-\u9fff]/.test(clean)) {
+            return 'zh-TW';
+          }
+          return 'en';
+        };
+        const mmSource = detectMmSource();
         const mmUrl = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=${encodeURIComponent(mmSource)}|zh-CN`;
         const mmRes = await fetch(mmUrl, { headers: { 'User-Agent': 'WeimianCompanion/1.0' } });
         if (mmRes.ok) {
@@ -905,7 +944,7 @@ async function startServer() {
             responseData?: { translatedText?: string };
           };
           const mmText = String(mmJson.responseData?.translatedText || '').trim();
-          if (mmText) {
+          if (isGoodZh(mmText)) {
             return res.json({ translatedText: mmText });
           }
         }

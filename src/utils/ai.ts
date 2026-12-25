@@ -1638,7 +1638,10 @@ export function buildPromptContext(
     postHistoryMsgs.push({
       role: 'system',
       content:
-        '【内置隐藏翻译】若本次回复正文包含任何非简体中文内容（外语、粤语、繁体、方言等），必须在整条回复最末尾静默附带：[TRANS:对应的自然简体中文翻译]（若正文分多行发送，请在标签内用 || 或换行对应分隔每一段）。若全文都是纯简体中文则不要输出 [TRANS]。正文里不要写翻译，也不要提及此标签。',
+        '【内置隐藏翻译 · 强制简体中文 / Simplified Chinese ONLY】\n' +
+        '若本次回复正文包含任何非简体中文内容（英语、日语、韩语、德法西俄语、粤语、繁体、方言等），必须在整条回复最末尾静默附带：[TRANS:自然地道的简体中文翻译]（若正文分多行发送，请在标签内用 || 或换行对应分隔每一段）。\n' +
+        'HARD RULE: Regardless of the character persona or reply language, the text inside [TRANS:...] MUST ALWAYS be written in Simplified Chinese (简体中文) ONLY. NEVER output English, Japanese, Korean, or echo the original foreign text inside [TRANS:...]. Example: Good morning, how are you? [TRANS:早上好，你今天怎么样？]\n' +
+        '若正文全文已是纯简体中文则不要输出 [TRANS]。正文里不要写翻译，也不要提及此标签。',
     });
   }
 
@@ -3516,8 +3519,12 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
   // 解析 [TRANS:...] / 【TRANS:...】 / <TRANS>...</TRANS> 内置隐藏翻译标签（支持嵌套括号与末尾未闭合）
   const transExtracted = extractBalancedTransBlocks(text);
   text = transExtracted.text;
-  const translation = transExtracted.parts.length > 0
-    ? transExtracted.parts.join('\n').trim() || undefined
+  const rawTranslation = transExtracted.parts.length > 0
+    ? transExtracted.parts.join('\n').trim()
+    : '';
+  // 严格拦截模型误在 [TRANS:...] 内回显的英文/外语伪译文，确保译文一定为简体中文
+  const translation = rawTranslation && isValidChineseTranslation(rawTranslation, text)
+    ? rawTranslation
     : undefined;
 
   // 解析 [PLAY_MUSIC:歌名|歌手] 与 [NEXT_MUSIC:歌名|歌手]
@@ -5234,6 +5241,68 @@ export function isTranslatableForeignText(
   return false;
 }
 
+const INVALID_TRANSLATION_PLACEHOLDERS = new Set([
+  '暂无内置译文',
+  '暂无中文译文',
+  '翻译失败',
+  '翻译服务暂时不可用',
+  '译文',
+  '翻译',
+  '中文翻译',
+  '简体中文翻译',
+]);
+
+function normalizeForTranslationCompare(text: string): string {
+  return (text || '')
+    .replace(/\[(?:表情包|语音|拍一拍)[^\]]*\]/g, '')
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .toLowerCase();
+}
+
+/**
+ * 校验译文是否为有效的简体中文翻译，拦截英文/外语回显、原文照抄及空占位提示
+ */
+export function isValidChineseTranslation(
+  translated?: string,
+  sourceText?: string
+): boolean {
+  const t = (translated || '').trim();
+  if (!t || INVALID_TRANSLATION_PLACEHOLDERS.has(t)) return false;
+
+  const hanCount = (t.match(/[\u4e00-\u9fff]/g) || []).length;
+  if (hanCount === 0) return false;
+
+  const cleanSource = (sourceText || '').trim();
+  const normTrans = normalizeForTranslationCompare(t);
+  if (!normTrans || INVALID_TRANSLATION_PLACEHOLDERS.has(normTrans)) return false;
+
+  if (cleanSource) {
+    const normSource = normalizeForTranslationCompare(cleanSource);
+    if (normSource && normTrans === normSource) return false;
+
+    const sourceHasForeignScript =
+      /[A-Za-zÀ-ÖØ-öø-ÿ]{2,}|[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/.test(
+        cleanSource
+      );
+    if (sourceHasForeignScript) {
+      const latinCharCount = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+      const latinWordCount = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
+      if (latinWordCount >= 2 && latinCharCount > hanCount * 2) return false;
+
+      const otherForeignScriptCount = (
+        t.match(/[\u3040-\u30ff\uac00-\ud7af\u0400-\u04ff\u0600-\u06ff\u0e00-\u0e7f]/g) || []
+      ).length;
+      if (otherForeignScriptCount > hanCount) return false;
+    }
+  } else {
+    const latinCharCount = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]/g) || []).length;
+    const latinWordCount = (t.match(/[A-Za-zÀ-ÖØ-öø-ÿ]{2,}/g) || []).length;
+    if (latinWordCount >= 2 && latinCharCount > hanCount * 2) return false;
+  }
+
+  return true;
+}
+
 /**
  * 将角色单次回复附带的隐藏翻译分配给各个拆分气泡，确保任一气泡点击翻译都不再二次调用 API
  */
@@ -5243,7 +5312,9 @@ export function assignBubbleTranslations(
 ): Array<string | undefined> {
   if (!segments.length) return [];
   const raw = (translation || '').trim();
-  if (!raw) return segments.map(() => undefined);
+  if (!raw || !isValidChineseTranslation(raw, segments.join('\n'))) {
+    return segments.map(() => undefined);
+  }
 
   const transLines = raw
     .split(/\n+|\s*\|\|\s*/)
@@ -5273,17 +5344,45 @@ export function assignBubbleTranslations(
   return segments.map((_seg, idx) => (idx === 0 ? merged : undefined));
 }
 
-/**
- * 兜底翻译（仅用于旧消息无内置译文时走服务端免费翻译代理，绝不再二次调用用户的对话 API）
- */
-export async function translateMessageToChinese(
-  _state: AppState,
-  rawText: string,
+function cleanLlmTranslationOutput(raw: string, sourceText: string): string {
+  const sanitized = sanitizeLeakedPromptTags(raw || '', true, true).trim();
+  if (!sanitized) return '';
+  const extracted = extractBalancedTransBlocks(sanitized);
+  let text = (extracted.parts.length > 0 ? extracted.parts.join('\n') : extracted.text).trim();
+  text = text.replace(/^(?:简体中文翻译|中文翻译|译文|翻译|Translation)\s*[:：]\s*/i, '').trim();
+  const srcTrim = sourceText.trim();
+  const pairs: Array<[string, string]> = [
+    ['"', '"'],
+    ['“', '”'],
+    ['「', '」'],
+    ['`', '`'],
+  ];
+  for (const [open, close] of pairs) {
+    if (
+      text.length >= 2 &&
+      text.startsWith(open) &&
+      text.endsWith(close) &&
+      !(srcTrim.startsWith(open) && srcTrim.endsWith(close))
+    ) {
+      text = text.slice(open.length, text.length - close.length).trim();
+    }
+  }
+  return text;
+}
+
+export interface TranslateMessageOptions {
+  /** 允许在免费翻译失败后回退调用用户自己的 LLM API */
+  allowApiFallback?: boolean;
+  /** 仅走用户 LLM API（用于免费翻译已失败后的二次点击重试，避免重复等待超时） */
+  preferApiOnly?: boolean;
+  /** 通知调用方本次实际命中的通道 */
+  onChannel?: (channel: 'free' | 'api') => void;
+}
+
+async function translateViaFreeProxy(
+  clean: string,
   charLang?: CharacterCard['voiceLanguage']
 ): Promise<string> {
-  const clean = (rawText || '').trim();
-  if (!clean) return '';
-
   try {
     const res = await fetch('/api/translate', {
       method: 'POST',
@@ -5291,12 +5390,89 @@ export async function translateMessageToChinese(
       body: JSON.stringify({ text: clean, sourceLang: charLang || 'auto' }),
     });
     const data = await res.json().catch(() => ({}));
-    if (res.ok && data.translatedText) {
-      return String(data.translatedText).trim();
+    const candidate = typeof data.translatedText === 'string' ? data.translatedText.trim() : '';
+    if (res.ok && candidate && isValidChineseTranslation(candidate, clean)) {
+      return candidate;
     }
   } catch {
     // ignore network fallback error
   }
+  return '';
+}
 
-  return '暂无内置译文';
+async function translateViaUserApi(state: AppState, clean: string): Promise<string> {
+  const apiConfig = state?.apiConfig;
+  if (!apiConfig || apiConfig.mode !== 'api' || !apiConfig.chatEndpoint) {
+    return '';
+  }
+  try {
+    const maxTokens = Math.min(1800, Math.max(300, Math.ceil(clean.length * 2.5)));
+    const raw = await performLlmRequest(
+      apiConfig.chatEndpoint,
+      apiConfig.apiType || 'openai',
+      apiConfig.modelName,
+      apiConfig.apiKey,
+      [
+        {
+          role: 'system',
+          content:
+            '你是精准的中译助手。无论原文是什么语言（英语、日语、韩语、德法西俄语、粤语、繁体等），都必须将其翻译成自然地道的简体中文（Simplified Chinese ONLY）。只输出纯简体中文译文，保留原文语气与换行，不要添加任何解释、前缀、引号或外语原文。',
+        },
+        {
+          role: 'user',
+          content: clean,
+        },
+      ],
+      { temperature: 0.2, maxTokens, stripThoughtTags: true },
+      25000
+    );
+    const cleaned = cleanLlmTranslationOutput(raw, clean);
+    if (cleaned && isValidChineseTranslation(cleaned, clean)) {
+      return cleaned;
+    }
+    addLog('warn', 'Translate', 'API 翻译未返回有效简体中文译文', cleaned.slice(0, 80));
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    addLog('warn', 'Translate', 'API 翻译兜底失败', msg);
+  }
+  return '';
+}
+
+/**
+ * 翻译兜底：默认仅走服务端免费翻译代理（省 API）；仅当调用方在免费翻译失败后显式传入 allowApiFallback 时，才回退调用用户的对话 API。
+ */
+export async function translateMessageToChinese(
+  state: AppState,
+  rawText: string,
+  charLang?: CharacterCard['voiceLanguage'],
+  options?: TranslateMessageOptions
+): Promise<string> {
+  const clean = (rawText || '').trim();
+  if (!clean) return '';
+
+  const hasUserApi = Boolean(
+    state?.apiConfig?.mode === 'api' && state?.apiConfig?.chatEndpoint
+  );
+  const allowApi = Boolean(options?.allowApiFallback && hasUserApi);
+
+  // 免费翻译刚失败后的二次点击：直接走用户 API，避免再次等待免费通道超时
+  if (allowApi && options?.preferApiOnly) {
+    options.onChannel?.('api');
+    const apiZh = await translateViaUserApi(state, clean);
+    if (apiZh) return apiZh;
+    return '';
+  }
+
+  // 默认优先免费代理（0 用户 API 消耗）
+  options?.onChannel?.('free');
+  const freeZh = await translateViaFreeProxy(clean, charLang);
+  if (freeZh) return freeZh;
+
+  // 若允许兜底且用户已配置 API，则在免费通道失败后自动尝试用户 API
+  if (allowApi) {
+    options?.onChannel?.('api');
+    return await translateViaUserApi(state, clean);
+  }
+
+  return '';
 }

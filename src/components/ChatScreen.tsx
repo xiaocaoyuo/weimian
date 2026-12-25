@@ -16,6 +16,7 @@ import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese, assignBubbleTranslations,
+  isValidChineseTranslation,
   detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig,
   sanitizeLeakedPromptTags, searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, resolveDestinationCandidates, formatAmapDistance, AmapPlaceResult,
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
@@ -311,6 +312,7 @@ export const ChatScreen: React.FC<Props> = ({
   const msgNodeRefs = React.useRef<Record<string, HTMLDivElement | null>>({});
   const highlightTimerRef = React.useRef<number | null>(null);
   const [translatingMsgIds, setTranslatingMsgIds] = React.useState<Record<string, boolean>>({});
+  const [failedTranslateMsgIds, setFailedTranslateMsgIds] = React.useState<Record<string, boolean>>({});
   const [imagePromptModal, setImagePromptModal] = React.useState<{
     prompt: string;
     negativePrompt: string;
@@ -1998,24 +2000,61 @@ export const ChatScreen: React.FC<Props> = ({
   // 长按翻译非中文文本或外语语音文本
   const handleToggleTranslateMessage = async (msg: Message) => {
     setActiveMenuMsgId(null);
-    if (msg.translatedContent) {
+    if (translatingMsgIds[msg.id]) return;
+    const cleanSource = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
+    const hasValidZh = Boolean(
+      msg.translatedContent && isValidChineseTranslation(msg.translatedContent, cleanSource)
+    );
+    if (hasValidZh) {
       onUpdateMessages(prev =>
         prev.map(m => (m.id === msg.id ? { ...m, showTranslation: !m.showTranslation } : m))
       );
       return;
     }
+
+    const useApiRetry = Boolean(failedTranslateMsgIds[msg.id]);
+    const hasUserApi = Boolean(state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint);
+    let activeChannel: 'free' | 'api' = useApiRetry && hasUserApi ? 'api' : 'free';
+
     setTranslatingMsgIds(prev => ({ ...prev, [msg.id]: true }));
     onUpdateMessages(prev =>
-      prev.map(m => (m.id === msg.id ? { ...m, showTranslation: true } : m))
+      prev.map(m =>
+        m.id === msg.id ? { ...m, translatedContent: undefined, showTranslation: true } : m
+      )
     );
     try {
-      const cleanSource = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
-      const translated = await translateMessageToChinese(state, cleanSource, character.voiceLanguage);
-      onUpdateMessages(prev =>
-        prev.map(m =>
-          m.id === msg.id ? { ...m, translatedContent: translated, showTranslation: true } : m
-        )
-      );
+      const translated = await translateMessageToChinese(state, cleanSource, character.voiceLanguage, {
+        allowApiFallback: useApiRetry,
+        preferApiOnly: useApiRetry,
+        onChannel: ch => {
+          activeChannel = ch;
+        },
+      });
+      if (translated && isValidChineseTranslation(translated, cleanSource)) {
+        setFailedTranslateMsgIds(prev => {
+          if (!prev[msg.id]) return prev;
+          const next = { ...prev };
+          delete next[msg.id];
+          return next;
+        });
+        onUpdateMessages(prev =>
+          prev.map(m =>
+            m.id === msg.id ? { ...m, translatedContent: translated, showTranslation: true } : m
+          )
+        );
+      } else {
+        setFailedTranslateMsgIds(prev => ({ ...prev, [msg.id]: true }));
+        onUpdateMessages(prev =>
+          prev.map(m => (m.id === msg.id ? { ...m, showTranslation: false } : m))
+        );
+        if (activeChannel === 'api') {
+          showAppToast('API 翻译失败，请检查接口配置后重试');
+        } else if (hasUserApi) {
+          showAppToast('免费翻译失败，再次点击将使用你的 API 翻译');
+        } else {
+          showAppToast('翻译失败，请稍后重试');
+        }
+      }
     } finally {
       setTranslatingMsgIds(prev => {
         const next = { ...prev };
@@ -3176,7 +3215,9 @@ export const ChatScreen: React.FC<Props> = ({
                           })}
                       </div>
 
-                      {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                      {msg.showTranslation &&
+                        (translatingMsgIds[msg.id] ||
+                          Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
                         <div
                           className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text"
                           style={{
@@ -3408,7 +3449,9 @@ export const ChatScreen: React.FC<Props> = ({
                       </span>
                     </div>
 
-                    {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                    {msg.showTranslation &&
+                      (translatingMsgIds[msg.id] ||
+                        Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
                       <div
                         className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
                         style={{
@@ -3731,7 +3774,9 @@ export const ChatScreen: React.FC<Props> = ({
                       </div>
                     )}
 
-                    {msg.showTranslation && (msg.translatedContent || translatingMsgIds[msg.id]) && (
+                    {msg.showTranslation &&
+                      (translatingMsgIds[msg.id] ||
+                        Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
                       <div
                         className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
                         style={{
@@ -5345,7 +5390,15 @@ export const ChatScreen: React.FC<Props> = ({
                     className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl hover:bg-white/12 active:bg-white/20 text-[10.5px] font-medium transition-colors cursor-pointer"
                   >
                     <Languages className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>{menuMsg.showTranslation && menuMsg.translatedContent ? '隐藏译文' : '翻译'}</span>
+                    <span>
+                      {menuMsg.showTranslation &&
+                      menuMsg.translatedContent &&
+                      isValidChineseTranslation(menuMsg.translatedContent, cleanMenuText)
+                        ? '隐藏译文'
+                        : failedTranslateMsgIds[menuMsg.id]
+                          ? '重试翻译'
+                          : '翻译'}
+                    </span>
                   </button>
                 )}
 
