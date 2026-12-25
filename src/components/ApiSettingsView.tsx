@@ -660,7 +660,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   <Globe className="w-3.5 h-3.5 text-slate-400" />
                   反代 / 接口地址 (Endpoint URL)
                 </label>
-                <span className="text-[10px] text-slate-500">自动补全路径</span>
               </div>
               <input
                 type="text"
@@ -916,11 +915,10 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
             <div className="pt-3 border-t border-white/60 space-y-2.5">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-slate-700">连接配置预设槽 (已存 {(formData.connectionProfiles || []).length} 个)</span>
-                <span className="text-[10px] text-slate-500">点击即永久保存，切换不丢失</span>
               </div>
               <div className="space-y-1.5">
                 <label className="text-[11px] font-medium text-slate-600 block">
-                  预设名称（必填/可自定义，保存后会在下方显示）
+                  预设名称
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -1003,11 +1001,10 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                   <MapPin className="w-3.5 h-3.5 text-emerald-600" />
                   高德地图与行程导航
                 </label>
-                <span className="text-[10px] font-medium text-emerald-700">支持免费定位与高德导航跳转</span>
               </div>
               <div>
                 <div className="text-[11px] font-medium text-slate-600 mb-1">
-                  高德 Web 服务 Key（选填，不填也可使用免费定位检索；填入后解锁精确 POI 与高德实时天气/路程）
+                  高德 Web 服务 Key
                 </div>
                 <div className="flex items-center gap-2">
                   <input
@@ -1079,8 +1076,7 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               <div className={cardClass}>
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="text-xs font-bold text-slate-800">EdgeTTS 音色配置（男女声线分明）</h3>
-                    <p className="text-[10px] text-slate-500">支持男声/女声/方言神经音色，选即生效</p>
+                    <h3 className="text-xs font-bold text-slate-800">EdgeTTS 音色配置</h3>
                   </div>
                   <button
                     type="button"
@@ -1190,7 +1186,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
                 <div className="flex items-center justify-between">
                   <div>
                     <h3 className="text-xs font-bold text-slate-800">MiniMax 语音接口与音色库</h3>
-                    <p className="text-[10px] text-slate-500">支持拉取语音模型、官方及个人复刻全部音色</p>
                   </div>
                   <div className="flex items-center gap-1 text-[10px]">
                     <button
@@ -1893,9 +1888,6 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
               </div>
 
               <div className="space-y-2.5 pt-1">
-                <div className="px-3 py-2 rounded-xl bg-emerald-50/80 border border-emerald-200/70 text-[10.5px] text-emerald-900 leading-relaxed">
-                  桌面及普通手机浏览器支持免费原生语音识别；Android 内嵌 WebView 中原生识别易崩溃，已自动停用并改走此处配置的 STT 接口（推荐 Groq Whisper 或硅基流动 SenseVoiceSmall，均提供免费额度，也可填写任意兼容 OpenAI Audio Transcriptions 的自定义接口）。
-                </div>
                 <div>
                   <label className="text-[11px] font-semibold text-slate-700 block mb-1">
                     语音识别 API 地址 (Transcriptions Endpoint)

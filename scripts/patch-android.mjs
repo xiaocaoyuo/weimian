@@ -10,6 +10,9 @@ if (fs.existsSync(manifestPath)) {
     'android.permission.MODIFY_AUDIO_SETTINGS',
     'android.permission.ACCESS_FINE_LOCATION',
     'android.permission.ACCESS_COARSE_LOCATION',
+    'android.permission.SYSTEM_ALERT_WINDOW',
+    'android.permission.FOREGROUND_SERVICE',
+    'android.permission.FOREGROUND_SERVICE_SPECIAL_USE',
   ];
   for (const p of perms) {
     if (!xml.includes(p)) {
@@ -51,6 +54,18 @@ if (fs.existsSync(manifestPath)) {
     </queries>\n</manifest>`;
     xml = xml.replace('</manifest>', queriesBlock);
   }
+  if (!xml.includes('.MotionCuesService')) {
+    const serviceBlock = `        <service
+            android:name=".MotionCuesService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="motion_cues_overlay" />
+        </service>
+    </application>`;
+    xml = xml.replace('</application>', serviceBlock);
+  }
   fs.writeFileSync(manifestPath, xml);
 }
 
@@ -80,6 +95,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -90,6 +106,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.DownloadListener;
 import android.webkit.JavascriptInterface;
@@ -133,6 +150,8 @@ public class MainActivity extends BridgeActivity {
   private static volatile double clockSkewSec = 0.0;
   private boolean bridgeAttached = false;
   private boolean backCallbackRegistered = false;
+  private volatile boolean pendingMotionOverlayAfterPerm = false;
+  private volatile String pendingMotionOverlayCfgJson = null;
   private volatile CompletableFuture<Boolean> pendingStoragePermFuture = null;
   private final OkHttpClient httpClient = new OkHttpClient.Builder()
       .connectTimeout(8, TimeUnit.SECONDS)
@@ -193,6 +212,78 @@ public class MainActivity extends BridgeActivity {
   public void onResume() {
     super.onResume();
     attachTtsBridge();
+    if (pendingMotionOverlayAfterPerm) {
+      pendingMotionOverlayAfterPerm = false;
+      String cfg = pendingMotionOverlayCfgJson;
+      pendingMotionOverlayCfgJson = null;
+      if (canDrawMotionOverlay()) {
+        startOrUpdateMotionService(cfg != null ? cfg : "{}");
+        notifyMotionOverlayStateJs(true);
+      } else {
+        notifyMotionOverlayStateJs(MotionCuesService.isRunning);
+      }
+    } else {
+      notifyMotionOverlayStateJs(MotionCuesService.isRunning);
+    }
+  }
+
+  private boolean canDrawMotionOverlay() {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+    try {
+      return Settings.canDrawOverlays(this);
+    } catch (Throwable ignored) {
+      return false;
+    }
+  }
+
+  private void startOrUpdateMotionService(String cfgJson) {
+    try {
+      Intent intent = new Intent(MainActivity.this, MotionCuesService.class);
+      intent.setAction(MotionCuesService.ACTION_START_OR_UPDATE);
+      intent.putExtra(MotionCuesService.EXTRA_CONFIG_JSON, cfgJson != null ? cfgJson : "{}");
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        startForegroundService(intent);
+      } else {
+        startService(intent);
+      }
+    } catch (Throwable ignored) {}
+  }
+
+  private void stopMotionService() {
+    try {
+      Intent intent = new Intent(MainActivity.this, MotionCuesService.class);
+      intent.setAction(MotionCuesService.ACTION_STOP);
+      stopService(intent);
+    } catch (Throwable ignored) {}
+  }
+
+  private void requestMotionOverlayPermission(String cfgJson) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+    pendingMotionOverlayAfterPerm = true;
+    pendingMotionOverlayCfgJson = cfgJson;
+    runOnUiThread(() -> {
+      try {
+        Intent intent = new Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:" + getPackageName())
+        );
+        startActivity(intent);
+      } catch (Throwable ignored) {
+        pendingMotionOverlayAfterPerm = false;
+      }
+    });
+  }
+
+  private void notifyMotionOverlayStateJs(boolean active) {
+    final String js = "window.__weimianNativeMotionOverlayChanged && window.__weimianNativeMotionOverlayChanged("
+        + (active ? "true" : "false") + ");";
+    runOnUiThread(() -> {
+      try {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+          getBridge().getWebView().evaluateJavascript(js, null);
+        }
+      } catch (Throwable ignored) {}
+    });
   }
 
   @Override
@@ -1014,6 +1105,442 @@ public class MainActivity extends BridgeActivity {
         }
       }).start();
     }
+
+    @JavascriptInterface
+    public boolean isMotionCuesOverlaySupported() {
+      return true;
+    }
+
+    @JavascriptInterface
+    public boolean hasMotionCuesOverlayPermission() {
+      return canDrawMotionOverlay();
+    }
+
+    @JavascriptInterface
+    public boolean isMotionCuesOverlayRunning() {
+      return MotionCuesService.isRunning;
+    }
+
+    @JavascriptInterface
+    public void setMotionCuesOverlay(boolean enabled, String cfgJson) {
+      if (!enabled) {
+        pendingMotionOverlayAfterPerm = false;
+        pendingMotionOverlayCfgJson = null;
+        stopMotionService();
+        notifyMotionOverlayStateJs(false);
+        return;
+      }
+      if (canDrawMotionOverlay()) {
+        startOrUpdateMotionService(cfgJson);
+        notifyMotionOverlayStateJs(true);
+      } else {
+        requestMotionOverlayPermission(cfgJson);
+      }
+    }
+  }
+}
+`;
+}
+
+function buildMotionCuesServiceJava(pkgName) {
+  return `package ${pkgName};
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.provider.Settings;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import org.json.JSONObject;
+
+public class MotionCuesService extends Service implements SensorEventListener {
+  public static final String ACTION_START_OR_UPDATE = "com.weimian.companion.MOTION_CUES_START";
+  public static final String ACTION_STOP = "com.weimian.companion.MOTION_CUES_STOP";
+  public static final String EXTRA_CONFIG_JSON = "config_json";
+  private static final String CHANNEL_ID = "weimian_motion_cues";
+  private static final int NOTIFICATION_ID = 4108;
+
+  public static volatile boolean isRunning = false;
+
+  private WindowManager windowManager;
+  private MotionDotsView overlayView;
+  private SensorManager sensorManager;
+  private Sensor linearAccelSensor;
+  private Sensor accelSensor;
+  private boolean sensorsRegistered = false;
+
+  private float gravX = 0f;
+  private float gravY = 0f;
+  private boolean gravInit = false;
+  private float tiltBaseX = 0f;
+  private float tiltBaseY = 0f;
+  private boolean tiltInit = false;
+
+  @Override
+  public IBinder onBind(Intent intent) {
+    return null;
+  }
+
+  @Override
+  public void onCreate() {
+    super.onCreate();
+    windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+    sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+    if (sensorManager != null) {
+      linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
+      accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+    }
+  }
+
+  @Override
+  public int onStartCommand(Intent intent, int flags, int startId) {
+    if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+      stopOverlayAndSelf();
+      return START_NOT_STICKY;
+    }
+
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(this)) {
+      stopOverlayAndSelf();
+      return START_NOT_STICKY;
+    }
+
+    startForegroundSafely();
+    ensureOverlayAttached();
+
+    if (intent != null) {
+      String cfgJson = intent.getStringExtra(EXTRA_CONFIG_JSON);
+      if (cfgJson != null && overlayView != null) {
+        overlayView.applyConfigJson(cfgJson);
+      }
+    }
+
+    registerSensorsIfNeeded();
+    isRunning = true;
+    return START_STICKY;
+  }
+
+  private void startForegroundSafely() {
+    try {
+      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && nm != null) {
+        NotificationChannel channel = new NotificationChannel(
+            CHANNEL_ID,
+            "防晕车",
+            NotificationManager.IMPORTANCE_MIN
+        );
+        channel.setShowBadge(false);
+        channel.setSound(null, null);
+        nm.createNotificationChannel(channel);
+      }
+
+      Intent openIntent = new Intent(this, MainActivity.class);
+      int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+          ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+          : PendingIntent.FLAG_UPDATE_CURRENT;
+      PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+
+      Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+          ? new Notification.Builder(this, CHANNEL_ID)
+          : new Notification.Builder(this);
+      builder.setContentTitle("未眠")
+          .setContentText("防晕车")
+          .setSmallIcon(getApplicationInfo().icon)
+          .setOngoing(true)
+          .setContentIntent(pi);
+
+      Notification notification = builder.build();
+      if (Build.VERSION.SDK_INT >= 34) {
+        try {
+          startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+          return;
+        } catch (Throwable ignored) {}
+      }
+      startForeground(NOTIFICATION_ID, notification);
+    } catch (Throwable ignored) {}
+  }
+
+  private void ensureOverlayAttached() {
+    if (windowManager == null || overlayView != null) return;
+    try {
+      overlayView = new MotionDotsView(this);
+      int winType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+          : WindowManager.LayoutParams.TYPE_PHONE;
+      int winFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+          | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+          | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+          WindowManager.LayoutParams.MATCH_PARENT,
+          WindowManager.LayoutParams.MATCH_PARENT,
+          winType,
+          winFlags,
+          PixelFormat.TRANSLUCENT
+      );
+      lp.gravity = Gravity.TOP | Gravity.START;
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+      }
+      windowManager.addView(overlayView, lp);
+    } catch (Throwable ignored) {
+      overlayView = null;
+    }
+  }
+
+  private void registerSensorsIfNeeded() {
+    if (sensorManager == null || sensorsRegistered) return;
+    try {
+      if (linearAccelSensor != null) {
+        sensorManager.registerListener(this, linearAccelSensor, SensorManager.SENSOR_DELAY_GAME);
+      }
+      if (accelSensor != null) {
+        sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_GAME);
+      }
+      sensorsRegistered = true;
+    } catch (Throwable ignored) {}
+  }
+
+  private void unregisterSensors() {
+    if (sensorManager == null || !sensorsRegistered) return;
+    try {
+      sensorManager.unregisterListener(this);
+    } catch (Throwable ignored) {}
+    sensorsRegistered = false;
+  }
+
+  private void stopOverlayAndSelf() {
+    isRunning = false;
+    unregisterSensors();
+    if (windowManager != null && overlayView != null) {
+      try {
+        windowManager.removeView(overlayView);
+      } catch (Throwable ignored) {}
+      overlayView = null;
+    }
+    try {
+      stopForeground(true);
+    } catch (Throwable ignored) {}
+    stopSelf();
+  }
+
+  @Override
+  public void onDestroy() {
+    isRunning = false;
+    unregisterSensors();
+    if (windowManager != null && overlayView != null) {
+      try {
+        windowManager.removeView(overlayView);
+      } catch (Throwable ignored) {}
+      overlayView = null;
+    }
+    super.onDestroy();
+  }
+
+  @Override
+  public void onSensorChanged(SensorEvent event) {
+    if (overlayView == null || event == null || event.values == null || event.values.length < 2) return;
+    int type = event.sensor.getType();
+    float vx = event.values[0];
+    float vy = event.values[1];
+
+    if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
+      float ax = Math.abs(vx) < 0.06f ? 0f : vx;
+      float ay = Math.abs(vy) < 0.06f ? 0f : vy;
+      overlayView.pushMotion(ax, ay);
+    } else if (type == Sensor.TYPE_ACCELEROMETER) {
+      if (!gravInit) {
+        gravX = vx;
+        gravY = vy;
+        gravInit = true;
+      }
+      gravX = gravX * 0.88f + vx * 0.12f;
+      gravY = gravY * 0.88f + vy * 0.12f;
+
+      if (!tiltInit) {
+        tiltBaseX = vx;
+        tiltBaseY = vy;
+        tiltInit = true;
+      }
+      float dTiltX = vx - tiltBaseX;
+      float dTiltY = vy - tiltBaseY;
+      tiltBaseX += dTiltX * 0.05f;
+      tiltBaseY += dTiltY * 0.05f;
+
+      if (linearAccelSensor == null) {
+        float ax = Math.abs(vx - gravX) < 0.06f ? 0f : (vx - gravX);
+        float ay = Math.abs(vy - gravY) < 0.06f ? 0f : (vy - gravY);
+        overlayView.pushMotion(ax, ay);
+      }
+
+      float tx = Math.abs(dTiltX) < 0.08f ? 0f : dTiltX;
+      float ty = Math.abs(dTiltY) < 0.08f ? 0f : dTiltY;
+      overlayView.pushTilt(tx, ty);
+    }
+  }
+
+  @Override
+  public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+
+  private static class MotionDotsView extends View {
+    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final float density;
+
+    private float dotSizeDp = 9f;
+    private int dotPairs = 6;
+    private float opacity = 0.78f;
+    private float sensitivity = 1.0f;
+    private int fillColor = Color.argb(230, 17, 24, 39);
+    private int borderColor = Color.argb(242, 255, 255, 255);
+
+    private float motionX = 0f;
+    private float motionY = 0f;
+    private float tiltX = 0f;
+    private float tiltY = 0f;
+    private float curX = 0f;
+    private float curY = 0f;
+    private long lastMotionNs = 0L;
+    private long lastTiltNs = 0L;
+
+    MotionDotsView(Context context) {
+      super(context);
+      DisplayMetrics dm = context.getResources().getDisplayMetrics();
+      density = dm.density > 0f ? dm.density : 2.5f;
+      fillPaint.setStyle(Paint.Style.FILL);
+      strokePaint.setStyle(Paint.Style.STROKE);
+      strokePaint.setStrokeWidth(1.5f * density);
+      applyPalette("classic");
+    }
+
+    private void applyPalette(String theme) {
+      if ("mist".equals(theme)) {
+        fillColor = Color.argb(235, 148, 163, 184);
+        borderColor = Color.argb(230, 255, 255, 255);
+      } else if ("amber".equals(theme)) {
+        fillColor = Color.argb(235, 245, 158, 11);
+        borderColor = Color.argb(242, 255, 251, 235);
+      } else if ("sky".equals(theme)) {
+        fillColor = Color.argb(235, 14, 165, 233);
+        borderColor = Color.argb(242, 240, 249, 255);
+      } else {
+        fillColor = Color.argb(230, 17, 24, 39);
+        borderColor = Color.argb(242, 255, 255, 255);
+      }
+      fillPaint.setColor(fillColor);
+      strokePaint.setColor(borderColor);
+    }
+
+    void applyConfigJson(String json) {
+      try {
+        JSONObject obj = new JSONObject(json);
+        if (obj.has("dotSize")) {
+          dotSizeDp = Math.max(6f, Math.min(14f, (float) obj.optDouble("dotSize", 9.0)));
+        }
+        if (obj.has("dotPairs")) {
+          int p = obj.optInt("dotPairs", 6);
+          dotPairs = (p == 4 || p == 6 || p == 8) ? p : 6;
+        }
+        if (obj.has("opacity")) {
+          opacity = Math.max(0.3f, Math.min(1f, (float) obj.optDouble("opacity", 0.78)));
+        }
+        if (obj.has("sensitivity")) {
+          sensitivity = Math.max(0.4f, Math.min(2.0f, (float) obj.optDouble("sensitivity", 1.0)));
+        }
+        if (obj.has("theme")) {
+          applyPalette(obj.optString("theme", "classic"));
+        }
+      } catch (Throwable ignored) {}
+      postInvalidateOnAnimation();
+    }
+
+    void pushMotion(float ax, float ay) {
+      float gain = sensitivity * 18f * density;
+      motionX = clamp(-ax * gain, -34f * density, 34f * density);
+      motionY = clamp(ay * gain, -52f * density, 52f * density);
+      lastMotionNs = System.nanoTime();
+      postInvalidateOnAnimation();
+    }
+
+    void pushTilt(float tx, float ty) {
+      float gain = sensitivity * 14f * density;
+      tiltX = clamp(tx * gain, -34f * density, 34f * density);
+      tiltY = clamp(-ty * gain, -52f * density, 52f * density);
+      lastTiltNs = System.nanoTime();
+      postInvalidateOnAnimation();
+    }
+
+    private static float clamp(float v, float min, float max) {
+      return Math.max(min, Math.min(max, v));
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+      super.onDraw(canvas);
+      long nowNs = System.nanoTime();
+      boolean motionFresh = (nowNs - lastMotionNs) < 500_000_000L;
+      boolean tiltFresh = (nowNs - lastTiltNs) < 500_000_000L;
+
+      motionX *= motionFresh ? 0.92f : 0.85f;
+      motionY *= motionFresh ? 0.92f : 0.85f;
+      tiltX *= tiltFresh ? 0.92f : 0.85f;
+      tiltY *= tiltFresh ? 0.92f : 0.85f;
+
+      float targetX = clamp(motionX + tiltX * 0.85f, -36f * density, 36f * density);
+      float targetY = clamp(motionY + tiltY * 0.85f, -54f * density, 54f * density);
+
+      curX += (targetX - curX) * 0.24f;
+      curY += (targetY - curY) * 0.24f;
+      if (Math.abs(curX) < 0.1f) curX = 0f;
+      if (Math.abs(curY) < 0.1f) curY = 0f;
+
+      int w = getWidth();
+      int h = getHeight();
+      if (w <= 0 || h <= 0) return;
+
+      float r = (dotSizeDp * density) * 0.5f;
+      float edgeMargin = 10f * density + r;
+      int alpha = Math.max(0, Math.min(255, Math.round(opacity * 255f)));
+      fillPaint.setAlpha(Math.round(Color.alpha(fillColor) * (alpha / 255f)));
+      strokePaint.setAlpha(Math.round(Color.alpha(borderColor) * (alpha / 255f)));
+
+      for (int row = 0; row < dotPairs; row++) {
+        float pct = dotPairs > 1 ? (0.14f + (row * 0.72f) / (dotPairs - 1)) : 0.5f;
+        float baseY = h * pct;
+        float scale = 0.88f + (row % 3) * 0.12f;
+        float dx = curX * scale;
+        float dy = curY * scale;
+
+        float leftX = edgeMargin + dx;
+        float rightX = (w - edgeMargin) + dx;
+        float cy = baseY + dy;
+
+        canvas.drawCircle(leftX, cy, r, fillPaint);
+        canvas.drawCircle(leftX, cy, r, strokePaint);
+        canvas.drawCircle(rightX, cy, r, fillPaint);
+        canvas.drawCircle(rightX, cy, r, strokePaint);
+      }
+
+      if (Math.abs(curX) > 0.1f || Math.abs(curY) > 0.1f || motionFresh || tiltFresh) {
+        postInvalidateOnAnimation();
+      }
+    }
   }
 }
 `;
@@ -1028,6 +1555,7 @@ function walk(dir) {
       const pkgMatch = orig.match(/^\s*package\s+([^;]+);/m);
       const pkgName = pkgMatch ? pkgMatch[1].trim() : 'com.weimian.companion';
       fs.writeFileSync(p, buildMainActivityJava(pkgName));
+      fs.writeFileSync(path.join(path.dirname(p), 'MotionCuesService.java'), buildMotionCuesServiceJava(pkgName));
     }
   }
 }

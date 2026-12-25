@@ -60,6 +60,13 @@ import { sounds } from './utils/audio';
 import { findMemeSticker } from './utils/memes';
 import { BootSplashOverlay } from './components/BootSplashOverlay';
 import { WorkbenchView } from './components/WorkbenchView';
+import {
+  MotionCuesConfig,
+  MotionCuesOverlay,
+  loadMotionCuesConfig,
+  saveMotionCuesConfig,
+  trySyncNativeMotionOverlay,
+} from './components/MotionCuesOverlay';
 import { dispatchBackStepOnly, installAppBackBridge, useBackHandler } from './utils/backNav';
 
 export default function App() {
@@ -141,6 +148,12 @@ export default function App() {
       return false;
     }
   });
+  const [motionCuesConfig, setMotionCuesConfig] = React.useState<MotionCuesConfig>(() => loadMotionCuesConfig());
+  const handleChangeMotionCuesConfig = React.useCallback((next: MotionCuesConfig) => {
+    setMotionCuesConfig(next);
+    saveMotionCuesConfig(next);
+    trySyncNativeMotionOverlay(next);
+  }, []);
   const toggleNovelReaderLocked = React.useCallback(() => {
     setNovelReaderLocked(prev => {
       const next = !prev;
@@ -4509,6 +4522,8 @@ export default function App() {
                 onSetBrowserOpen={setBrowserOpen}
                 browserLocked={browserLocked}
                 onToggleBrowserLocked={toggleBrowserLocked}
+                motionCuesConfig={motionCuesConfig}
+                onChangeMotionCuesConfig={handleChangeMotionCuesConfig}
               />
             </div>
           </div>
@@ -4620,6 +4635,7 @@ export default function App() {
         onComplete={() => setPreviewBootSplash(null)}
       />
     )}
+    <MotionCuesOverlay config={motionCuesConfig} />
     </>
   );
 }

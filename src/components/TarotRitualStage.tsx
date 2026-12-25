@@ -943,7 +943,6 @@ export const TarotRitualStage: React.FC<Props> = ({
           <Shuffle className="w-3 h-3" />
           <span>再洗一次</span>
         </button>
-        <span className="text-[10.5px] text-[#84735e]">点任意一张牌背落入当前牌位</span>
         <button
           type="button"
           onClick={onAutoDeal}

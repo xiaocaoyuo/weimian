@@ -72,7 +72,7 @@ export const AlbumView: React.FC<Props> = ({ character, messages, theme, onUploa
         {photoMessages.length === 0 ? (
           <div className="text-center py-16 text-xs text-slate-400 bg-white rounded-2xl border border-dashed border-slate-200 space-y-2">
             <ImageIcon className="w-8 h-8 mx-auto text-slate-300" />
-            <p>相册里还没有照片呢。在微信聊天中发张照片，就会自动收录在这里！</p>
+            <p>暂无照片</p>
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-2">

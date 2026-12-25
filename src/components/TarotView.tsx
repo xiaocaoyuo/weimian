@@ -1332,7 +1332,7 @@ export const TarotView: React.FC<Props> = ({
           <div className="space-y-2">
             {history.length === 0 ? (
               <div className="text-center py-14 text-[13px] text-[#7a6b57]">
-                暂无解读记录，完成一次抽牌与 AI 解析后会自动保存在这里。
+                暂无记录
               </div>
             ) : (
               history.map(rec => (

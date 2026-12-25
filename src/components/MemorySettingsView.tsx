@@ -333,26 +333,6 @@ export const MemorySettingsView: React.FC<Props> = ({
                   ))}
                 </div>
               </div>
-
-              {/* 四大遗忘机制说明 */}
-              <div className="grid grid-cols-2 gap-2 text-[10px] text-slate-600 leading-relaxed">
-                <div className="p-2 rounded-xl bg-white/65 border border-white">
-                  <span className="font-bold text-slate-800">痕迹衰退说：</span>
-                  不复习的记忆随时间先快后慢衰退，点击“强化复习”可成倍延长半衰期。
-                </div>
-                <div className="p-2 rounded-xl bg-white/65 border border-white">
-                  <span className="font-bold text-slate-800">干扰说：</span>
-                  自动屏蔽低留存冷门记忆与其它角色设定，防止新旧记忆前摄/倒摄干扰。
-                </div>
-                <div className="p-2 rounded-xl bg-white/65 border border-white">
-                  <span className="font-bold text-slate-800">提取失败说：</span>
-                  淡忘的记忆并未消失，只要聊天提及关键词“线索”即刻打破舌尖现象唤醒。
-                </div>
-                <div className="p-2 rounded-xl bg-white/65 border border-white">
-                  <span className="font-bold text-slate-800">突触优化：</span>
-                  大脑主动修剪冗余突触，重要约定可点“固化”永久铭记在海马体中。
-                </div>
-              </div>
             </>
           )}
         </div>

@@ -344,13 +344,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
               }}
               className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer disabled:opacity-50"
             >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 group-hover:text-purple-700">
                 <Download className="w-4 h-4 text-purple-600" />
                 {exporting ? '正在导出...' : '导出备份'}
               </div>
-              <p className="text-[10px] text-slate-500">
-                {selection.all ? '导出全部勾选数据' : '仅导出勾选模块'}
-              </p>
             </button>
 
             <input
@@ -365,13 +362,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
               onClick={() => fileInputRef.current?.click()}
               className="p-3 rounded-xl border border-slate-200 hover:border-purple-300 hover:bg-purple-50/40 text-left transition-all group cursor-pointer"
             >
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 mb-1 group-hover:text-purple-700">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 group-hover:text-purple-700">
                 <Upload className="w-4 h-4 text-purple-600" />
                 导入备份
               </div>
-              <p className="text-[10px] text-slate-500">
-                支持全量或局部导入
-              </p>
             </button>
           </div>
 

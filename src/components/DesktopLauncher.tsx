@@ -74,7 +74,7 @@ export const DesktopLauncher: React.FC<Props> = ({
               <span className="text-[10px] text-emerald-600 font-normal">在线中</span>
             </div>
             <div className="text-[11px] text-slate-500 truncate mt-0.5">
-              {character.greeting ? character.greeting : '（等待你点击微信开启聊天...）'}
+              {character.greeting ? character.greeting : '暂无消息'}
             </div>
           </div>
         </div>

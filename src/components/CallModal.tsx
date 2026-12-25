@@ -1370,8 +1370,8 @@ export const CallModal: React.FC<Props> = ({
             </div>
 
             <div className="px-3.5 py-2.5 rounded-2xl bg-white/10 border border-white/18 text-[11px] text-white/78 leading-relaxed">
-              当前等待铃声：{CALL_RINGTONE_LABELS[resolvedRingInfo.mode]}
-              {resolvedRingInfo.customName ? `（${resolvedRingInfo.customName}）` : ''} · 接通后自动停止，可在「人物角色卡」自由更换任意歌曲或本地音频
+              当前铃声：{CALL_RINGTONE_LABELS[resolvedRingInfo.mode]}
+              {resolvedRingInfo.customName ? `（${resolvedRingInfo.customName}）` : ''}
             </div>
 
             {/* 通话背景音乐 BGM */}

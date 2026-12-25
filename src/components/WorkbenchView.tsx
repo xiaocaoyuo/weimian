@@ -3,7 +3,7 @@ import { AppState, ThemeColors, WorkbenchItem } from '../types';
 import {
   ChevronLeft, Code2, Paintbrush, Play, Trash2, Check,
   Copy, Download, Plus, RotateCcw, Pin, MessageSquareQuote, X, PinOff,
-  Pencil, Bookmark, BookOpen, PenLine, Sparkles, Globe, GripVertical
+  Pencil, Bookmark, BookOpen, PenLine, Sparkles, Globe, Navigation2
 } from 'lucide-react';
 import {
   buildThemeFromPatch,
@@ -18,6 +18,8 @@ import { NovelReaderView } from './NovelReaderView';
 import { CoWriteNovelView } from './CoWriteNovelView';
 import { TarotView } from './TarotView';
 import { BrowserView } from './BrowserView';
+import { MotionCuesView } from './MotionCuesView';
+import { MotionCuesConfig, loadMotionCuesConfig, saveMotionCuesConfig, trySyncNativeMotionOverlay } from './MotionCuesOverlay';
 import { ExpandableTextarea } from './ExpandableTextarea';
 
 interface Props {
@@ -49,6 +51,8 @@ interface Props {
   onSetBrowserOpen?: (open: boolean) => void;
   browserLocked?: boolean;
   onToggleBrowserLocked?: () => void;
+  motionCuesConfig?: MotionCuesConfig;
+  onChangeMotionCuesConfig?: (next: MotionCuesConfig) => void;
 }
 
 export const WorkbenchView: React.FC<Props> = ({
@@ -80,6 +84,8 @@ export const WorkbenchView: React.FC<Props> = ({
   onSetBrowserOpen,
   browserLocked: controlledBrowserLocked,
   onToggleBrowserLocked,
+  motionCuesConfig: controlledMotionCuesConfig,
+  onChangeMotionCuesConfig,
 }) => {
   const items = state.workbenchItems || [];
   const pinnedWidgetId = state.pinnedWidgetId || '';
@@ -100,9 +106,22 @@ export const WorkbenchView: React.FC<Props> = ({
   const [localTarotLocked, setLocalTarotLocked] = React.useState(false);
   const [localBrowserOpen, setLocalBrowserOpen] = React.useState(false);
   const [localBrowserLocked, setLocalBrowserLocked] = React.useState(false);
+  const [motionCuesOpen, setMotionCuesOpen] = React.useState(false);
+  const [localMotionCuesConfig, setLocalMotionCuesConfig] = React.useState<MotionCuesConfig>(() => loadMotionCuesConfig());
+
+  const motionCuesConfig = controlledMotionCuesConfig ?? localMotionCuesConfig;
+  const handleChangeMotionCuesConfig = (next: MotionCuesConfig) => {
+    if (onChangeMotionCuesConfig) {
+      onChangeMotionCuesConfig(next);
+    } else {
+      setLocalMotionCuesConfig(next);
+      saveMotionCuesConfig(next);
+      trySyncNativeMotionOverlay(next);
+    }
+  };
 
   const TOOL_ORDER_KEY = 'weimian_library_tool_order_v1';
-  const DEFAULT_TOOL_ORDER = ['novel', 'cowrite', 'tarot', 'browser'] as const;
+  const DEFAULT_TOOL_ORDER = ['novel', 'cowrite', 'tarot', 'browser', 'motion_cues'] as const;
   type BuiltinToolId = (typeof DEFAULT_TOOL_ORDER)[number];
 
   const [toolOrder, setToolOrder] = React.useState<BuiltinToolId[]>(() => {
@@ -269,19 +288,6 @@ export const WorkbenchView: React.FC<Props> = ({
     toolStartPtrRef.current = { x: e.clientX, y: e.clientY };
     toolDidDragRef.current = false;
     clearToolDragTimer();
-
-    const isHandle = Boolean((e.target as HTMLElement | null)?.closest('[data-tool-drag-handle="true"]'));
-    if (isHandle) {
-      e.preventDefault();
-      e.stopPropagation();
-      startToolDragNow(toolId);
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      return;
-    }
 
     const pointerId = e.pointerId;
     const targetEl = e.currentTarget;
@@ -576,6 +582,17 @@ export const WorkbenchView: React.FC<Props> = ({
     );
   }
 
+  if (motionCuesOpen) {
+    return (
+      <MotionCuesView
+        isActive={isDrawerOpen}
+        config={motionCuesConfig}
+        onChangeConfig={handleChangeMotionCuesConfig}
+        onClose={() => setMotionCuesOpen(false)}
+      />
+    );
+  }
+
   const drawerRadius = drawerStyle.config.radiusPx ?? 24;
 
   return (
@@ -825,12 +842,19 @@ export const WorkbenchView: React.FC<Props> = ({
                           icon: <Sparkles className="w-5 h-5" />,
                           onOpen: () => setTarotOpen(true),
                         }
-                      : {
-                          title: 'API快捷查询',
-                          actionLabel: '打开',
-                          icon: <Globe className="w-5 h-5" />,
-                          onOpen: () => setBrowserOpen(true),
-                        };
+                      : toolId === 'browser'
+                        ? {
+                            title: 'API快捷查询',
+                            actionLabel: '打开',
+                            icon: <Globe className="w-5 h-5" />,
+                            onOpen: () => setBrowserOpen(true),
+                          }
+                        : {
+                            title: '防晕车',
+                            actionLabel: motionCuesConfig.enabled ? '已开' : '打开',
+                            icon: <Navigation2 className="w-5 h-5" />,
+                            onOpen: () => setMotionCuesOpen(true),
+                          };
 
               return (
                 <div
@@ -856,15 +880,7 @@ export const WorkbenchView: React.FC<Props> = ({
                     touchAction: isDraggingThis ? 'none' : 'pan-y',
                   }}
                 >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <div
-                      data-tool-drag-handle="true"
-                      className="w-6 h-10 -ml-1 flex items-center justify-center opacity-45 hover:opacity-80 cursor-grab active:cursor-grabbing shrink-0"
-                      style={{ touchAction: 'none' }}
-                      aria-label="拖动排序"
-                    >
-                      <GripVertical className="w-4 h-4" />
-                    </div>
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
                       {toolConfig.icon}
                     </div>
