@@ -15,7 +15,7 @@ import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceCon
 import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
-  stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese,
+  stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese, assignBubbleTranslations,
   detectUserImageRequest, buildLocalImagePromptFromTopic, draftImagePromptFromChat, generateImageFromConfig,
   sanitizeLeakedPromptTags, searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, resolveDestinationCandidates, formatAmapDistance, AmapPlaceResult,
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
@@ -555,21 +555,8 @@ export const ChatScreen: React.FC<Props> = ({
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, character);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
-          const transLines = translation
-            ? translation
-                .split(/\n+/)
-                .map(s => s.trim())
-                .filter(Boolean)
-            : [];
-          const matchByLine = segments.length > 1 && transLines.length === segments.length;
+          const bubbleTranslations = assignBubbleTranslations(segments, translation);
           segments.forEach((seg, segIdx) => {
-            const segTranslation = translation
-              ? matchByLine
-                ? transLines[segIdx]
-                : segIdx === 0
-                  ? translation
-                  : undefined
-              : undefined;
             msgs.push({
               id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
               characterId: character.id,
@@ -577,7 +564,7 @@ export const ChatScreen: React.FC<Props> = ({
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
-              translatedContent: segTranslation,
+              translatedContent: bubbleTranslations[segIdx],
               showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
@@ -5348,7 +5335,7 @@ export const ChatScreen: React.FC<Props> = ({
 
               {!isMenuSystem &&
                 (menuMsg.type === 'text' || menuMsg.type === 'voice') &&
-                isTranslatableForeignText(cleanMenuText, character.voiceLanguage) && (
+                (Boolean(menuMsg.translatedContent) || isTranslatableForeignText(cleanMenuText, character.voiceLanguage)) && (
                   <button
                     type="button"
                     onClick={e => {

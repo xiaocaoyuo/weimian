@@ -901,8 +901,63 @@ export function extractAndStripPromptTags(
   return { text: cleaned, thoughts, quickOptions, catNotes };
 }
 
-export function sanitizeLeakedPromptTags(raw: string, stripThought: boolean = true): string {
-  return extractAndStripPromptTags(raw, { stripThought }).text;
+function extractBalancedTransBlocks(input: string): {
+  text: string;
+  parts: string[];
+  rawBlocks: string[];
+} {
+  const parts: string[] = [];
+  const rawBlocks: string[] = [];
+  let s = input;
+
+  s = s.replace(/<\s*TRANS\s*>([\s\S]*?)<\/\s*TRANS\s*>/gi, (full, inner) => {
+    const val = String(inner || '').trim();
+    if (val) parts.push(val);
+    rawBlocks.push(full);
+    return '';
+  });
+
+  const startRe = /([\[【])\s*TRANS\s*[:：]\s*/i;
+  let guard = 0;
+  while (guard++ < 12) {
+    const m = startRe.exec(s);
+    if (!m) break;
+    const openChar = m[1];
+    const closeChar = openChar === '【' ? '】' : ']';
+    const contentStart = m.index + m[0].length;
+    let depth = 1;
+    let cursor = contentStart;
+    while (cursor < s.length && depth > 0) {
+      const ch = s[cursor];
+      if (ch === openChar) depth += 1;
+      else if (ch === closeChar) depth -= 1;
+      if (depth === 0) break;
+      cursor += 1;
+    }
+    if (depth === 0) {
+      const val = s.slice(contentStart, cursor).trim();
+      if (val) parts.push(val);
+      rawBlocks.push(s.slice(m.index, cursor + 1));
+      s = s.slice(0, m.index) + s.slice(cursor + 1);
+    } else {
+      const val = s.slice(contentStart).trim();
+      if (val) parts.push(val);
+      rawBlocks.push(s.slice(m.index));
+      s = s.slice(0, m.index);
+      break;
+    }
+  }
+
+  return { text: s.replace(/\n{3,}/g, '\n\n').trim(), parts, rawBlocks };
+}
+
+export function sanitizeLeakedPromptTags(
+  raw: string,
+  stripThought: boolean = true,
+  keepTrans: boolean = false
+): string {
+  const base = extractAndStripPromptTags(raw, { stripThought }).text;
+  return keepTrans ? base : extractBalancedTransBlocks(base).text;
 }
 
 export function stripAccidentalCodeLeakage(raw: string, allowCode: boolean): string {
@@ -1360,7 +1415,7 @@ export function buildPromptContext(
         .replace(/```[\s\S]*?```/g, '[分享了一段代码/主题]')
         .replace(/```[\s\S]*$/g, '')
         .replace(/\[\/?VOICE(?::[^\]]*)?\]/gi, '')
-        .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT|AMAP_POI|AMAP_ROUTE|WEATHER):[^\]]*\]/gi, '')
+        .replace(/\[(?:RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT|AMAP_POI|AMAP_ROUTE|WEATHER|TRANS|PLAY_MUSIC|NEXT_MUSIC):[^\]]*\]/gi, '')
         .replace(/\[SING[\s\S]*?\[\/SING\]/gi, '')
         .replace(/\[POKE\]/gi, '')
         .trim();
@@ -1579,17 +1634,11 @@ export function buildPromptContext(
         '- 替换/预约下一首：[NEXT_MUSIC:歌名|歌手]',
     });
   }
-  const nonZhVoiceLang = Boolean(
-    activeChar.voiceLanguage && activeChar.voiceLanguage !== 'auto' && activeChar.voiceLanguage !== 'zh-CN'
-  );
-  const userAsksForeignLang = /(用英文|用英语|用日文|用日语|用韩文|用韩语|用法语|用粤语|说英文|说英语|说日语|说日文|说韩语|english|japanese|korean)/i.test(
-    latestUserText
-  );
-  if (purpose === 'chat' && (nonZhVoiceLang || userAsksForeignLang)) {
+  if (purpose === 'chat') {
     postHistoryMsgs.push({
       role: 'system',
       content:
-        '【内置隐藏翻译静默标签】若本次回复正文包含非简体中文句子（外语、粤语、方言等），请在整条回复最末尾静默附带标签：[TRANS:自然流畅的简体中文翻译]（如果正文有换行分段，翻译内尽量保持相同换行）。正文里绝对不要自己写中文翻译，也不要提及 [TRANS] 标签。',
+        '【内置隐藏翻译】若本次回复正文包含任何非简体中文内容（外语、粤语、繁体、方言等），必须在整条回复最末尾静默附带：[TRANS:对应的自然简体中文翻译]（若正文分多行发送，请在标签内用 || 或换行对应分隔每一段）。若全文都是纯简体中文则不要输出 [TRANS]。正文里不要写翻译，也不要提及此标签。',
     });
   }
 
@@ -3185,7 +3234,9 @@ export async function testApiConnection(
  */
 export function stripBracketedDescriptions(raw: string): string {
   if (!raw) return '';
-  const cleaned = raw
+  // 先暂存 [TRANS:...]/【TRANS:...】/<TRANS>...</TRANS>，避免误删译文里的中文括号或动作词
+  const stashed = extractBalancedTransBlocks(raw);
+  const cleaned = stashed.text
     .replace(/（[^）\n]{1,180}）/g, '')
     .replace(/【(?![^】\n]*(?:拍一拍|VOICE|语音|IMAGE|图片|生图|TRANS|翻译|PLAY_MUSIC|NEXT_MUSIC))[^】\n]{1,160}】/gi, '')
     .replace(/\([^()\n]*[\u4e00-\u9fa5][^()\n]*\)/g, '')
@@ -3197,7 +3248,8 @@ export function stripBracketedDescriptions(raw: string): string {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return cleaned;
+  if (stashed.rawBlocks.length === 0) return cleaned;
+  return [cleaned, ...stashed.rawBlocks].filter(Boolean).join('\n').trim();
 }
 
 /**
@@ -3239,7 +3291,7 @@ export interface CharacterRichAction {
  * 解析角色回复中的主动动作标签：[VOICE]、[POKE]、[MOMENT:...]、[IMAGE:...]、[AMAP_POI:...]、[AMAP_ROUTE:...]、[MEME:...]、[RED_PACKET:...]、[TRANSFER:...]、[SING:...]
  */
 export function parseCharacterRichActions(rawText: string): CharacterRichAction {
-  let text = sanitizeLeakedPromptTags((rawText || '').trim(), true);
+  let text = sanitizeLeakedPromptTags((rawText || '').trim(), true, true);
   let isVoice = false;
 
   // 全局识别各种 [VOICE] / [VOICE:...] / (voice) / voice: 泄漏形式，绝不让 "voice" 原文混入聊天气泡
@@ -3461,28 +3513,12 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
   }
   text = text.replace(/\[WEATHER:\s*[^\]]*\]/gi, '').trim();
 
-  // 解析 [TRANS:...] 内置隐藏翻译标签（支持半角/全角与末尾未闭合）
-  let translation: string | undefined;
-  const transParts: string[] = [];
-  text = text.replace(/\[\s*TRANS\s*[:：]\s*([\s\S]*?)\]/gi, (_full, inner) => {
-    const val = String(inner || '').trim();
-    if (val) transParts.push(val);
-    return '';
-  });
-  text = text.replace(/【\s*TRANS\s*[:：]\s*([\s\S]*?)】/gi, (_full, inner) => {
-    const val = String(inner || '').trim();
-    if (val) transParts.push(val);
-    return '';
-  });
-  const unclosedTransMatch = text.match(/[\[【]\s*TRANS\s*[:：]\s*([\s\S]+)$/i);
-  if (unclosedTransMatch) {
-    const val = (unclosedTransMatch[1] || '').trim();
-    if (val) transParts.push(val);
-    text = text.slice(0, unclosedTransMatch.index).trim();
-  }
-  if (transParts.length > 0) {
-    translation = transParts.join('\n').trim() || undefined;
-  }
+  // 解析 [TRANS:...] / 【TRANS:...】 / <TRANS>...</TRANS> 内置隐藏翻译标签（支持嵌套括号与末尾未闭合）
+  const transExtracted = extractBalancedTransBlocks(text);
+  text = transExtracted.text;
+  const translation = transExtracted.parts.length > 0
+    ? transExtracted.parts.join('\n').trim() || undefined
+    : undefined;
 
   // 解析 [PLAY_MUSIC:歌名|歌手] 与 [NEXT_MUSIC:歌名|歌手]
   const parseMusicTagVal = (raw: string): { title: string; artist?: string } | undefined => {
@@ -5185,7 +5221,7 @@ export function isTranslatableForeignText(
   }
 
   // 粤语高频方言字符 & 常见繁体字
-  if (/[嘅咗啲唔咩嘢喺冇係佢哋咁嗰睇傾搵啱俾邊個點解仲未邊度邊位靚仔靚女]/.test(text)) {
+  if (/[嘅咗啲唔咩嘢喺冇係佢哋咁嗰睇傾搵啱俾邊個點解仲未邊度邊位靚仔靚女這們來為說時個過會學實開關電聽話體對機業種經進當問間書長車東門風馬鳥魚黃龍齊國圖園寶導層師廣應懷戀愛戰數斷無樂氣決淺準溫產發盡眾禮總網線練結緊聯處術裝見覺觀記語讀讓負財貴贈轉輕較達遠還適選醫錢鏡閃閉雙離靜響頭飯飲館驗謝幫]/.test(text)) {
     return true;
   }
 
@@ -5199,45 +5235,54 @@ export function isTranslatableForeignText(
 }
 
 /**
- * 将非中文/外语/粤语消息翻译为自然简体中文（优先已配置对话 LLM，其次服务端免费翻译代理）
+ * 将角色单次回复附带的隐藏翻译分配给各个拆分气泡，确保任一气泡点击翻译都不再二次调用 API
+ */
+export function assignBubbleTranslations(
+  segments: string[],
+  translation?: string
+): Array<string | undefined> {
+  if (!segments.length) return [];
+  const raw = (translation || '').trim();
+  if (!raw) return segments.map(() => undefined);
+
+  const transLines = raw
+    .split(/\n+|\s*\|\|\s*/)
+    .map(s => s.trim())
+    .filter(Boolean);
+  const merged = transLines.join('\n');
+  if (!merged) return segments.map(() => undefined);
+  if (segments.length === 1) return [merged];
+  if (transLines.length === segments.length) return transLines;
+
+  const foreignIndices: number[] = [];
+  segments.forEach((seg, idx) => {
+    if (isTranslatableForeignText(seg)) foreignIndices.push(idx);
+  });
+  if (foreignIndices.length > 0 && transLines.length === foreignIndices.length) {
+    const out: Array<string | undefined> = segments.map(() => undefined);
+    foreignIndices.forEach((segIdx, k) => {
+      out[segIdx] = transLines[k];
+    });
+    return out;
+  }
+
+  if (foreignIndices.length > 0) {
+    const foreignSet = new Set(foreignIndices);
+    return segments.map((_seg, idx) => (foreignSet.has(idx) ? merged : undefined));
+  }
+  return segments.map((_seg, idx) => (idx === 0 ? merged : undefined));
+}
+
+/**
+ * 兜底翻译（仅用于旧消息无内置译文时走服务端免费翻译代理，绝不再二次调用用户的对话 API）
  */
 export async function translateMessageToChinese(
-  state: AppState,
+  _state: AppState,
   rawText: string,
   charLang?: CharacterCard['voiceLanguage']
 ): Promise<string> {
   const clean = (rawText || '').trim();
   if (!clean) return '';
-
-  if (state.apiConfig.mode === 'api' && state.apiConfig.chatEndpoint) {
-    try {
-      const langHint = charLang && charLang !== 'auto' ? `（源语言提示：${charLang}）` : '';
-      const translated = await performLlmRequest(
-        state.apiConfig.chatEndpoint,
-        state.apiConfig.apiType || 'openai',
-        state.apiConfig.modelName,
-        state.apiConfig.apiKey,
-        [
-          {
-            role: 'system',
-            content:
-              '你是一位精通多语种及粤语口语的实时对话翻译助手。请将用户的消息准确、自然地翻译成简体中文。保留原有的语气词和情绪，只输出翻译后的纯简体中文结果，禁止输出任何前缀、引号或额外解释。',
-          },
-          {
-            role: 'user',
-            content: `请将下面这句话翻译成自然简体中文${langHint}：\n${clean}`,
-          },
-        ],
-        { temperature: 0.2, maxTokens: 400, stripThoughtTags: true },
-        14000
-      );
-      if (translated.trim()) {
-        return translated.replace(/^["'「]+|["'」]+$/g, '').trim();
-      }
-    } catch {
-      // Fallback to server translation proxy
-    }
-  }
 
   try {
     const res = await fetch('/api/translate', {
@@ -5253,5 +5298,5 @@ export async function translateMessageToChinese(
     // ignore network fallback error
   }
 
-  return '（暂时无法连接翻译服务，请检查网络或配置对话 API 后重试）';
+  return '暂无内置译文';
 }

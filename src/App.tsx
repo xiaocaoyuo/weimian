@@ -36,6 +36,7 @@ import {
   sendChatMessage,
   splitReplyIntoBubbles,
   stripBracketedDescriptions,
+  assignBubbleTranslations,
 } from './utils/ai';
 import { extractWorkbenchArtifacts } from './utils/workbench';
 import { isNaiConfigured } from './utils/nai';
@@ -1023,21 +1024,8 @@ export default function App() {
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, targetChar);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
-          const transLines = translation
-            ? translation
-                .split(/\n+/)
-                .map(s => s.trim())
-                .filter(Boolean)
-            : [];
-          const matchByLine = segments.length > 1 && transLines.length === segments.length;
+          const bubbleTranslations = assignBubbleTranslations(segments, translation);
           segments.forEach((seg, segIdx) => {
-            const segTranslation = translation
-              ? matchByLine
-                ? transLines[segIdx]
-                : segIdx === 0
-                  ? translation
-                  : undefined
-              : undefined;
             msgs.push({
               id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
               characterId: targetChar.id,
@@ -1045,7 +1033,7 @@ export default function App() {
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
-              translatedContent: segTranslation,
+              translatedContent: bubbleTranslations[segIdx],
               showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,

@@ -14,7 +14,7 @@ import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceCon
 import {
   detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   pickGroupResponders, generateGroupMemberReply, sendChatMessage, stripBracketedDescriptions,
-  isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags,
+  isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags, assignBubbleTranslations,
   searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, resolveDestinationCandidates, formatAmapDistance, AmapPlaceResult,
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
   splitReplyIntoBubbles, openAmapApp
@@ -456,21 +456,8 @@ export const GroupChatScreen: React.FC<Props> = ({
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, member);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
-          const transLines = translation
-            ? translation
-                .split(/\n+/)
-                .map(s => s.trim())
-                .filter(Boolean)
-            : [];
-          const matchByLine = segments.length > 1 && transLines.length === segments.length;
+          const bubbleTranslations = assignBubbleTranslations(segments, translation);
           segments.forEach((seg, segIdx) => {
-            const segTranslation = translation
-              ? matchByLine
-                ? transLines[segIdx]
-                : segIdx === 0
-                  ? translation
-                  : undefined
-              : undefined;
             msgs.push({
               id: `${prefix}${now}_${segIdx}_${Math.random().toString(36).slice(2, 6)}`,
               ...senderMeta,
@@ -478,7 +465,7 @@ export const GroupChatScreen: React.FC<Props> = ({
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
-              translatedContent: segTranslation,
+              translatedContent: bubbleTranslations[segIdx],
               showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
@@ -4069,7 +4056,7 @@ export const GroupChatScreen: React.FC<Props> = ({
 
               {!isMenuSystem &&
                 (menuMsg.type === 'text' || menuMsg.type === 'voice') &&
-                isTranslatableForeignText(cleanMenuText, senderChar?.voiceLanguage) && (
+                (Boolean(menuMsg.translatedContent) || isTranslatableForeignText(cleanMenuText, senderChar?.voiceLanguage)) && (
                   <button
                     type="button"
                     onClick={e => {
