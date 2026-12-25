@@ -149,10 +149,20 @@ export default function App() {
     }
   });
   const [motionCuesConfig, setMotionCuesConfig] = React.useState<MotionCuesConfig>(() => loadMotionCuesConfig());
+  const motionCuesConfigRef = React.useRef<MotionCuesConfig>(motionCuesConfig);
+  motionCuesConfigRef.current = motionCuesConfig;
   const handleChangeMotionCuesConfig = React.useCallback((next: MotionCuesConfig) => {
+    const wasEnabled = motionCuesConfigRef.current.enabled;
+    motionCuesConfigRef.current = next;
     setMotionCuesConfig(next);
     saveMotionCuesConfig(next);
-    trySyncNativeMotionOverlay(next);
+    const requestPerm = !wasEnabled && next.enabled;
+    trySyncNativeMotionOverlay(next, requestPerm);
+  }, []);
+  React.useEffect(() => {
+    if (motionCuesConfigRef.current.enabled) {
+      trySyncNativeMotionOverlay(motionCuesConfigRef.current, false);
+    }
   }, []);
   const toggleNovelReaderLocked = React.useCallback(() => {
     setNovelReaderLocked(prev => {

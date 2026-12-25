@@ -75,6 +75,7 @@ type MotionShellBridgeWindow = Window & {
   };
   WeimianNativeFiles?: {
     setMotionCuesOverlay?: (enabled: boolean, cfgJson: string) => void;
+    updateMotionCuesOverlay?: (cfgJson: string) => void;
     isMotionCuesOverlaySupported?: () => boolean;
     hasMotionCuesOverlayPermission?: () => boolean;
     isMotionCuesOverlayRunning?: () => boolean;
@@ -98,14 +99,34 @@ export function isNativeMotionOverlayActive(): boolean {
   return false;
 }
 
-export function trySyncNativeMotionOverlay(cfg: MotionCuesConfig): boolean {
+export function trySyncNativeMotionOverlay(cfg: MotionCuesConfig, requestPerm = false): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as MotionShellBridgeWindow;
   const payload = JSON.stringify(cfg);
   try {
-    if (typeof w.WeimianNativeFiles?.setMotionCuesOverlay === 'function') {
-      w.WeimianNativeFiles.setMotionCuesOverlay(cfg.enabled, payload);
-      return true;
+    const nf = w.WeimianNativeFiles;
+    if (nf && (typeof nf.setMotionCuesOverlay === 'function' || typeof nf.updateMotionCuesOverlay === 'function')) {
+      if (!cfg.enabled) {
+        if (typeof nf.setMotionCuesOverlay === 'function' && (requestPerm || isNativeMotionOverlayActive())) {
+          nf.setMotionCuesOverlay(false, payload);
+        }
+        return true;
+      }
+      if (!requestPerm) {
+        const hasPerm =
+          typeof nf.hasMotionCuesOverlayPermission === 'function'
+            ? Boolean(nf.hasMotionCuesOverlayPermission())
+            : true;
+        if (!hasPerm) return false;
+        if (typeof nf.updateMotionCuesOverlay === 'function') {
+          nf.updateMotionCuesOverlay(payload);
+          return true;
+        }
+      }
+      if (typeof nf.setMotionCuesOverlay === 'function') {
+        nf.setMotionCuesOverlay(true, payload);
+        return true;
+      }
     }
     if (cfg.enabled && typeof w.AndroidBridge?.startMotionCuesOverlay === 'function') {
       w.AndroidBridge.startMotionCuesOverlay(payload);

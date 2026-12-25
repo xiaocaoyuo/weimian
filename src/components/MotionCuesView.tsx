@@ -71,7 +71,6 @@ export const MotionCuesView: React.FC<Props> = ({
   const update = (partial: Partial<MotionCuesConfig>) => {
     const next = { ...config, ...partial };
     onChangeConfig(next);
-    trySyncNativeMotionOverlay(next);
   };
 
   const handleToggleEnabled = async () => {
@@ -107,7 +106,7 @@ export const MotionCuesView: React.FC<Props> = ({
       onChangeConfig(nextCfg);
     }
 
-    if (trySyncNativeMotionOverlay(nextCfg)) {
+    if (trySyncNativeMotionOverlay(nextCfg, true)) {
       return;
     }
 

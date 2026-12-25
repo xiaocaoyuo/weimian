@@ -218,13 +218,26 @@ public class MainActivity extends BridgeActivity {
       pendingMotionOverlayCfgJson = null;
       if (canDrawMotionOverlay()) {
         startOrUpdateMotionService(cfg != null ? cfg : "{}");
-        notifyMotionOverlayStateJs(true);
+        notifyMotionOverlayStateAfterDelay(250L);
       } else {
         notifyMotionOverlayStateJs(MotionCuesService.isRunning);
       }
     } else {
       notifyMotionOverlayStateJs(MotionCuesService.isRunning);
     }
+  }
+
+  private void notifyMotionOverlayStateAfterDelay(long delayMs) {
+    runOnUiThread(() -> {
+      try {
+        if (getBridge() != null && getBridge().getWebView() != null) {
+          getBridge().getWebView().postDelayed(
+              () -> notifyMotionOverlayStateJs(MotionCuesService.isRunning),
+              delayMs
+          );
+        }
+      } catch (Throwable ignored) {}
+    });
   }
 
   private boolean canDrawMotionOverlay() {
@@ -242,7 +255,11 @@ public class MainActivity extends BridgeActivity {
       intent.setAction(MotionCuesService.ACTION_START_OR_UPDATE);
       intent.putExtra(MotionCuesService.EXTRA_CONFIG_JSON, cfgJson != null ? cfgJson : "{}");
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-        startForegroundService(intent);
+        try {
+          startForegroundService(intent);
+        } catch (Throwable fgsErr) {
+          startService(intent);
+        }
       } else {
         startService(intent);
       }
@@ -1122,6 +1139,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     @JavascriptInterface
+    public void updateMotionCuesOverlay(String cfgJson) {
+      // 仅在已有权限且服务应运行时静默更新参数，拖动滑块绝不跳出到系统设置页
+      if (canDrawMotionOverlay()) {
+        startOrUpdateMotionService(cfgJson);
+        notifyMotionOverlayStateAfterDelay(250L);
+      } else {
+        notifyMotionOverlayStateJs(false);
+      }
+    }
+
+    @JavascriptInterface
     public void setMotionCuesOverlay(boolean enabled, String cfgJson) {
       if (!enabled) {
         pendingMotionOverlayAfterPerm = false;
@@ -1132,7 +1160,7 @@ public class MainActivity extends BridgeActivity {
       }
       if (canDrawMotionOverlay()) {
         startOrUpdateMotionService(cfgJson);
-        notifyMotionOverlayStateJs(true);
+        notifyMotionOverlayStateAfterDelay(250L);
       } else {
         requestMotionOverlayPermission(cfgJson);
       }
@@ -1153,21 +1181,30 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.Sensor;
 import android.hardware.SensorEvent;
 import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
+import android.hardware.input.InputManager;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.WindowMetrics;
+import java.util.ArrayList;
+import java.util.List;
 import org.json.JSONObject;
 
 public class MotionCuesService extends Service implements SensorEventListener {
@@ -1180,11 +1217,27 @@ public class MotionCuesService extends Service implements SensorEventListener {
   public static volatile boolean isRunning = false;
 
   private WindowManager windowManager;
-  private MotionDotsView overlayView;
   private SensorManager sensorManager;
   private Sensor linearAccelSensor;
   private Sensor accelSensor;
   private boolean sensorsRegistered = false;
+  private float density = 2.5f;
+
+  private final Handler mainHandler = new Handler(Looper.getMainLooper());
+  private boolean frameScheduled = false;
+
+  private final List<SingleDotView> dotViews = new ArrayList<>();
+  private final List<WindowManager.LayoutParams> dotParams = new ArrayList<>();
+  private final List<Integer> lastDotX = new ArrayList<>();
+  private final List<Integer> lastDotY = new ArrayList<>();
+
+  private float dotSizeDp = 9f;
+  private int dotPairs = 6;
+  private float opacity = 0.72f;
+  private float sensitivity = 1.0f;
+  private int fillColor = Color.rgb(17, 24, 39);
+  private int borderColor = Color.rgb(255, 255, 255);
+  private String currentTheme = "classic";
 
   private float gravX = 0f;
   private float gravY = 0f;
@@ -1192,6 +1245,49 @@ public class MotionCuesService extends Service implements SensorEventListener {
   private float tiltBaseX = 0f;
   private float tiltBaseY = 0f;
   private boolean tiltInit = false;
+
+  private float motionX = 0f;
+  private float motionY = 0f;
+  private float tiltX = 0f;
+  private float tiltY = 0f;
+  private float curX = 0f;
+  private float curY = 0f;
+  private long lastMotionNs = 0L;
+  private long lastTiltNs = 0L;
+
+  private int screenW = 1080;
+  private int screenH = 2400;
+
+  private final Runnable frameRunnable = new Runnable() {
+    @Override
+    public void run() {
+      frameScheduled = false;
+      if (!isRunning || dotViews.isEmpty()) return;
+
+      long nowNs = System.nanoTime();
+      boolean motionFresh = (nowNs - lastMotionNs) < 500_000_000L;
+      boolean tiltFresh = (nowNs - lastTiltNs) < 500_000_000L;
+
+      motionX *= motionFresh ? 0.90f : 0.80f;
+      motionY *= motionFresh ? 0.90f : 0.80f;
+      tiltX *= tiltFresh ? 0.90f : 0.80f;
+      tiltY *= tiltFresh ? 0.90f : 0.80f;
+
+      float targetX = clamp(motionX + tiltX * 0.85f, -30f * density, 30f * density);
+      float targetY = clamp(motionY + tiltY * 0.85f, -46f * density, 46f * density);
+
+      curX += (targetX - curX) * 0.26f;
+      curY += (targetY - curY) * 0.26f;
+      if (Math.abs(curX) < 0.25f) curX = 0f;
+      if (Math.abs(curY) < 0.25f) curY = 0f;
+
+      updateDotPositions();
+
+      if (Math.abs(curX) > 0.25f || Math.abs(curY) > 0.25f || motionFresh || tiltFresh) {
+        scheduleFrame();
+      }
+    }
+  };
 
   @Override
   public IBinder onBind(Intent intent) {
@@ -1203,9 +1299,118 @@ public class MotionCuesService extends Service implements SensorEventListener {
     super.onCreate();
     windowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
     sensorManager = (SensorManager) getSystemService(Context.SENSOR_SERVICE);
+    DisplayMetrics dm = getResources().getDisplayMetrics();
+    density = dm.density > 0f ? dm.density : 2.5f;
+    refreshScreenSize();
     if (sensorManager != null) {
       linearAccelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION);
       accelSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ACCELEROMETER);
+    }
+  }
+
+  @Override
+  public void onConfigurationChanged(Configuration newConfig) {
+    super.onConfigurationChanged(newConfig);
+    DisplayMetrics dm = getResources().getDisplayMetrics();
+    if (dm.density > 0f) density = dm.density;
+    refreshScreenSize();
+    updateDotPositions();
+  }
+
+  private void refreshScreenSize() {
+    try {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && windowManager != null) {
+        WindowMetrics metrics = windowManager.getMaximumWindowMetrics();
+        Rect bounds = metrics.getBounds();
+        if (bounds.width() > 0 && bounds.height() > 0) {
+          screenW = bounds.width();
+          screenH = bounds.height();
+          return;
+        }
+      }
+    } catch (Throwable ignored) {}
+    DisplayMetrics dm = getResources().getDisplayMetrics();
+    if (dm.widthPixels > 0) screenW = dm.widthPixels;
+    if (dm.heightPixels > 0) screenH = dm.heightPixels;
+  }
+
+  private float resolveSafeWindowAlpha() {
+    float maxSafe = 0.78f;
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      try {
+        InputManager im = (InputManager) getSystemService(Context.INPUT_SERVICE);
+        if (im != null) {
+          float sysMax = im.getMaximumObscuringOpacityForTouch();
+          if (sysMax > 0.1f && sysMax <= 1.0f) {
+            maxSafe = Math.min(maxSafe, Math.max(0.2f, sysMax - 0.04f));
+          }
+        }
+      } catch (Throwable ignored) {}
+    }
+    return clamp(opacity, 0.2f, maxSafe);
+  }
+
+  private void applyPalette(String theme) {
+    currentTheme = theme != null ? theme : "classic";
+    if ("mist".equals(currentTheme)) {
+      fillColor = Color.rgb(148, 163, 184);
+      borderColor = Color.rgb(255, 255, 255);
+    } else if ("amber".equals(currentTheme)) {
+      fillColor = Color.rgb(245, 158, 11);
+      borderColor = Color.rgb(255, 251, 235);
+    } else if ("sky".equals(currentTheme)) {
+      fillColor = Color.rgb(14, 165, 233);
+      borderColor = Color.rgb(240, 249, 255);
+    } else {
+      fillColor = Color.rgb(17, 24, 39);
+      borderColor = Color.rgb(255, 255, 255);
+    }
+  }
+
+  private void applyConfigJson(String json) {
+    boolean needRebuild = false;
+    try {
+      JSONObject obj = new JSONObject(json);
+      if (obj.has("dotSize")) {
+        float nextSize = clamp((float) obj.optDouble("dotSize", 9.0), 6f, 14f);
+        if (Math.abs(nextSize - dotSizeDp) > 0.1f) {
+          dotSizeDp = nextSize;
+          needRebuild = true;
+        }
+      }
+      if (obj.has("dotPairs")) {
+        int p = obj.optInt("dotPairs", 6);
+        int nextPairs = (p == 4 || p == 6 || p == 8) ? p : 6;
+        if (nextPairs != dotPairs) {
+          dotPairs = nextPairs;
+          needRebuild = true;
+        }
+      }
+      if (obj.has("opacity")) {
+        opacity = clamp((float) obj.optDouble("opacity", 0.78), 0.3f, 1f);
+      }
+      if (obj.has("sensitivity")) {
+        sensitivity = clamp((float) obj.optDouble("sensitivity", 1.0), 0.4f, 2.0f);
+      }
+      if (obj.has("theme")) {
+        applyPalette(obj.optString("theme", "classic"));
+      }
+    } catch (Throwable ignored) {}
+
+    if (needRebuild || dotViews.isEmpty()) {
+      rebuildDotWindows();
+    } else {
+      float safeAlpha = resolveSafeWindowAlpha();
+      for (int i = 0; i < dotViews.size(); i++) {
+        SingleDotView v = dotViews.get(i);
+        WindowManager.LayoutParams lp = dotParams.get(i);
+        v.updateColors(fillColor, borderColor);
+        lp.alpha = safeAlpha;
+        try {
+          windowManager.updateViewLayout(v, lp);
+        } catch (Throwable ignored) {}
+      }
+      updateDotPositions();
     }
   }
 
@@ -1222,17 +1427,22 @@ public class MotionCuesService extends Service implements SensorEventListener {
     }
 
     startForegroundSafely();
-    ensureOverlayAttached();
+    refreshScreenSize();
 
-    if (intent != null) {
-      String cfgJson = intent.getStringExtra(EXTRA_CONFIG_JSON);
-      if (cfgJson != null && overlayView != null) {
-        overlayView.applyConfigJson(cfgJson);
-      }
+    if (intent != null && intent.getStringExtra(EXTRA_CONFIG_JSON) != null) {
+      applyConfigJson(intent.getStringExtra(EXTRA_CONFIG_JSON));
+    } else if (dotViews.isEmpty()) {
+      rebuildDotWindows();
     }
 
-    registerSensorsIfNeeded();
+    if (dotViews.isEmpty()) {
+      // 悬浮窗未能成功挂载时立即如实标记为未运行，防止网页端圆点也被隐藏
+      stopOverlayAndSelf();
+      return START_NOT_STICKY;
+    }
+
     isRunning = true;
+    registerSensorsIfNeeded();
     return START_STICKY;
   }
 
@@ -1276,32 +1486,110 @@ public class MotionCuesService extends Service implements SensorEventListener {
     } catch (Throwable ignored) {}
   }
 
-  private void ensureOverlayAttached() {
-    if (windowManager == null || overlayView != null) return;
-    try {
-      overlayView = new MotionDotsView(this);
-      int winType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-          ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-          : WindowManager.LayoutParams.TYPE_PHONE;
-      int winFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-          | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-          | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-          | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
-      WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-          WindowManager.LayoutParams.MATCH_PARENT,
-          WindowManager.LayoutParams.MATCH_PARENT,
-          winType,
-          winFlags,
-          PixelFormat.TRANSLUCENT
-      );
-      lp.gravity = Gravity.TOP | Gravity.START;
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+  private void removeAllDotWindows() {
+    mainHandler.removeCallbacks(frameRunnable);
+    frameScheduled = false;
+    if (windowManager != null) {
+      for (SingleDotView v : dotViews) {
+        try {
+          windowManager.removeViewImmediate(v);
+        } catch (Throwable ignored) {
+          try {
+            windowManager.removeView(v);
+          } catch (Throwable ignored2) {}
+        }
       }
-      windowManager.addView(overlayView, lp);
-    } catch (Throwable ignored) {
-      overlayView = null;
     }
+    dotViews.clear();
+    dotParams.clear();
+    lastDotX.clear();
+    lastDotY.clear();
+  }
+
+  private void rebuildDotWindows() {
+    removeAllDotWindows();
+    if (windowManager == null) return;
+
+    int winSizePx = Math.max(12, Math.round((dotSizeDp + 6f) * density));
+    int winType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+        ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        : WindowManager.LayoutParams.TYPE_PHONE;
+    // 关键修复：不使用全屏窗口，而是每个圆点独立一个小窗，并确保窗口透明度低于 Android 12+ 触摸拦截阈值
+    int winFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS;
+    float safeAlpha = resolveSafeWindowAlpha();
+
+    int total = dotPairs * 2;
+    for (int i = 0; i < total; i++) {
+      try {
+        SingleDotView view = new SingleDotView(this, density, dotSizeDp, fillColor, borderColor);
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+            winSizePx,
+            winSizePx,
+            winType,
+            winFlags,
+            PixelFormat.TRANSLUCENT
+        );
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.alpha = safeAlpha;
+        lp.x = computeDotX(i, winSizePx);
+        lp.y = computeDotY(i, winSizePx);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+          lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        }
+        windowManager.addView(view, lp);
+        dotViews.add(view);
+        dotParams.add(lp);
+        lastDotX.add(lp.x);
+        lastDotY.add(lp.y);
+      } catch (Throwable ignored) {}
+    }
+  }
+
+  private int computeDotX(int idx, int winSizePx) {
+    int row = idx / 2;
+    boolean isRight = (idx % 2) == 1;
+    float scale = 0.88f + (row % 3) * 0.12f;
+    float edgeMargin = 8f * density;
+    float dx = curX * scale;
+    float baseX = isRight ? (screenW - edgeMargin - winSizePx) : edgeMargin;
+    return Math.round(clamp(baseX + dx, 0f, Math.max(0, screenW - winSizePx)));
+  }
+
+  private int computeDotY(int idx, int winSizePx) {
+    int row = idx / 2;
+    float pct = dotPairs > 1 ? (0.15f + (row * 0.70f) / (dotPairs - 1)) : 0.5f;
+    float scale = 0.88f + (row % 3) * 0.12f;
+    float dy = curY * scale;
+    float baseY = screenH * pct - (winSizePx * 0.5f);
+    return Math.round(clamp(baseY + dy, 0f, Math.max(0, screenH - winSizePx)));
+  }
+
+  private void updateDotPositions() {
+    if (windowManager == null) return;
+    int winSizePx = Math.max(12, Math.round((dotSizeDp + 6f) * density));
+    for (int i = 0; i < dotViews.size(); i++) {
+      int nx = computeDotX(i, winSizePx);
+      int ny = computeDotY(i, winSizePx);
+      if (nx == lastDotX.get(i) && ny == lastDotY.get(i)) continue;
+      WindowManager.LayoutParams lp = dotParams.get(i);
+      lp.x = nx;
+      lp.y = ny;
+      lastDotX.set(i, nx);
+      lastDotY.set(i, ny);
+      try {
+        windowManager.updateViewLayout(dotViews.get(i), lp);
+      } catch (Throwable ignored) {}
+    }
+  }
+
+  private void scheduleFrame() {
+    if (frameScheduled) return;
+    frameScheduled = true;
+    mainHandler.postDelayed(frameRunnable, 20L);
   }
 
   private void registerSensorsIfNeeded() {
@@ -1328,12 +1616,7 @@ public class MotionCuesService extends Service implements SensorEventListener {
   private void stopOverlayAndSelf() {
     isRunning = false;
     unregisterSensors();
-    if (windowManager != null && overlayView != null) {
-      try {
-        windowManager.removeView(overlayView);
-      } catch (Throwable ignored) {}
-      overlayView = null;
-    }
+    removeAllDotWindows();
     try {
       stopForeground(true);
     } catch (Throwable ignored) {}
@@ -1344,26 +1627,29 @@ public class MotionCuesService extends Service implements SensorEventListener {
   public void onDestroy() {
     isRunning = false;
     unregisterSensors();
-    if (windowManager != null && overlayView != null) {
-      try {
-        windowManager.removeView(overlayView);
-      } catch (Throwable ignored) {}
-      overlayView = null;
-    }
+    removeAllDotWindows();
     super.onDestroy();
   }
 
   @Override
   public void onSensorChanged(SensorEvent event) {
-    if (overlayView == null || event == null || event.values == null || event.values.length < 2) return;
+    if (!isRunning || event == null || event.values == null || event.values.length < 2) return;
     int type = event.sensor.getType();
     float vx = event.values[0];
     float vy = event.values[1];
+    if (!Float.isFinite(vx) || !Float.isFinite(vy)) return;
+    boolean moved = false;
 
     if (type == Sensor.TYPE_LINEAR_ACCELERATION) {
-      float ax = Math.abs(vx) < 0.06f ? 0f : vx;
-      float ay = Math.abs(vy) < 0.06f ? 0f : vy;
-      overlayView.pushMotion(ax, ay);
+      float ax = Math.abs(vx) < 0.08f ? 0f : vx;
+      float ay = Math.abs(vy) < 0.08f ? 0f : vy;
+      if (ax != 0f || ay != 0f) {
+        float gain = sensitivity * 16f * density;
+        motionX = clamp(-ax * gain, -28f * density, 28f * density);
+        motionY = clamp(ay * gain, -44f * density, 44f * density);
+        lastMotionNs = System.nanoTime();
+        moved = true;
+      }
     } else if (type == Sensor.TYPE_ACCELEROMETER) {
       if (!gravInit) {
         gravX = vx;
@@ -1384,162 +1670,80 @@ public class MotionCuesService extends Service implements SensorEventListener {
       tiltBaseY += dTiltY * 0.05f;
 
       if (linearAccelSensor == null) {
-        float ax = Math.abs(vx - gravX) < 0.06f ? 0f : (vx - gravX);
-        float ay = Math.abs(vy - gravY) < 0.06f ? 0f : (vy - gravY);
-        overlayView.pushMotion(ax, ay);
+        float ax = Math.abs(vx - gravX) < 0.08f ? 0f : (vx - gravX);
+        float ay = Math.abs(vy - gravY) < 0.08f ? 0f : (vy - gravY);
+        if (ax != 0f || ay != 0f) {
+          float gain = sensitivity * 16f * density;
+          motionX = clamp(-ax * gain, -28f * density, 28f * density);
+          motionY = clamp(ay * gain, -44f * density, 44f * density);
+          lastMotionNs = System.nanoTime();
+          moved = true;
+        }
       }
 
-      float tx = Math.abs(dTiltX) < 0.08f ? 0f : dTiltX;
-      float ty = Math.abs(dTiltY) < 0.08f ? 0f : dTiltY;
-      overlayView.pushTilt(tx, ty);
+      float tx = Math.abs(dTiltX) < 0.10f ? 0f : dTiltX;
+      float ty = Math.abs(dTiltY) < 0.10f ? 0f : dTiltY;
+      if (tx != 0f || ty != 0f) {
+        float gain = sensitivity * 12f * density;
+        tiltX = clamp(tx * gain, -28f * density, 28f * density);
+        tiltY = clamp(-ty * gain, -44f * density, 44f * density);
+        lastTiltNs = System.nanoTime();
+        moved = true;
+      }
+    }
+
+    if (moved) {
+      scheduleFrame();
     }
   }
 
   @Override
   public void onAccuracyChanged(Sensor sensor, int accuracy) {}
 
-  private static class MotionDotsView extends View {
+  private static float clamp(float v, float min, float max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  private static class SingleDotView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final float density;
+    private final float radiusPx;
 
-    private float dotSizeDp = 9f;
-    private int dotPairs = 6;
-    private float opacity = 0.78f;
-    private float sensitivity = 1.0f;
-    private int fillColor = Color.argb(230, 17, 24, 39);
-    private int borderColor = Color.argb(242, 255, 255, 255);
-
-    private float motionX = 0f;
-    private float motionY = 0f;
-    private float tiltX = 0f;
-    private float tiltY = 0f;
-    private float curX = 0f;
-    private float curY = 0f;
-    private long lastMotionNs = 0L;
-    private long lastTiltNs = 0L;
-
-    MotionDotsView(Context context) {
+    SingleDotView(Context context, float density, float dotSizeDp, int fillColor, int borderColor) {
       super(context);
-      DisplayMetrics dm = context.getResources().getDisplayMetrics();
-      density = dm.density > 0f ? dm.density : 2.5f;
+      setClickable(false);
+      setFocusable(false);
+      setEnabled(false);
+      radiusPx = (dotSizeDp * density) * 0.5f;
       fillPaint.setStyle(Paint.Style.FILL);
+      fillPaint.setColor(fillColor);
       strokePaint.setStyle(Paint.Style.STROKE);
       strokePaint.setStrokeWidth(1.5f * density);
-      applyPalette("classic");
-    }
-
-    private void applyPalette(String theme) {
-      if ("mist".equals(theme)) {
-        fillColor = Color.argb(235, 148, 163, 184);
-        borderColor = Color.argb(230, 255, 255, 255);
-      } else if ("amber".equals(theme)) {
-        fillColor = Color.argb(235, 245, 158, 11);
-        borderColor = Color.argb(242, 255, 251, 235);
-      } else if ("sky".equals(theme)) {
-        fillColor = Color.argb(235, 14, 165, 233);
-        borderColor = Color.argb(242, 240, 249, 255);
-      } else {
-        fillColor = Color.argb(230, 17, 24, 39);
-        borderColor = Color.argb(242, 255, 255, 255);
-      }
-      fillPaint.setColor(fillColor);
       strokePaint.setColor(borderColor);
     }
 
-    void applyConfigJson(String json) {
-      try {
-        JSONObject obj = new JSONObject(json);
-        if (obj.has("dotSize")) {
-          dotSizeDp = Math.max(6f, Math.min(14f, (float) obj.optDouble("dotSize", 9.0)));
-        }
-        if (obj.has("dotPairs")) {
-          int p = obj.optInt("dotPairs", 6);
-          dotPairs = (p == 4 || p == 6 || p == 8) ? p : 6;
-        }
-        if (obj.has("opacity")) {
-          opacity = Math.max(0.3f, Math.min(1f, (float) obj.optDouble("opacity", 0.78)));
-        }
-        if (obj.has("sensitivity")) {
-          sensitivity = Math.max(0.4f, Math.min(2.0f, (float) obj.optDouble("sensitivity", 1.0)));
-        }
-        if (obj.has("theme")) {
-          applyPalette(obj.optString("theme", "classic"));
-        }
-      } catch (Throwable ignored) {}
-      postInvalidateOnAnimation();
+    void updateColors(int fillColor, int borderColor) {
+      fillPaint.setColor(fillColor);
+      strokePaint.setColor(borderColor);
+      invalidate();
     }
 
-    void pushMotion(float ax, float ay) {
-      float gain = sensitivity * 18f * density;
-      motionX = clamp(-ax * gain, -34f * density, 34f * density);
-      motionY = clamp(ay * gain, -52f * density, 52f * density);
-      lastMotionNs = System.nanoTime();
-      postInvalidateOnAnimation();
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+      return false;
     }
 
-    void pushTilt(float tx, float ty) {
-      float gain = sensitivity * 14f * density;
-      tiltX = clamp(tx * gain, -34f * density, 34f * density);
-      tiltY = clamp(-ty * gain, -52f * density, 52f * density);
-      lastTiltNs = System.nanoTime();
-      postInvalidateOnAnimation();
-    }
-
-    private static float clamp(float v, float min, float max) {
-      return Math.max(min, Math.min(max, v));
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+      return false;
     }
 
     @Override
     protected void onDraw(Canvas canvas) {
-      super.onDraw(canvas);
-      long nowNs = System.nanoTime();
-      boolean motionFresh = (nowNs - lastMotionNs) < 500_000_000L;
-      boolean tiltFresh = (nowNs - lastTiltNs) < 500_000_000L;
-
-      motionX *= motionFresh ? 0.92f : 0.85f;
-      motionY *= motionFresh ? 0.92f : 0.85f;
-      tiltX *= tiltFresh ? 0.92f : 0.85f;
-      tiltY *= tiltFresh ? 0.92f : 0.85f;
-
-      float targetX = clamp(motionX + tiltX * 0.85f, -36f * density, 36f * density);
-      float targetY = clamp(motionY + tiltY * 0.85f, -54f * density, 54f * density);
-
-      curX += (targetX - curX) * 0.24f;
-      curY += (targetY - curY) * 0.24f;
-      if (Math.abs(curX) < 0.1f) curX = 0f;
-      if (Math.abs(curY) < 0.1f) curY = 0f;
-
-      int w = getWidth();
-      int h = getHeight();
-      if (w <= 0 || h <= 0) return;
-
-      float r = (dotSizeDp * density) * 0.5f;
-      float edgeMargin = 10f * density + r;
-      int alpha = Math.max(0, Math.min(255, Math.round(opacity * 255f)));
-      fillPaint.setAlpha(Math.round(Color.alpha(fillColor) * (alpha / 255f)));
-      strokePaint.setAlpha(Math.round(Color.alpha(borderColor) * (alpha / 255f)));
-
-      for (int row = 0; row < dotPairs; row++) {
-        float pct = dotPairs > 1 ? (0.14f + (row * 0.72f) / (dotPairs - 1)) : 0.5f;
-        float baseY = h * pct;
-        float scale = 0.88f + (row % 3) * 0.12f;
-        float dx = curX * scale;
-        float dy = curY * scale;
-
-        float leftX = edgeMargin + dx;
-        float rightX = (w - edgeMargin) + dx;
-        float cy = baseY + dy;
-
-        canvas.drawCircle(leftX, cy, r, fillPaint);
-        canvas.drawCircle(leftX, cy, r, strokePaint);
-        canvas.drawCircle(rightX, cy, r, fillPaint);
-        canvas.drawCircle(rightX, cy, r, strokePaint);
-      }
-
-      if (Math.abs(curX) > 0.1f || Math.abs(curY) > 0.1f || motionFresh || tiltFresh) {
-        postInvalidateOnAnimation();
-      }
+      float cx = getWidth() * 0.5f;
+      float cy = getHeight() * 0.5f;
+      canvas.drawCircle(cx, cy, radiusPx, fillPaint);
+      canvas.drawCircle(cx, cy, radiusPx, strokePaint);
     }
   }
 }
