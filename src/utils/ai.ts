@@ -2764,21 +2764,30 @@ export async function sendChatMessage(
   // 和角色聊天时成功即只调用一次 API（不因空回/超时重复请求），仅在 502/503/504/429 上游尚未生成内容时自动短重试 1 次
   const singleShotOptions = { allowRetry: false, retryOnTransient5xx: true };
 
-  // 若携带图片，自动标准化为高兼容 JPEG Data URL 后仅调用一次多模态接口；仅在该请求抛错时才回退纯文本
+  // 若携带图片，自动标准化为高兼容 JPEG Data URL 后挂到最后一条 user 消息上
+  // （注意：messagesToSend 末尾可能带有 postHistoryMsgs 的 system 指令，绝不能只判断 length - 1）
   if (options?.imageUrl) {
     const safeVisionUrl = await ensureVisionSafeDataUrl(options.imageUrl);
-    const multimodalMessages: LlmMessage[] = messagesToSend.map((m, idx) => {
-      if (idx === messagesToSend.length - 1 && m.role === 'user') {
-        return {
-          role: 'user',
-          content: [
-            { type: 'text', text: m.content || '我给你发了一张照片，请用微信口吻自然夸奖或回应。' },
-            { type: 'image_url', image_url: { url: safeVisionUrl } },
-          ],
-        };
+    let lastUserIdx = -1;
+    for (let i = messagesToSend.length - 1; i >= 0; i--) {
+      if (messagesToSend[i].role === 'user') {
+        lastUserIdx = i;
+        break;
       }
-      return m;
-    });
+    }
+    const imageParts = (text: string): Exclude<LlmMessage['content'], string> => [
+      { type: 'text', text: text || '我给你发了一张照片，请用微信口吻自然夸奖或回应。' },
+      { type: 'image_url', image_url: { url: safeVisionUrl } },
+    ];
+    const multimodalMessages: LlmMessage[] =
+      lastUserIdx >= 0
+        ? messagesToSend.map((m, idx) =>
+            idx === lastUserIdx ? { role: 'user', content: imageParts(m.content) } : m
+          )
+        : [
+            ...messagesToSend,
+            { role: 'user', content: imageParts(latestUserText) },
+          ];
 
     try {
       const replyData = await performLlmRequestDetailed(
@@ -4952,7 +4961,8 @@ export async function generateGroupMemberReply(
   group: GroupChat,
   targetMember: CharacterCard,
   groupMessages: Message[],
-  triggerInstruction: string
+  triggerInstruction: string,
+  imageUrl?: string
 ): Promise<{ text: string; thoughtContent?: string; quickOptions?: string[]; catNotes?: MeowssiahNote[]; skipped?: boolean; source: 'api' | 'local_fallback'; errorMessage?: string }> {
   const userName = state.userProfile?.name || '我';
   const nick = targetMember.userNickname || userName || '你';
@@ -5063,6 +5073,7 @@ ${recentTranscript || '（群聊刚刚建立，气氛还很新鲜）'}
 ${styleEnforcementLine}${grpLangPrompt}`;
 
   const res = await sendChatMessage(state, groupPrompt, {
+    imageUrl,
     overrideChar: targetMember,
     appendExtraUserPrompt: true,
     localFallbackText: localBanter,

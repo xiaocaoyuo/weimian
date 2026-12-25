@@ -646,7 +646,8 @@ export const GroupChatScreen: React.FC<Props> = ({
       responders: CharacterCard[],
       initialGroupMessages: Message[],
       buildTriggerForMember: (member: CharacterCard, idx: number, prevResponders: CharacterCard[]) => string,
-      forceVoiceFirst = false
+      forceVoiceFirst = false,
+      imageUrl?: string
     ) => {
       if (responders.length === 0) return;
       let rollingGroupMsgs = [...initialGroupMessages];
@@ -666,7 +667,14 @@ export const GroupChatScreen: React.FC<Props> = ({
         if (!mountedRef.current) break;
 
         const trigger = buildTriggerForMember(member, idx, spokenMembers);
-        const res = await generateGroupMemberReply(state, group, member, rollingGroupMsgs, trigger);
+        const res = await generateGroupMemberReply(
+          state,
+          group,
+          member,
+          rollingGroupMsgs,
+          trigger,
+          imageUrl
+        );
 
         if (!mountedRef.current) break;
         setTypingMember(null);
@@ -947,10 +955,15 @@ export const GroupChatScreen: React.FC<Props> = ({
       setApiFallbackNotice(null);
 
       const responders = pickGroupResponders(group, characters, nextGroupSnapshot, '');
-      await runGroupRelayReplies(responders.slice(0, 2), nextGroupSnapshot, (member, idx) =>
-        idx === 0
-          ? `玩家「${userName}」刚刚在群里分享了一张照片，请以「${member.name}」的性格自然夸赞或调侃互动一句。`
-          : `玩家「${userName}」发了一张照片到群里，你也跟着附和一句。`
+      await runGroupRelayReplies(
+        responders.slice(0, 2),
+        nextGroupSnapshot,
+        (member, idx) =>
+          idx === 0
+            ? `玩家「${userName}」刚刚在群里分享了一张照片，请以「${member.name}」的性格自然夸赞或调侃互动一句。`
+            : `玩家「${userName}」发了一张照片到群里，你也跟着附和一句。`,
+        false,
+        base64
       );
     } catch {
       setTypingMember(null);
