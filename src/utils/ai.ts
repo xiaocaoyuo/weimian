@@ -1639,8 +1639,10 @@ export function buildPromptContext(
       role: 'system',
       content:
         '【内置隐藏翻译 · 强制简体中文 / Simplified Chinese ONLY】\n' +
-        '若本次回复正文包含任何非简体中文内容（英语、日语、韩语、德法西俄语、粤语、繁体、方言等），必须在整条回复最末尾静默附带：[TRANS:自然地道的简体中文翻译]（若正文分多行发送，请在标签内用 || 或换行对应分隔每一段）。\n' +
-        'HARD RULE: Regardless of the character persona or reply language, the text inside [TRANS:...] MUST ALWAYS be written in Simplified Chinese (简体中文) ONLY. NEVER output English, Japanese, Korean, or echo the original foreign text inside [TRANS:...]. Example: Good morning, how are you? [TRANS:早上好，你今天怎么样？]\n' +
+        '若本次回复正文包含任何非简体中文内容（英语、日语、韩语、德法西俄语、粤语、繁体、方言等），必须在整条回复最末尾静默附带：[TRANS:自然地道的简体中文翻译]。\n' +
+        '多行/多气泡硬规则：如果正文分多行（多条气泡）发送，必须在 [TRANS:...] 内严格用 || 按气泡顺序一一对应分隔，绝不能合并成一整段！示例：\n' +
+        'Good morning!\nHow did you sleep?\n[TRANS:早上好！ || 你昨晚睡得怎么样？]\n' +
+        'HARD RULE: Regardless of the character persona or reply language, the text inside [TRANS:...] MUST ALWAYS be written in Simplified Chinese (简体中文) ONLY. NEVER output English, Japanese, Korean, or echo the original foreign text inside [TRANS:...].\n' +
         '若正文全文已是纯简体中文则不要输出 [TRANS]。正文里不要写翻译，也不要提及此标签。',
     });
   }
@@ -5303,12 +5305,29 @@ export function isValidChineseTranslation(
   return true;
 }
 
+function splitTranslationIntoSentences(lines: string[]): string[] {
+  const out: string[] = [];
+  for (const line of lines) {
+    const parts = line
+      .split(/(?<=[。！？；!?][”’"'」』》）)]?)\s*/g)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (parts.length > 0) out.push(...parts);
+    else if (line.trim()) out.push(line.trim());
+  }
+  return out;
+}
+
 /**
- * 将角色单次回复附带的隐藏翻译分配给各个拆分气泡，确保任一气泡点击翻译都不再二次调用 API
+ * 将角色单次回复附带的隐藏翻译精确分配给各个拆分气泡：
+ * 1) 优先按换行 / || / ｜ 一一对应拆分；
+ * 2) 若模型漏写分隔符合并成一整段，则尝试按句末标点（。！？；!?）自动拆回每条气泡；
+ * 3) 若仍无法准确对齐，绝不把整段合并译文重复贴到每条气泡上，改为留空以便单条独立走免费翻译。
  */
 export function assignBubbleTranslations(
   segments: string[],
-  translation?: string
+  translation?: string,
+  charLang?: CharacterCard['voiceLanguage']
 ): Array<string | undefined> {
   if (!segments.length) return [];
   const raw = (translation || '').trim();
@@ -5317,7 +5336,7 @@ export function assignBubbleTranslations(
   }
 
   const transLines = raw
-    .split(/\n+|\s*\|\|\s*/)
+    .split(/\n+|\s*\|\|\s*|\s+\|\s+|\s*｜\s*/)
     .map(s => s.trim())
     .filter(Boolean);
   const merged = transLines.join('\n');
@@ -5327,7 +5346,7 @@ export function assignBubbleTranslations(
 
   const foreignIndices: number[] = [];
   segments.forEach((seg, idx) => {
-    if (isTranslatableForeignText(seg)) foreignIndices.push(idx);
+    if (isTranslatableForeignText(seg, charLang)) foreignIndices.push(idx);
   });
   if (foreignIndices.length > 0 && transLines.length === foreignIndices.length) {
     const out: Array<string | undefined> = segments.map(() => undefined);
@@ -5337,11 +5356,76 @@ export function assignBubbleTranslations(
     return out;
   }
 
-  if (foreignIndices.length > 0) {
-    const foreignSet = new Set(foreignIndices);
-    return segments.map((_seg, idx) => (foreignSet.has(idx) ? merged : undefined));
+  // 兜底：模型未用 || 分隔而是连成一段多句译文时，按句末标点精确拆回各个气泡
+  const sentenceParts = splitTranslationIntoSentences(transLines);
+  if (sentenceParts.length === segments.length) {
+    return sentenceParts;
   }
-  return segments.map((_seg, idx) => (idx === 0 ? merged : undefined));
+  if (foreignIndices.length > 0 && sentenceParts.length === foreignIndices.length) {
+    const out: Array<string | undefined> = segments.map(() => undefined);
+    foreignIndices.forEach((segIdx, k) => {
+      out[segIdx] = sentenceParts[k];
+    });
+    return out;
+  }
+
+  // 只有单条外语气泡时可直接归属给它
+  if (foreignIndices.length === 1 && transLines.length === 1) {
+    const out: Array<string | undefined> = segments.map(() => undefined);
+    out[foreignIndices[0]] = merged;
+    return out;
+  }
+
+  // 仍无法一一对齐时绝不重复贴给多个气泡，留空让用户点击单条时独立翻译
+  return segments.map(() => undefined);
+}
+
+/**
+ * 展示/读取气泡译文时自动兼容修复历史消息中因旧逻辑重复粘贴到相邻多条气泡上的合并译文。
+ */
+export function resolveDisplayedBubbleTranslation(
+  msg: Message,
+  allMessages: Message[],
+  charLang?: CharacterCard['voiceLanguage']
+): string | undefined {
+  const raw = (msg.translatedContent || '').trim();
+  const cleanSource = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
+  if (!raw || !isValidChineseTranslation(raw, cleanSource)) return undefined;
+
+  const idx = allMessages.findIndex(m => m.id === msg.id);
+  if (idx < 0 || msg.sender !== 'character') return raw;
+
+  const senderKey = msg.senderCharacterId || msg.characterId || '';
+  const isSameBatch = (other: Message, ref: Message) =>
+    other.sender === 'character' &&
+    other.type === msg.type &&
+    (other.senderCharacterId || other.characterId || '') === senderKey &&
+    (other.translatedContent || '').trim() === raw &&
+    Math.abs((other.timestamp || 0) - (ref.timestamp || 0)) <= 250;
+
+  let start = idx;
+  while (start > 0 && isSameBatch(allMessages[start - 1], allMessages[start])) {
+    start -= 1;
+  }
+  let end = idx;
+  while (end + 1 < allMessages.length && isSameBatch(allMessages[end + 1], allMessages[end])) {
+    end += 1;
+  }
+
+  if (end === start) return raw;
+
+  const batch = allMessages.slice(start, end + 1);
+  // 若同批气泡原文完全一致则保留原译文
+  const uniqueContents = new Set(batch.map(m => m.content.trim()));
+  if (uniqueContents.size <= 1) return raw;
+
+  const split = assignBubbleTranslations(
+    batch.map(m => sanitizeLeakedPromptTags(m.content, true) || m.content),
+    raw,
+    charLang
+  );
+  const picked = split[idx - start];
+  return picked && isValidChineseTranslation(picked, cleanSource) ? picked : undefined;
 }
 
 function cleanLlmTranslationOutput(raw: string, sourceText: string): string {

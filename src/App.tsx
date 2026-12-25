@@ -1024,7 +1024,7 @@ export default function App() {
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, targetChar);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
-          const bubbleTranslations = assignBubbleTranslations(segments, translation);
+          const bubbleTranslations = assignBubbleTranslations(segments, translation, targetChar.voiceLanguage);
           segments.forEach((seg, segIdx) => {
             msgs.push({
               id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,

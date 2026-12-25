@@ -15,7 +15,7 @@ import {
   detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   pickGroupResponders, generateGroupMemberReply, sendChatMessage, stripBracketedDescriptions,
   isTranslatableForeignText, translateMessageToChinese, sanitizeLeakedPromptTags, assignBubbleTranslations,
-  isValidChineseTranslation,
+  isValidChineseTranslation, resolveDisplayedBubbleTranslation,
   searchAmapPlaces, geocodeAmapPlace, resolveAmapRoute, resolveDestinationCandidates, formatAmapDistance, AmapPlaceResult,
   queryWeather, buildAmapMarkerUrl, buildAmapDirectionUrl,
   splitReplyIntoBubbles, openAmapApp
@@ -458,7 +458,7 @@ export const GroupChatScreen: React.FC<Props> = ({
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, member);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
-          const bubbleTranslations = assignBubbleTranslations(segments, translation);
+          const bubbleTranslations = assignBubbleTranslations(segments, translation, member.voiceLanguage);
           segments.forEach((seg, segIdx) => {
             msgs.push({
               id: `${prefix}${now}_${segIdx}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1289,9 +1289,8 @@ export const GroupChatScreen: React.FC<Props> = ({
     setActiveMenuMsgId(null);
     if (translatingMsgIds[msg.id]) return;
     const cleanSource = sanitizeLeakedPromptTags(msg.content, true) || msg.content;
-    const hasValidZh = Boolean(
-      msg.translatedContent && isValidChineseTranslation(msg.translatedContent, cleanSource)
-    );
+    const resolvedExisting = resolveDisplayedBubbleTranslation(msg, groupMessages, charLang);
+    const hasValidZh = Boolean(resolvedExisting);
     if (hasValidZh) {
       onUpdateMessages(prev =>
         prev.map(m => (m.id === msg.id ? { ...m, showTranslation: !m.showTranslation } : m))
@@ -2284,7 +2283,7 @@ export const GroupChatScreen: React.FC<Props> = ({
 
                       {msg.showTranslation &&
                         (translatingMsgIds[msg.id] ||
-                          Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
+                          Boolean(resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage))) && (
                         <div
                           className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text"
                           style={{
@@ -2299,7 +2298,9 @@ export const GroupChatScreen: React.FC<Props> = ({
                             <span>中文翻译</span>
                           </div>
                           <div>
-                            {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                            {translatingMsgIds[msg.id]
+                              ? '正在翻译中...'
+                              : resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage)}
                           </div>
                         </div>
                       )}
@@ -2501,7 +2502,7 @@ export const GroupChatScreen: React.FC<Props> = ({
 
                     {msg.showTranslation &&
                       (translatingMsgIds[msg.id] ||
-                        Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
+                        Boolean(resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage))) && (
                       <div
                         className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
                         style={{
@@ -2516,7 +2517,9 @@ export const GroupChatScreen: React.FC<Props> = ({
                           <span>中文翻译</span>
                         </div>
                         <div>
-                          {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                          {translatingMsgIds[msg.id]
+                            ? '正在翻译中...'
+                            : resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage)}
                         </div>
                       </div>
                     )}
@@ -2747,7 +2750,7 @@ export const GroupChatScreen: React.FC<Props> = ({
 
                     {msg.showTranslation &&
                       (translatingMsgIds[msg.id] ||
-                        Boolean(msg.translatedContent && isValidChineseTranslation(msg.translatedContent, msg.content))) && (
+                        Boolean(resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage))) && (
                       <div
                         className="mt-1 px-2.5 py-1.5 rounded-xl border text-[11px] leading-relaxed select-text max-w-full"
                         style={{
@@ -2762,7 +2765,9 @@ export const GroupChatScreen: React.FC<Props> = ({
                           <span>中文翻译</span>
                         </div>
                         <div>
-                          {translatingMsgIds[msg.id] ? '正在翻译中...' : msg.translatedContent}
+                          {translatingMsgIds[msg.id]
+                            ? '正在翻译中...'
+                            : resolveDisplayedBubbleTranslation(msg, groupMessages, senderChar?.voiceLanguage)}
                         </div>
                       </div>
                     )}
@@ -4113,8 +4118,7 @@ export const GroupChatScreen: React.FC<Props> = ({
                     <Languages className="w-3.5 h-3.5 text-emerald-400" />
                     <span>
                       {menuMsg.showTranslation &&
-                      menuMsg.translatedContent &&
-                      isValidChineseTranslation(menuMsg.translatedContent, cleanMenuText)
+                      Boolean(resolveDisplayedBubbleTranslation(menuMsg, groupMessages, senderChar?.voiceLanguage))
                         ? '隐藏译文'
                         : failedTranslateMsgIds[menuMsg.id]
                           ? '重试翻译'
