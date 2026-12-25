@@ -25,6 +25,7 @@ import {
   isNaiConfigured,
   naiSupportsNaturalLanguage,
 } from '../utils/nai';
+import { addLog } from '../utils/logger';
 
 interface Props {
   config: ApiConfig;
@@ -425,19 +426,25 @@ export const ApiSettingsView: React.FC<Props> = ({ config, state, onSave, onClos
         error?: string;
       };
       if (!res.ok || !json.ok) {
-        throw new Error(json.error || `请求失败 (${res.status})`);
+        const errText = json.error || `请求失败 (${res.status})`;
+        addLog('error', 'Amap', '高德地图 Key 测试失败', errText);
+        throw new Error(errText);
       }
       const first = json.pois?.[0];
+      const msg = first
+        ? `高德地图连接成功，返回 ${json.pois?.length || 0} 条地点（如：${first.name}）`
+        : '高德 Key 验证成功';
+      addLog('info', 'Amap', '高德地图 Key 测试成功', msg);
       setAmapTestResult({
         ok: true,
-        msg: first
-          ? `高德地图连接成功，返回 ${json.pois?.length || 0} 条地点（如：${first.name}）`
-          : '高德 Key 验证成功',
+        msg,
       });
     } catch (err) {
+      const errMsg = err instanceof Error ? err.message : '高德测试失败';
+      addLog('error', 'Amap', '高德地图 Key 测试异常', errMsg);
       setAmapTestResult({
         ok: false,
-        msg: err instanceof Error ? err.message : '高德测试失败',
+        msg: errMsg,
       });
     } finally {
       setTestingAmap(false);

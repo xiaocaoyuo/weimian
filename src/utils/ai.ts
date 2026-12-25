@@ -1561,6 +1561,37 @@ export function buildPromptContext(
         : '【发图静默标签指令】玩家刚刚想看图片/画面，请在本次自然回复末尾静默附带标签：[IMAGE:详细英文生图Prompt|简短中文主题]。绝对禁止在正文或旁白里说出“生图提示词”“画面描述”“帮你把这句话转成画面”“确认出图/弹窗”等词，像真人直接发图一样说话。',
     });
   }
+  const musicSession = state.activeMusicSession;
+  const userMentionsMusic = /(一起听|放首歌|放首|点歌|点首歌|换首歌|换一首|下一首|切歌|听什么歌|推荐.*歌|来首歌)/.test(latestUserText);
+  if (purpose === 'chat' && (musicSession?.currentTrack || userMentionsMusic)) {
+    const nowPlayingInfo = musicSession?.currentTrack
+      ? `当前正在一起听：《${musicSession.currentTrack.title}》- ${musicSession.currentTrack.artist}（${musicSession.isPlaying ? '播放中' : '已暂停'}）`
+      : '当前尚未播放歌曲，若对方想一起听歌，你可以主动选一首。';
+    const nextTrackInfo = musicSession?.nextTrack
+      ? `\n队列中的下一首：《${musicSession.nextTrack.title}》- ${musicSession.nextTrack.artist}`
+      : '';
+    postHistoryMsgs.push({
+      role: 'system',
+      content:
+        `【一起听歌实时同步与点歌权限】${nowPlayingInfo}${nextTrackInfo}\n` +
+        '你可以自然地聊到正在听的歌或刚才自动切到的新歌；如果你自己想主动点歌、换歌，或替换对方的下一首，可以在回复末尾静默附带以下任一标签（不要向对方暴露标签语法）：\n' +
+        '- 立即切歌播放：[PLAY_MUSIC:歌名|歌手]\n' +
+        '- 替换/预约下一首：[NEXT_MUSIC:歌名|歌手]',
+    });
+  }
+  const nonZhVoiceLang = Boolean(
+    activeChar.voiceLanguage && activeChar.voiceLanguage !== 'auto' && activeChar.voiceLanguage !== 'zh-CN'
+  );
+  const userAsksForeignLang = /(用英文|用英语|用日文|用日语|用韩文|用韩语|用法语|用粤语|说英文|说英语|说日语|说日文|说韩语|english|japanese|korean)/i.test(
+    latestUserText
+  );
+  if (purpose === 'chat' && (nonZhVoiceLang || userAsksForeignLang)) {
+    postHistoryMsgs.push({
+      role: 'system',
+      content:
+        '【内置隐藏翻译静默标签】若本次回复正文包含非简体中文句子（外语、粤语、方言等），请在整条回复最末尾静默附带标签：[TRANS:自然流畅的简体中文翻译]（如果正文有换行分段，翻译内尽量保持相同换行）。正文里绝对不要自己写中文翻译，也不要提及 [TRANS] 标签。',
+    });
+  }
 
   const systemPrompt = preHistorySysParts.filter(Boolean).join('\n\n');
 
@@ -3156,7 +3187,7 @@ export function stripBracketedDescriptions(raw: string): string {
   if (!raw) return '';
   const cleaned = raw
     .replace(/（[^）\n]{1,180}）/g, '')
-    .replace(/【(?![^】\n]*(?:拍一拍|VOICE|语音|IMAGE|图片|生图))[^】\n]{1,160}】/gi, '')
+    .replace(/【(?![^】\n]*(?:拍一拍|VOICE|语音|IMAGE|图片|生图|TRANS|翻译|PLAY_MUSIC|NEXT_MUSIC))[^】\n]{1,160}】/gi, '')
     .replace(/\([^()\n]*[\u4e00-\u9fa5][^()\n]*\)/g, '')
     .replace(
       /\(\s*(?:smiles?|laughs?|sighs?|nods?|winks?|chuckles?|blushes?|frowns?|glances?|whispers?|softly|quietly)[^()\n]{0,60}\)/gi,
@@ -3199,6 +3230,9 @@ export interface CharacterRichAction {
     note?: string;
   }>;
   weatherCities?: string[];
+  translation?: string;
+  playMusic?: { title: string; artist?: string };
+  nextMusic?: { title: string; artist?: string };
 }
 
 /**
@@ -3427,6 +3461,51 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
   }
   text = text.replace(/\[WEATHER:\s*[^\]]*\]/gi, '').trim();
 
+  // 解析 [TRANS:...] 内置隐藏翻译标签（支持半角/全角与末尾未闭合）
+  let translation: string | undefined;
+  const transParts: string[] = [];
+  text = text.replace(/\[\s*TRANS\s*[:：]\s*([\s\S]*?)\]/gi, (_full, inner) => {
+    const val = String(inner || '').trim();
+    if (val) transParts.push(val);
+    return '';
+  });
+  text = text.replace(/【\s*TRANS\s*[:：]\s*([\s\S]*?)】/gi, (_full, inner) => {
+    const val = String(inner || '').trim();
+    if (val) transParts.push(val);
+    return '';
+  });
+  const unclosedTransMatch = text.match(/[\[【]\s*TRANS\s*[:：]\s*([\s\S]+)$/i);
+  if (unclosedTransMatch) {
+    const val = (unclosedTransMatch[1] || '').trim();
+    if (val) transParts.push(val);
+    text = text.slice(0, unclosedTransMatch.index).trim();
+  }
+  if (transParts.length > 0) {
+    translation = transParts.join('\n').trim() || undefined;
+  }
+
+  // 解析 [PLAY_MUSIC:歌名|歌手] 与 [NEXT_MUSIC:歌名|歌手]
+  const parseMusicTagVal = (raw: string): { title: string; artist?: string } | undefined => {
+    const parts = raw
+      .split(/[|｜]/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (!parts[0]) return undefined;
+    const title = parts[0].replace(/^[《「『"']+|[》」』"']+$/g, '').trim();
+    if (!title) return undefined;
+    return { title, artist: parts[1] || undefined };
+  };
+  let playMusic: { title: string; artist?: string } | undefined;
+  text = text.replace(/[\[【]\s*PLAY_MUSIC\s*[:：]\s*([^\]】]+)[\]】]/gi, (_full, inner) => {
+    if (!playMusic) playMusic = parseMusicTagVal(String(inner || ''));
+    return '';
+  });
+  let nextMusic: { title: string; artist?: string } | undefined;
+  text = text.replace(/[\[【]\s*NEXT_MUSIC\s*[:：]\s*([^\]】]+)[\]】]/gi, (_full, inner) => {
+    if (!nextMusic) nextMusic = parseMusicTagVal(String(inner || ''));
+    return '';
+  });
+
   // 兜底清除孤立的 voice 标记与前缀残留，保留正常英文语句
   text = text
     .replace(/\[\/?\s*voice\s*\]?/gi, ' ')
@@ -3455,6 +3534,9 @@ export function parseCharacterRichActions(rawText: string): CharacterRichAction 
     amapPois: amapPois.length > 0 ? amapPois : undefined,
     amapRoutes: amapRoutes.length > 0 ? amapRoutes : undefined,
     weatherCities: weatherCities.length > 0 ? weatherCities : undefined,
+    translation,
+    playMusic,
+    nextMusic,
   };
 }
 
@@ -4114,6 +4196,7 @@ export async function geocodeAmapPlace(
     if (res.ok && data.found && data.lng !== undefined && data.lat !== undefined) {
       const lng = Number(data.lng);
       const lat = Number(data.lat);
+      addLog('info', 'Amap', `地理编码成功: ${address}`, `${typeof data.address === 'string' ? data.address : ''} (${lng},${lat})`.trim());
       return {
         lng: Number.isFinite(lng) ? lng : undefined,
         lat: Number.isFinite(lat) ? lat : undefined,
@@ -4121,6 +4204,11 @@ export async function geocodeAmapPlace(
         locationStr: Number.isFinite(lng) && Number.isFinite(lat) ? `${lng},${lat}` : undefined,
         city: typeof data.city === 'string' && data.city ? data.city : effectiveCity || undefined,
       };
+    }
+    if (!res.ok) {
+      addLog('error', 'Amap', `地理编码失败: ${address}`, data.error || `HTTP ${res.status}`);
+    } else {
+      addLog('warn', 'Amap', `地理编码未命中，回退地点检索: ${address}`, effectiveCity || '全国');
     }
     const poiRes = await searchAmapPlaces(key, address, effectiveCity || undefined, refOrigin);
     const p = poiRes.pois[0];

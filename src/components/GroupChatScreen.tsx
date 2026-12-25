@@ -82,6 +82,12 @@ interface Props {
   onSaveWorkbenchItems?: (items: WorkbenchItem[]) => void;
   onOpenWorkbench?: () => void;
   onOpenMusic?: () => void;
+  onAiMusicAction?: (
+    action: 'play' | 'next',
+    query: { title: string; artist?: string },
+    actorName: string,
+    target?: { characterId?: string; groupId?: string }
+  ) => void;
   onAcceptCharacterTransfer?: (msg: Message) => void;
   onRejectCharacterTransfer?: (msg: Message) => void;
   quotedWorkbenchItem?: WorkbenchItem | null;
@@ -134,6 +140,7 @@ export const GroupChatScreen: React.FC<Props> = ({
   onSaveWorkbenchItems,
   onOpenWorkbench,
   onOpenMusic,
+  onAiMusicAction,
   onAcceptCharacterTransfer,
   onRejectCharacterTransfer,
   quotedWorkbenchItem,
@@ -392,8 +399,14 @@ export const GroupChatScreen: React.FC<Props> = ({
       prefix = 'gmsg_',
       thoughtContent?: string,
       extra?: { quickOptions?: string[]; catNotes?: { label: string; content: string }[] }
-    ): { msgs: Message[]; snippet: string; artifacts: WorkbenchItem[] } => {
-      const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing, amapPois, amapRoutes, weatherCities } = parseCharacterRichActions(rawReply);
+    ): {
+      msgs: Message[];
+      snippet: string;
+      artifacts: WorkbenchItem[];
+      playMusic?: { title: string; artist?: string };
+      nextMusic?: { title: string; artist?: string };
+    } => {
+      const { cleanText: parsedCleanText, isVoice, hasPoke, redPacket, transfer, memeTag, sing, amapPois, amapRoutes, weatherCities, translation, playMusic, nextMusic } = parseCharacterRichActions(rawReply);
       const cleanText =
         !isNovelMode && (member.roleplayStyle || 'natural') === 'natural'
           ? stripBracketedDescriptions(parsedCleanText) || parsedCleanText
@@ -436,12 +449,28 @@ export const GroupChatScreen: React.FC<Props> = ({
             thoughtContent,
             voiceSeconds: estimatedSec,
             transcriptVisible: false,
+            translatedContent: translation || undefined,
+            showTranslation: false,
             timestamp: now,
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, member);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          const transLines = translation
+            ? translation
+                .split(/\n+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+            : [];
+          const matchByLine = segments.length > 1 && transLines.length === segments.length;
           segments.forEach((seg, segIdx) => {
+            const segTranslation = translation
+              ? matchByLine
+                ? transLines[segIdx]
+                : segIdx === 0
+                  ? translation
+                  : undefined
+              : undefined;
             msgs.push({
               id: `${prefix}${now}_${segIdx}_${Math.random().toString(36).slice(2, 6)}`,
               ...senderMeta,
@@ -449,6 +478,8 @@ export const GroupChatScreen: React.FC<Props> = ({
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              translatedContent: segTranslation,
+              showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
             });
@@ -613,6 +644,8 @@ export const GroupChatScreen: React.FC<Props> = ({
         msgs,
         snippet: `${member.name || '群友'}: ${rawSnip}`,
         artifacts,
+        playMusic,
+        nextMusic,
       };
     },
     [group.id, isNovelMode, state.customMemes]
@@ -658,7 +691,7 @@ export const GroupChatScreen: React.FC<Props> = ({
             ? `[VOICE] ${res.text.trim()}`
             : res.text;
 
-        const { msgs, snippet, artifacts } = buildMemberMessages(
+        const { msgs, snippet, artifacts, playMusic, nextMusic } = buildMemberMessages(
           member,
           rawText,
           `gmsg_${idx}_`,
@@ -674,6 +707,12 @@ export const GroupChatScreen: React.FC<Props> = ({
 
         onUpdateMessages(prev => [...prev, ...msgs]);
         onUpdateGroupSnippet(group.id, snippet);
+        if (playMusic && onAiMusicAction) {
+          onAiMusicAction('play', playMusic, member.name || '群友', { groupId: group.id });
+        }
+        if (nextMusic && onAiMusicAction) {
+          onAiMusicAction('next', nextMusic, member.name || '群友', { groupId: group.id });
+        }
 
         const amapKey = state.apiConfig.amapKey?.trim() || '';
         msgs.forEach(m => {

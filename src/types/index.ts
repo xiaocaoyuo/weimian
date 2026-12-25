@@ -839,6 +839,11 @@ export interface AppState {
   musicPlaylist?: MusicTrack[];
   kugouAuth?: KugouAuthState;
   musicPlayerPos?: { x: number; y: number };
+  activeMusicSession?: {
+    currentTrack?: MusicTrack;
+    nextTrack?: MusicTrack;
+    isPlaying: boolean;
+  };
   callFloatingPos?: { x: number; y: number };
   apiConfig: ApiConfig;
   theme: ThemeColors;

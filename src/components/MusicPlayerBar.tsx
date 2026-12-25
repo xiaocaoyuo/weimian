@@ -35,10 +35,43 @@ export const MusicPlayerBar: React.FC<Props> = ({
   onOpenPlaylist,
   onClosePlayer,
 }) => {
+  const BALL_POS_KEY = 'weimian_music_ball_pos_v1';
+  const BAR_POS_KEY = 'weimian_music_bar_pos_v1';
+
+  const readSavedPos = (key: string): { x: number; y: number } | null => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { x?: unknown; y?: unknown };
+      if (typeof parsed.x === 'number' && Number.isFinite(parsed.x) && typeof parsed.y === 'number' && Number.isFinite(parsed.y)) {
+        return { x: parsed.x, y: parsed.y };
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return null;
+  };
+
+  const writeSavedPos = (key: string, pos: { x: number; y: number }) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(pos));
+    } catch {
+      // ignore storage failure
+    }
+  };
+
   const barRef = React.useRef<HTMLDivElement | null>(null);
-  const [coords, setCoords] = React.useState<{ x: number; y: number }>(
-    position || { x: 10, y: 58 }
+  const initialBallPos = React.useMemo(
+    () => readSavedPos(BALL_POS_KEY) || position || { x: 10, y: 58 },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
   );
+  const initialBarPos = React.useMemo(
+    () => readSavedPos(BAR_POS_KEY) || position || { x: 10, y: 58 },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [coords, setCoords] = React.useState<{ x: number; y: number }>(initialBarPos);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isBall, setIsBall] = React.useState(false);
 
@@ -52,11 +85,18 @@ export const MusicPlayerBar: React.FC<Props> = ({
     origY: 58,
   });
   const latestCoordsRef = React.useRef(coords);
+  const ballCoordsRef = React.useRef<{ x: number; y: number }>(initialBallPos);
+  const barCoordsRef = React.useRef<{ x: number; y: number }>(initialBarPos);
+  const isBallRef = React.useRef(isBall);
+  isBallRef.current = isBall;
 
   React.useEffect(() => {
     if (position && !draggingRef.current) {
-      setCoords(position);
-      latestCoordsRef.current = position;
+      ballCoordsRef.current = position;
+      if (isBallRef.current) {
+        setCoords(position);
+        latestCoordsRef.current = position;
+      }
     }
   }, [position]);
 
@@ -85,18 +125,21 @@ export const MusicPlayerBar: React.FC<Props> = ({
     };
   }, []);
 
-  // 切换条状/悬浮球后重新钳制位置，避免贴边溢出屏幕
+  // 切换条状/悬浮球后分别恢复各自的记忆位置，绝不让展开态钳制覆盖悬浮球位置
   React.useEffect(() => {
+    const target = isBall ? ballCoordsRef.current : barCoordsRef.current;
+    setCoords(target);
+    latestCoordsRef.current = target;
     const raf = window.requestAnimationFrame(() => {
-      const clamped = clampToParent(latestCoordsRef.current.x, latestCoordsRef.current.y);
-      if (clamped.x !== latestCoordsRef.current.x || clamped.y !== latestCoordsRef.current.y) {
-        latestCoordsRef.current = clamped;
-        setCoords(clamped);
-        onPositionChange?.(clamped);
+      const clamped = clampToParent(target.x, target.y);
+      latestCoordsRef.current = clamped;
+      setCoords(clamped);
+      if (isBall) {
+        ballCoordsRef.current = clamped;
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [isBall, clampToParent, onPositionChange]);
+  }, [isBall, clampToParent]);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
@@ -149,6 +192,11 @@ export const MusicPlayerBar: React.FC<Props> = ({
     );
     latestCoordsRef.current = clamped;
     setCoords(clamped);
+    if (isBallRef.current) {
+      ballCoordsRef.current = clamped;
+    } else {
+      barCoordsRef.current = clamped;
+    }
   };
 
   const handlePointerUpOrCancel = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -167,7 +215,14 @@ export const MusicPlayerBar: React.FC<Props> = ({
       } catch {
         // ignore
       }
-      onPositionChange?.(latestCoordsRef.current);
+      if (isBallRef.current) {
+        ballCoordsRef.current = latestCoordsRef.current;
+        writeSavedPos(BALL_POS_KEY, latestCoordsRef.current);
+        onPositionChange?.(latestCoordsRef.current);
+      } else {
+        barCoordsRef.current = latestCoordsRef.current;
+        writeSavedPos(BAR_POS_KEY, latestCoordsRef.current);
+      }
       window.setTimeout(() => {
         suppressClickRef.current = false;
       }, 120);

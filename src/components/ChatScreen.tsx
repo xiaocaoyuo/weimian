@@ -116,6 +116,12 @@ interface Props {
   onSaveWorkbenchItems?: (items: WorkbenchItem[]) => void;
   onOpenWorkbench?: () => void;
   onOpenMusic?: () => void;
+  onAiMusicAction?: (
+    action: 'play' | 'next',
+    query: { title: string; artist?: string },
+    actorName: string,
+    target?: { characterId?: string; groupId?: string }
+  ) => void;
   onReinforceMemoryIds?: (ids: string[]) => void;
   onAcceptCharacterTransfer?: (msg: Message) => void;
   onRejectCharacterTransfer?: (msg: Message) => void;
@@ -183,6 +189,7 @@ export const ChatScreen: React.FC<Props> = ({
   onSaveWorkbenchItems,
   onOpenWorkbench,
   onOpenMusic,
+  onAiMusicAction,
   onReinforceMemoryIds,
   onAcceptCharacterTransfer,
   onRejectCharacterTransfer,
@@ -505,8 +512,10 @@ export const ChatScreen: React.FC<Props> = ({
       moment?: { content: string; imagePrompt?: string };
       deleteMoment?: string;
       imageRequest?: { prompt: string; caption?: string };
+      playMusic?: { title: string; artist?: string };
+      nextMusic?: { title: string; artist?: string };
     } => {
-      const { cleanText: parsedCleanText, isVoice, hasPoke, memeTag, redPacket, transfer, sing, moment, deleteMoment, imageRequest, amapPois, amapRoutes, weatherCities } =
+      const { cleanText: parsedCleanText, isVoice, hasPoke, memeTag, redPacket, transfer, sing, moment, deleteMoment, imageRequest, amapPois, amapRoutes, weatherCities, translation, playMusic, nextMusic } =
         parseCharacterRichActions(rawReply);
       const isNaturalPureChat = !isNovelMode && (character.roleplayStyle || 'natural') === 'natural';
       const cleanText = isNaturalPureChat
@@ -539,12 +548,28 @@ export const ChatScreen: React.FC<Props> = ({
             thoughtContent,
             voiceSeconds: estimatedSec,
             transcriptVisible: false,
+            translatedContent: translation || undefined,
+            showTranslation: false,
             timestamp: now + msgs.length,
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, character);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          const transLines = translation
+            ? translation
+                .split(/\n+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+            : [];
+          const matchByLine = segments.length > 1 && transLines.length === segments.length;
           segments.forEach((seg, segIdx) => {
+            const segTranslation = translation
+              ? matchByLine
+                ? transLines[segIdx]
+                : segIdx === 0
+                  ? translation
+                  : undefined
+              : undefined;
             msgs.push({
               id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
               characterId: character.id,
@@ -552,6 +577,8 @@ export const ChatScreen: React.FC<Props> = ({
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              translatedContent: segTranslation,
+              showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
             });
@@ -747,7 +774,7 @@ export const ChatScreen: React.FC<Props> = ({
         };
       }
 
-      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest };
+      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, playMusic, nextMusic };
     },
     [character, isNovelMode, state.customMemes]
   );
@@ -760,7 +787,7 @@ export const ChatScreen: React.FC<Props> = ({
       userRequestText?: string,
       extra?: { quickOptions?: string[]; catNotes?: { label: string; content: string }[] }
     ) => {
-      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest } = buildCharReplyMessage(
+      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, playMusic, nextMusic } = buildCharReplyMessage(
         rawText,
         prefix,
         thoughtContent,
@@ -771,6 +798,12 @@ export const ChatScreen: React.FC<Props> = ({
       }
       onUpdateMessages(prev => [...prev, ...msgs]);
       onUpdateCharacterSnippet?.(snippet);
+      if (playMusic && onAiMusicAction) {
+        onAiMusicAction('play', playMusic, character.name || 'TA', { characterId: character.id });
+      }
+      if (nextMusic && onAiMusicAction) {
+        onAiMusicAction('next', nextMusic, character.name || 'TA', { characterId: character.id });
+      }
 
       // 异步补全坐标/路程与实时天气数据
       const amapKey = state.apiConfig.amapKey?.trim() || '';

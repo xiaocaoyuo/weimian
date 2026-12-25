@@ -3,7 +3,7 @@ import { AppState, ThemeColors, WorkbenchItem } from '../types';
 import {
   ChevronLeft, Code2, Paintbrush, Play, Trash2, Check,
   Copy, Download, Plus, RotateCcw, Pin, MessageSquareQuote, X, PinOff,
-  Pencil, Bookmark, BookOpen, PenLine, Sparkles, Globe
+  Pencil, Bookmark, BookOpen, PenLine, Sparkles, Globe, GripVertical
 } from 'lucide-react';
 import {
   buildThemeFromPatch,
@@ -100,6 +100,225 @@ export const WorkbenchView: React.FC<Props> = ({
   const [localTarotLocked, setLocalTarotLocked] = React.useState(false);
   const [localBrowserOpen, setLocalBrowserOpen] = React.useState(false);
   const [localBrowserLocked, setLocalBrowserLocked] = React.useState(false);
+
+  const TOOL_ORDER_KEY = 'weimian_library_tool_order_v1';
+  const DEFAULT_TOOL_ORDER = ['novel', 'cowrite', 'tarot', 'browser'] as const;
+  type BuiltinToolId = (typeof DEFAULT_TOOL_ORDER)[number];
+
+  const [toolOrder, setToolOrder] = React.useState<BuiltinToolId[]>(() => {
+    try {
+      const raw = localStorage.getItem(TOOL_ORDER_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          const valid = parsed.filter((id): id is BuiltinToolId =>
+            (DEFAULT_TOOL_ORDER as readonly string[]).includes(String(id))
+          );
+          const unique = Array.from(new Set(valid));
+          for (const defId of DEFAULT_TOOL_ORDER) {
+            if (!unique.includes(defId)) unique.push(defId);
+          }
+          return unique;
+        }
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return [...DEFAULT_TOOL_ORDER];
+  });
+  const [draggingToolId, setDraggingToolId] = React.useState<BuiltinToolId | null>(null);
+  const toolOrderRef = React.useRef<BuiltinToolId[]>(toolOrder);
+  toolOrderRef.current = toolOrder;
+  const listScrollRef = React.useRef<HTMLDivElement | null>(null);
+  const toolCardRefs = React.useRef<Partial<Record<BuiltinToolId, HTMLDivElement | null>>>({});
+  const toolDragTimerRef = React.useRef<number | null>(null);
+  const toolDraggingRef = React.useRef<BuiltinToolId | null>(null);
+  const toolStartPtrRef = React.useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const toolDidDragRef = React.useRef(false);
+
+  const persistToolOrder = React.useCallback((next: BuiltinToolId[]) => {
+    try {
+      localStorage.setItem(TOOL_ORDER_KEY, JSON.stringify(next));
+    } catch {
+      // ignore storage failure
+    }
+  }, []);
+
+  const clearToolDragTimer = React.useCallback(() => {
+    if (toolDragTimerRef.current) {
+      window.clearTimeout(toolDragTimerRef.current);
+      toolDragTimerRef.current = null;
+    }
+  }, []);
+
+  const reorderToolByClientY = React.useCallback((clientY: number) => {
+    const activeId = toolDraggingRef.current;
+    if (!activeId) return;
+    const order = toolOrderRef.current;
+    const currentIdx = order.indexOf(activeId);
+    if (currentIdx === -1) return;
+
+    let targetIdx = currentIdx;
+    for (let i = 0; i < order.length; i += 1) {
+      if (i === currentIdx) continue;
+      const el = toolCardRefs.current[order[i]];
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      const midY = rect.top + rect.height / 2;
+      if (i < currentIdx && clientY < midY) {
+        targetIdx = i;
+        break;
+      }
+      if (i > currentIdx && clientY > midY) {
+        targetIdx = i;
+      }
+    }
+
+    if (targetIdx !== currentIdx) {
+      const next = [...order];
+      const [moved] = next.splice(currentIdx, 1);
+      next.splice(targetIdx, 0, moved);
+      toolOrderRef.current = next;
+      setToolOrder(next);
+    }
+  }, []);
+
+  const finishToolDrag = React.useCallback(() => {
+    clearToolDragTimer();
+    const activeId = toolDraggingRef.current;
+    if (!activeId) return;
+    toolDraggingRef.current = null;
+    setDraggingToolId(null);
+    persistToolOrder(toolOrderRef.current);
+    window.setTimeout(() => {
+      toolDidDragRef.current = false;
+    }, 140);
+  }, [clearToolDragTimer, persistToolOrder]);
+
+  const startToolDragNow = React.useCallback((toolId: BuiltinToolId) => {
+    clearToolDragTimer();
+    toolDraggingRef.current = toolId;
+    toolDidDragRef.current = true;
+    setDraggingToolId(toolId);
+    if (typeof navigator !== 'undefined' && 'vibrate' in navigator) {
+      try {
+        navigator.vibrate(15);
+      } catch {
+        // ignore
+      }
+    }
+  }, [clearToolDragTimer]);
+
+  // 移动端必须在非 passive 的 touchmove 中 preventDefault，才能真正阻断外层列表联动滚动
+  React.useEffect(() => {
+    const container = listScrollRef.current;
+    const onNativeTouchMove = (e: TouchEvent) => {
+      if (!toolDraggingRef.current) return;
+      if (e.cancelable) e.preventDefault();
+      e.stopPropagation();
+      const touch = e.touches[0];
+      if (touch) {
+        reorderToolByClientY(touch.clientY);
+      }
+    };
+    const onNativeTouchEnd = () => {
+      if (toolDraggingRef.current) {
+        finishToolDrag();
+      } else {
+        clearToolDragTimer();
+      }
+    };
+    const onWindowPointerMove = (e: PointerEvent) => {
+      if (!toolDraggingRef.current) return;
+      if (e.pointerType === 'touch') return;
+      e.preventDefault();
+      reorderToolByClientY(e.clientY);
+    };
+    const onWindowPointerUp = () => {
+      if (toolDraggingRef.current) {
+        finishToolDrag();
+      } else {
+        clearToolDragTimer();
+      }
+    };
+
+    if (container) {
+      container.addEventListener('touchmove', onNativeTouchMove, { passive: false });
+    }
+    window.addEventListener('touchend', onNativeTouchEnd, { passive: true });
+    window.addEventListener('touchcancel', onNativeTouchEnd, { passive: true });
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
+    return () => {
+      clearToolDragTimer();
+      if (container) {
+        container.removeEventListener('touchmove', onNativeTouchMove);
+      }
+      window.removeEventListener('touchend', onNativeTouchEnd);
+      window.removeEventListener('touchcancel', onNativeTouchEnd);
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+    };
+  }, [clearToolDragTimer, finishToolDrag, reorderToolByClientY]);
+
+  const handleToolPointerDown = (toolId: BuiltinToolId, e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement | null)?.closest('button')) return;
+    toolStartPtrRef.current = { x: e.clientX, y: e.clientY };
+    toolDidDragRef.current = false;
+    clearToolDragTimer();
+
+    const isHandle = Boolean((e.target as HTMLElement | null)?.closest('[data-tool-drag-handle="true"]'));
+    if (isHandle) {
+      e.preventDefault();
+      e.stopPropagation();
+      startToolDragNow(toolId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    const pointerId = e.pointerId;
+    const targetEl = e.currentTarget;
+    toolDragTimerRef.current = window.setTimeout(() => {
+      startToolDragNow(toolId);
+      try {
+        targetEl.setPointerCapture(pointerId);
+      } catch {
+        // ignore pointer capture failure
+      }
+    }, 220);
+  };
+
+  const handleToolPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!toolDraggingRef.current) {
+      const dx = e.clientX - toolStartPtrRef.current.x;
+      const dy = e.clientY - toolStartPtrRef.current.y;
+      if (Math.hypot(dx, dy) > 10) {
+        clearToolDragTimer();
+      }
+      return;
+    }
+    e.preventDefault();
+    e.stopPropagation();
+    reorderToolByClientY(e.clientY);
+  };
+
+  const handleToolPointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    finishToolDrag();
+  };
   const novelReaderOpen = controlledNovelReaderOpen ?? localNovelReaderOpen;
   const setNovelReaderOpen = onSetNovelReaderOpen ?? setLocalNovelReaderOpen;
   const novelReaderLocked = controlledNovelReaderLocked ?? localNovelReaderLocked;
@@ -572,100 +791,98 @@ export const WorkbenchView: React.FC<Props> = ({
       )}
 
       {/* 材料列表 */}
-      <div className="flex-1 overflow-y-auto px-4 py-3.5 space-y-3">
+      <div
+        ref={listScrollRef}
+        onScroll={() => {
+          if (!toolDraggingRef.current) clearToolDragTimer();
+        }}
+        className={`flex-1 px-4 py-3.5 space-y-3 ${draggingToolId ? 'overflow-hidden' : 'overflow-y-auto'}`}
+        style={{ touchAction: draggingToolId ? 'none' : 'pan-y' }}
+      >
         {(filter === 'widget' || filter === 'all') && (
           <>
-            <div
-              data-ui-component="homeLibraryCard"
-              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
-              style={{
-                ...cardStyle.boxStyle,
-                color: cardStyle.textColor,
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
-                  <BookOpen className="w-5 h-5" />
-                </div>
-                <div className="text-[13px] font-semibold truncate">TXT 小说阅读器</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNovelReaderOpen(true)}
-                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-              >
-                打开
-              </button>
-            </div>
+            {toolOrder.map(toolId => {
+              const isDraggingThis = draggingToolId === toolId;
+              const toolConfig =
+                toolId === 'novel'
+                  ? {
+                      title: 'TXT 小说阅读器',
+                      actionLabel: '打开',
+                      icon: <BookOpen className="w-5 h-5" />,
+                      onOpen: () => setNovelReaderOpen(true),
+                    }
+                  : toolId === 'cowrite'
+                    ? {
+                        title: '共写小说',
+                        actionLabel: '进入',
+                        icon: <PenLine className="w-5 h-5" />,
+                        onOpen: () => setCoWriteOpen(true),
+                      }
+                    : toolId === 'tarot'
+                      ? {
+                          title: '仲夏之子塔罗',
+                          actionLabel: '抽牌',
+                          icon: <Sparkles className="w-5 h-5" />,
+                          onOpen: () => setTarotOpen(true),
+                        }
+                      : {
+                          title: 'API快捷查询',
+                          actionLabel: '打开',
+                          icon: <Globe className="w-5 h-5" />,
+                          onOpen: () => setBrowserOpen(true),
+                        };
 
-            <div
-              data-ui-component="homeLibraryCard"
-              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
-              style={{
-                ...cardStyle.boxStyle,
-                color: cardStyle.textColor,
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
-                  <PenLine className="w-5 h-5" />
+              return (
+                <div
+                  key={toolId}
+                  ref={el => {
+                    toolCardRefs.current[toolId] = el;
+                  }}
+                  data-ui-component="homeLibraryCard"
+                  data-no-lib-swipe="true"
+                  onPointerDown={e => handleToolPointerDown(toolId, e)}
+                  onPointerMove={handleToolPointerMove}
+                  onPointerUp={handleToolPointerEnd}
+                  onPointerCancel={handleToolPointerEnd}
+                  onContextMenu={e => {
+                    if (draggingToolId) e.preventDefault();
+                  }}
+                  className={`w-full shadow-xs flex items-center justify-between gap-2.5 transition-all select-none ${
+                    isDraggingThis ? 'scale-[1.03] shadow-xl relative z-20 opacity-95 ring-2 ring-slate-900/25' : ''
+                  }`}
+                  style={{
+                    ...cardStyle.boxStyle,
+                    color: cardStyle.textColor,
+                    touchAction: isDraggingThis ? 'none' : 'pan-y',
+                  }}
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      data-tool-drag-handle="true"
+                      className="w-6 h-10 -ml-1 flex items-center justify-center opacity-45 hover:opacity-80 cursor-grab active:cursor-grabbing shrink-0"
+                      style={{ touchAction: 'none' }}
+                      aria-label="拖动排序"
+                    >
+                      <GripVertical className="w-4 h-4" />
+                    </div>
+                    <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
+                      {toolConfig.icon}
+                    </div>
+                    <div className="text-[13px] font-semibold truncate">{toolConfig.title}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (toolDidDragRef.current) return;
+                      toolConfig.onOpen();
+                    }}
+                    className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
+                  >
+                    {toolConfig.actionLabel}
+                  </button>
                 </div>
-                <div className="text-[13px] font-semibold truncate">共写小说</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCoWriteOpen(true)}
-                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-              >
-                进入
-              </button>
-            </div>
-
-            <div
-              data-ui-component="homeLibraryCard"
-              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
-              style={{
-                ...cardStyle.boxStyle,
-                color: cardStyle.textColor,
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
-                  <Sparkles className="w-5 h-5" />
-                </div>
-                <div className="text-[13px] font-semibold truncate">仲夏之子塔罗</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setTarotOpen(true)}
-                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-              >
-                抽牌
-              </button>
-            </div>
-
-            <div
-              data-ui-component="homeLibraryCard"
-              className="w-full shadow-xs flex items-center justify-between gap-3 transition-all"
-              style={{
-                ...cardStyle.boxStyle,
-                color: cardStyle.textColor,
-              }}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-10 h-10 rounded-2xl bg-slate-900/10 flex items-center justify-center shrink-0" style={{ color: cardStyle.textColor }}>
-                  <Globe className="w-5 h-5" />
-                </div>
-                <div className="text-[13px] font-semibold truncate">API快捷查询</div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setBrowserOpen(true)}
-                className="px-3.5 py-2 rounded-2xl bg-slate-900/85 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer shrink-0"
-              >
-                打开
-              </button>
-            </div>
+              );
+            })}
           </>
         )}
 

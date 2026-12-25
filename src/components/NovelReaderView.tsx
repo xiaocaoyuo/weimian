@@ -4,7 +4,7 @@ import {
   ChevronLeft, BookOpen, Upload, Trash2, Bookmark, BookmarkPlus, BookmarkMinus,
   Play, Pause, Square, SkipBack, SkipForward, Palette, Headphones,
   List, X, Pencil, Check, Loader2, RefreshCw, Plus, Minus,
-  ScrollText, BookOpenText, Lock, Unlock
+  ScrollText, BookOpenText, Lock, Unlock, Search, ExternalLink, Link2, Download, FileText
 } from 'lucide-react';
 import {
   decodeTxtFile,
@@ -35,6 +35,92 @@ interface Props {
 }
 
 const LAST_BOOK_STORAGE_KEY = 'weimian_novel_reader_last_book_id';
+const NOVEL_SITES_STORAGE_KEY = 'weimian_novel_sites_v1';
+
+interface DiscoverBookItem {
+  id: string;
+  title: string;
+  authors: string;
+  downloads: number;
+  language: string;
+  txtUrl: string;
+  coverUrl?: string;
+}
+
+interface NovelSiteItem {
+  id: string;
+  name: string;
+  url: string;
+  builtin?: boolean;
+}
+
+const BUILTIN_NOVEL_SITES: NovelSiteItem[] = [
+  { id: 'qidian', name: '起点中文网新书榜', url: 'https://www.qidian.com/rank/newbook/', builtin: true },
+  { id: 'fanqie', name: '番茄小说巅峰榜', url: 'https://fanqienovel.com/rank', builtin: true },
+  { id: 'jjwxc', name: '晋江文学城排行榜', url: 'https://www.jjwxc.net/topten.php', builtin: true },
+  { id: 'qimao', name: '七猫中文网热榜', url: 'https://www.qimao.com/paihang/', builtin: true },
+  { id: 'douban', name: '豆瓣读书新书速递', url: 'https://book.douban.com/latest', builtin: true },
+];
+
+type NovelShellBridgeWindow = Window & {
+  AndroidBridge?: {
+    openUrl?: (url: string) => void;
+    openExternalUrl?: (url: string) => void;
+    openBrowser?: (url: string) => void;
+  };
+  WeimianNativeFiles?: { openUrl?: (url: string) => void };
+  plus?: { runtime?: { openURL?: (url: string) => void } };
+};
+
+function normalizeSafeHttpUrl(raw: string): string | null {
+  const s = raw.trim();
+  if (!s) return null;
+  const withScheme = /^https?:\/\//i.test(s) ? s : `https://${s}`;
+  try {
+    const u = new URL(withScheme);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    return u.toString();
+  } catch {
+    return null;
+  }
+}
+
+function openExternalNovelSite(rawUrl: string): boolean {
+  const safeUrl = normalizeSafeHttpUrl(rawUrl);
+  if (!safeUrl || typeof window === 'undefined') return false;
+  const w = window as NovelShellBridgeWindow;
+  try {
+    if (typeof w.plus?.runtime?.openURL === 'function') {
+      w.plus.runtime.openURL(safeUrl);
+      return true;
+    }
+    if (typeof w.AndroidBridge?.openExternalUrl === 'function') {
+      w.AndroidBridge.openExternalUrl(safeUrl);
+      return true;
+    }
+    if (typeof w.AndroidBridge?.openBrowser === 'function') {
+      w.AndroidBridge.openBrowser(safeUrl);
+      return true;
+    }
+    if (typeof w.AndroidBridge?.openUrl === 'function') {
+      w.AndroidBridge.openUrl(safeUrl);
+      return true;
+    }
+    if (typeof w.WeimianNativeFiles?.openUrl === 'function') {
+      w.WeimianNativeFiles.openUrl(safeUrl);
+      return true;
+    }
+  } catch {
+    // fall through
+  }
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const isWv = (/Android/i.test(ua) && /;\s*wv\b/i.test(ua)) || Boolean(w.Capacitor || w.AndroidBridge || w.WeimianNativeFiles || w.plus);
+  if (isWv) {
+    window.location.href = safeUrl;
+    return true;
+  }
+  return false;
+}
 
 const BG_PRESETS = [
   { label: '纯白', value: '#ffffff' },
@@ -248,6 +334,41 @@ export const NovelReaderView: React.FC<Props> = ({
 
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
   const [renameDraft, setRenameDraft] = React.useState('');
+
+  // 书架 / 找书视图与资源导入
+  const [shelfTab, setShelfTab] = React.useState<'shelf' | 'discover'>('shelf');
+  const [discoverSubTab, setDiscoverSubTab] = React.useState<'public' | 'sites' | 'import'>('public');
+  const [discoverLang, setDiscoverLang] = React.useState<'zh' | 'all'>('zh');
+  const [discoverQuery, setDiscoverQuery] = React.useState('');
+  const [discoverLoading, setDiscoverLoading] = React.useState(false);
+  const [discoverError, setDiscoverError] = React.useState<string | null>(null);
+  const [discoverBooks, setDiscoverBooks] = React.useState<DiscoverBookItem[]>([]);
+  const [discoverLoadedOnce, setDiscoverLoadedOnce] = React.useState(false);
+  const [importingBookId, setImportingBookId] = React.useState<string | null>(null);
+  const [importUrlInput, setImportUrlInput] = React.useState('');
+  const [importUrlTitle, setImportUrlTitle] = React.useState('');
+  const [importingUrl, setImportingUrl] = React.useState(false);
+  const [pasteTitle, setPasteTitle] = React.useState('');
+  const [pasteContent, setPasteContent] = React.useState('');
+  const [customSites, setCustomSites] = React.useState<NovelSiteItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(NOVEL_SITES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (x): x is NovelSiteItem =>
+              Boolean(x && typeof x.id === 'string' && typeof x.name === 'string' && typeof x.url === 'string')
+          );
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return [];
+  });
+  const [newSiteName, setNewSiteName] = React.useState('');
+  const [newSiteUrl, setNewSiteUrl] = React.useState('');
 
   // 阅读器UI与状态
   const [panel, setPanel] = React.useState<'none' | 'toc' | 'bookmarks' | 'style' | 'tts'>('none');
@@ -870,6 +991,152 @@ export const NovelReaderView: React.FC<Props> = ({
     }
   };
 
+  const fetchDiscoverBooks = React.useCallback(
+    async (queryText = '', langMode: 'zh' | 'all' = 'zh') => {
+      setDiscoverLoading(true);
+      setDiscoverError(null);
+      try {
+        const qs = new URLSearchParams({ lang: langMode });
+        if (queryText.trim()) qs.set('q', queryText.trim());
+        const res = await fetch(`/api/novel/discover?${qs.toString()}`);
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          books?: DiscoverBookItem[];
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `请求失败 (${res.status})`);
+        }
+        setDiscoverBooks(Array.isArray(data.books) ? data.books : []);
+        setDiscoverLoadedOnce(true);
+      } catch (err) {
+        setDiscoverError(err instanceof Error ? err.message : '书库加载失败');
+        setDiscoverBooks([]);
+      } finally {
+        setDiscoverLoading(false);
+      }
+    },
+    []
+  );
+
+  React.useEffect(() => {
+    if (!activeBook && shelfTab === 'discover' && discoverSubTab === 'public' && !discoverLoadedOnce && !discoverLoading) {
+      void fetchDiscoverBooks('', discoverLang);
+    }
+  }, [activeBook, shelfTab, discoverSubTab, discoverLoadedOnce, discoverLoading, discoverLang, fetchDiscoverBooks]);
+
+  const handleImportFromUrl = async (rawUrl: string, titleHint?: string, bookKey?: string) => {
+    const safeUrl = normalizeSafeHttpUrl(rawUrl);
+    if (!safeUrl) {
+      showToast('请输入有效的 http/https 链接');
+      return;
+    }
+    if (bookKey) setImportingBookId(bookKey);
+    else setImportingUrl(true);
+    try {
+      const res = await fetch('/api/novel/import-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: safeUrl, title: (titleHint || '').trim() }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        ok?: boolean;
+        title?: string;
+        content?: string;
+        byteLength?: number;
+        error?: string;
+      };
+      if (!res.ok || !data.ok || !data.content) {
+        throw new Error(data.error || `导入失败 (${res.status})`);
+      }
+      const paras = splitNovelParagraphs(data.content);
+      if (paras.length === 0) {
+        throw new Error('正文为空');
+      }
+      const cleanTitle = (data.title || titleHint || '在线导入小说').trim();
+      const book: NovelBook = {
+        id: `novel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        title: cleanTitle,
+        content: data.content,
+        fileSize: data.byteLength || data.content.length,
+        importedAt: Date.now(),
+        lastParagraphIndex: 0,
+        totalParagraphs: paras.length,
+        bookmarks: [],
+      };
+      await persistBook(book);
+      showToast(`已导入《${cleanTitle}》`);
+      if (!bookKey) {
+        setImportUrlInput('');
+        setImportUrlTitle('');
+        setShelfTab('shelf');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : '导入失败');
+    } finally {
+      if (bookKey) setImportingBookId(null);
+      else setImportingUrl(false);
+    }
+  };
+
+  const handleSavePastedBook = async () => {
+    const content = pasteContent.trim();
+    if (content.length < 10) {
+      showToast('请先粘贴小说正文');
+      return;
+    }
+    const paras = splitNovelParagraphs(content);
+    if (paras.length === 0) {
+      showToast('正文为空');
+      return;
+    }
+    const cleanTitle = pasteTitle.trim() || paras[0].slice(0, 18) || '粘贴小说';
+    const book: NovelBook = {
+      id: `novel_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      title: cleanTitle,
+      content,
+      fileSize: new TextEncoder().encode(content).length,
+      importedAt: Date.now(),
+      lastParagraphIndex: 0,
+      totalParagraphs: paras.length,
+      bookmarks: [],
+    };
+    await persistBook(book);
+    setPasteTitle('');
+    setPasteContent('');
+    setShelfTab('shelf');
+    showToast(`已保存《${cleanTitle}》`);
+  };
+
+  const handleAddCustomSite = () => {
+    const name = newSiteName.trim();
+    const safeUrl = normalizeSafeHttpUrl(newSiteUrl);
+    if (!name || !safeUrl) {
+      showToast('请填写名称和有效网址');
+      return;
+    }
+    const next = [{ id: `site_${Date.now()}`, name, url: safeUrl }, ...customSites];
+    setCustomSites(next);
+    setNewSiteName('');
+    setNewSiteUrl('');
+    try {
+      localStorage.setItem(NOVEL_SITES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    showToast('已添加书源');
+  };
+
+  const handleDeleteCustomSite = (id: string) => {
+    const next = customSites.filter(s => s.id !== id);
+    setCustomSites(next);
+    try {
+      localStorage.setItem(NOVEL_SITES_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
   const handleToggleLockClick = (e?: React.MouseEvent) => {
     e?.stopPropagation();
     if (!onToggleLock) return;
@@ -1471,8 +1738,281 @@ export const NovelReaderView: React.FC<Props> = ({
           </div>
         )}
 
+        <div className="px-4 pt-2.5 pb-1 shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-white/30 border border-white/40">
+            <button
+              type="button"
+              onClick={() => setShelfTab('shelf')}
+              className={`py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                shelfTab === 'shelf' ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-700 hover:bg-white/40'
+              }`}
+            >
+              书架 ({books.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setShelfTab('discover')}
+              className={`py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                shelfTab === 'discover' ? 'bg-slate-900 text-white shadow-2xs' : 'text-slate-700 hover:bg-white/40'
+              }`}
+            >
+              找书 / 资源
+            </button>
+          </div>
+        </div>
+
         <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-transparent">
-          {loading ? (
+          {shelfTab === 'discover' ? (
+            <div className="space-y-3">
+              <div className="flex items-center gap-1.5">
+                {[
+                  { id: 'public' as const, label: '公版书库' },
+                  { id: 'sites' as const, label: '热门榜单' },
+                  { id: 'import' as const, label: '直链 / 粘贴' },
+                ].map(tab => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setDiscoverSubTab(tab.id)}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-medium cursor-pointer transition-colors ${
+                      discoverSubTab === tab.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-white/35 text-slate-700 border border-white/45 hover:bg-white/55'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {discoverSubTab === 'public' && (
+                <div className="space-y-3">
+                  <form
+                    onSubmit={e => {
+                      e.preventDefault();
+                      void fetchDiscoverBooks(discoverQuery, discoverLang);
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <div className="relative flex-1 min-w-0">
+                      <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={discoverQuery}
+                        onChange={e => setDiscoverQuery(e.target.value)}
+                        placeholder="搜索书名或作者"
+                        className="w-full pl-8 pr-3 py-2 rounded-xl bg-white/45 border border-white/50 text-xs text-slate-900 placeholder:text-slate-500 outline-none focus:bg-white/70"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nextLang = discoverLang === 'zh' ? 'all' : 'zh';
+                        setDiscoverLang(nextLang);
+                        void fetchDiscoverBooks(discoverQuery, nextLang);
+                      }}
+                      className="px-2.5 py-2 rounded-xl bg-white/40 border border-white/50 text-xs font-medium text-slate-800 cursor-pointer shrink-0"
+                    >
+                      {discoverLang === 'zh' ? '中文' : '全部'}
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={discoverLoading}
+                      className="px-3 py-2 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      搜索
+                    </button>
+                  </form>
+
+                  {discoverLoading ? (
+                    <div className="py-12 flex justify-center text-slate-600">
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                    </div>
+                  ) : discoverError ? (
+                    <div className="rounded-2xl bg-white/35 border border-white/45 p-4 text-center space-y-2">
+                      <div className="text-xs text-rose-700">{discoverError}</div>
+                      <button
+                        type="button"
+                        onClick={() => void fetchDiscoverBooks(discoverQuery, discoverLang)}
+                        className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs cursor-pointer"
+                      >
+                        重试
+                      </button>
+                    </div>
+                  ) : discoverBooks.length === 0 ? (
+                    <div className="py-10 text-center text-xs text-slate-600">暂无匹配书籍</div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {discoverBooks.map(item => {
+                        const isBusy = importingBookId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            className="rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 p-3 flex items-center justify-between gap-2.5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-semibold text-slate-900 truncate">
+                                {item.title}
+                              </div>
+                              <div className="text-[11px] text-slate-600 truncate mt-0.5">
+                                {item.authors} · {item.downloads} 次下载
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => void handleImportFromUrl(item.txtUrl, item.title, item.id)}
+                              className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              {isBusy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                              <span>{isBusy ? '导入中' : '导入'}</span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {discoverSubTab === 'sites' && (
+                <div className="space-y-3">
+                  <div className="rounded-2xl bg-white/35 border border-white/45 p-3 space-y-2">
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={newSiteName}
+                        onChange={e => setNewSiteName(e.target.value)}
+                        placeholder="站点名称"
+                        className="w-28 px-2.5 py-1.5 rounded-xl bg-white/55 border border-white/50 text-xs outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newSiteUrl}
+                        onChange={e => setNewSiteUrl(e.target.value)}
+                        placeholder="https://..."
+                        className="flex-1 min-w-0 px-2.5 py-1.5 rounded-xl bg-white/55 border border-white/50 text-xs outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleAddCustomSite}
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer shrink-0"
+                      >
+                        添加
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    {[...customSites, ...BUILTIN_NOVEL_SITES].map(site => (
+                      <div
+                        key={site.id}
+                        className="rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 px-3.5 py-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-semibold text-slate-900 truncate">{site.name}</div>
+                          <div className="text-[11px] text-slate-600 truncate">{site.url}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {!site.builtin && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomSite(site.id)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-white/40 cursor-pointer"
+                              aria-label="删除书源"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <a
+                            href={site.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            onClick={e => {
+                              if (openExternalNovelSite(site.url)) {
+                                e.preventDefault();
+                              }
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" />
+                            <span>访问</span>
+                          </a>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {discoverSubTab === 'import' && (
+                <div className="space-y-3">
+                  <div className="rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 p-3.5 space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5" />
+                      <span>TXT / 网页直链导入</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={importUrlTitle}
+                      onChange={e => setImportUrlTitle(e.target.value)}
+                      placeholder="书名（可选）"
+                      className="w-full px-3 py-2 rounded-xl bg-white/55 border border-white/50 text-xs outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={importUrlInput}
+                      onChange={e => setImportUrlInput(e.target.value)}
+                      placeholder="粘贴 https://...txt 或文章链接"
+                      className="w-full px-3 py-2 rounded-xl bg-white/55 border border-white/50 text-xs outline-none"
+                    />
+                    <button
+                      type="button"
+                      disabled={importingUrl || !importUrlInput.trim()}
+                      onClick={() => void handleImportFromUrl(importUrlInput, importUrlTitle)}
+                      className="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      {importingUrl ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                      <span>{importingUrl ? '正在导入...' : '抓取并导入书架'}</span>
+                    </button>
+                  </div>
+
+                  <div className="rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 p-3.5 space-y-2.5">
+                    <div className="text-xs font-semibold text-slate-800 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>粘贴正文成书</span>
+                    </div>
+                    <input
+                      type="text"
+                      value={pasteTitle}
+                      onChange={e => setPasteTitle(e.target.value)}
+                      placeholder="书名（可选）"
+                      className="w-full px-3 py-2 rounded-xl bg-white/55 border border-white/50 text-xs outline-none"
+                    />
+                    <textarea
+                      value={pasteContent}
+                      onChange={e => setPasteContent(e.target.value)}
+                      placeholder="粘贴章节或整篇文本"
+                      rows={6}
+                      className="w-full px-3 py-2 rounded-xl bg-white/55 border border-white/50 text-xs outline-none resize-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSavePastedBook()}
+                      disabled={pasteContent.trim().length < 10}
+                      className="w-full py-2 rounded-xl bg-slate-900 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      保存到书架
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : loading ? (
             <div className="py-20 flex justify-center text-slate-600">
               <Loader2 className="w-6 h-6 animate-spin" />
             </div>
@@ -1482,13 +2022,22 @@ export const NovelReaderView: React.FC<Props> = ({
                 <BookOpen className="w-7 h-7" />
               </div>
               <div className="text-sm font-medium text-slate-800">书架暂无小说</div>
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-4 py-2 rounded-2xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
-              >
-                导入 TXT 文件
-              </button>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-2 rounded-2xl bg-slate-900 text-white text-xs font-medium cursor-pointer"
+                >
+                  导入 TXT 文件
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShelfTab('discover')}
+                  className="px-4 py-2 rounded-2xl bg-white/45 border border-white/55 text-slate-800 text-xs font-medium cursor-pointer"
+                >
+                  去书库找书
+                </button>
+              </div>
             </div>
           ) : (
             books.map(book => {

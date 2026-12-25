@@ -266,6 +266,10 @@ export default function App() {
   const [musicModalOpen, setMusicModalOpen] = React.useState(false);
   const [currentTrack, setCurrentTrack] = React.useState<MusicTrack | null>(null);
   const [isMusicPlaying, setIsMusicPlaying] = React.useState(false);
+  const currentTrackRef = React.useRef<MusicTrack | null>(null);
+  currentTrackRef.current = currentTrack;
+  const isMusicPlayingRef = React.useRef(false);
+  isMusicPlayingRef.current = isMusicPlaying;
   const [lyricLines, setLyricLines] = React.useState<{ timeSec: number; text: string }[]>([]);
   const [currentLyricLine, setCurrentLyricLine] = React.useState('');
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
@@ -451,6 +455,26 @@ export default function App() {
     [state.characters, state.apiConfig.enableTestAssistant]
   );
 
+  const resolveNextQueuedTrack = React.useCallback(
+    (cur: MusicTrack | null, playlist: MusicTrack[], hotList: MusicTrack[]): MusicTrack | undefined => {
+      if (playlist.length > 0) {
+        if (!cur) return playlist[0];
+        const idx = playlist.findIndex(t => t.id === cur.id);
+        if (idx !== -1 && playlist.length > 1) {
+          return playlist[(idx + 1) % playlist.length];
+        }
+        if (idx === -1) return playlist[0];
+      }
+      if (hotList.length > 0) {
+        if (!cur) return hotList[0];
+        const hotIdx = hotList.findIndex(t => t.id === cur.id);
+        return hotIdx === -1 ? hotList[0] : hotList[(hotIdx + 1) % hotList.length];
+      }
+      return undefined;
+    },
+    []
+  );
+
   const visibleState = React.useMemo<AppState>(
     () => ({
       ...state,
@@ -458,8 +482,19 @@ export default function App() {
       moments: state.apiConfig.enableTestAssistant
         ? state.moments
         : state.moments.filter(m => m.characterId !== TEST_ASSISTANT_ID),
+      activeMusicSession: currentTrack
+        ? {
+            currentTrack,
+            nextTrack: resolveNextQueuedTrack(
+              currentTrack,
+              state.musicPlaylist || [],
+              hotChartTracksRef.current
+            ),
+            isPlaying: isMusicPlaying,
+          }
+        : undefined,
     }),
-    [state, visibleCharacters]
+    [state, visibleCharacters, currentTrack, isMusicPlaying, resolveNextQueuedTrack]
   );
 
   const activeChar: CharacterCard =
@@ -905,6 +940,8 @@ export default function App() {
       location?: Message['locationData'];
       route?: Message['routeData'];
       cleanText: string;
+      playMusic?: { title: string; artist?: string };
+      nextMusic?: { title: string; artist?: string };
     } => {
       const isNovelMode = targetChar.chatDisplayMode === 'novel';
       const {
@@ -921,6 +958,9 @@ export default function App() {
         location,
         route,
         weatherCities,
+        translation,
+        playMusic,
+        nextMusic,
       } = parseCharacterRichActions(rawReply);
       const isNaturalPureChat = !isNovelMode && (targetChar.roleplayStyle || 'natural') === 'natural';
       const cleanText = isNaturalPureChat
@@ -953,12 +993,28 @@ export default function App() {
             thoughtContent,
             voiceSeconds: estimatedSec,
             transcriptVisible: false,
+            translatedContent: translation || undefined,
+            showTranslation: false,
             timestamp: now + msgs.length,
           });
         } else {
           artifacts = extractWorkbenchArtifacts(cleanText, targetChar);
           const segments = !isNovelMode ? splitReplyIntoBubbles(cleanText) : [cleanText];
+          const transLines = translation
+            ? translation
+                .split(/\n+/)
+                .map(s => s.trim())
+                .filter(Boolean)
+            : [];
+          const matchByLine = segments.length > 1 && transLines.length === segments.length;
           segments.forEach((seg, segIdx) => {
+            const segTranslation = translation
+              ? matchByLine
+                ? transLines[segIdx]
+                : segIdx === 0
+                  ? translation
+                  : undefined
+              : undefined;
             msgs.push({
               id: `${prefix}${now}${segIdx > 0 ? '_' + segIdx : ''}`,
               characterId: targetChar.id,
@@ -966,6 +1022,8 @@ export default function App() {
               type: 'text',
               content: seg,
               thoughtContent: segIdx === 0 ? thoughtContent : undefined,
+              translatedContent: segTranslation,
+              showTranslation: false,
               timestamp: now + msgs.length,
               attachedWorkbenchIds: segIdx === 0 && artifacts.length > 0 ? artifacts.map(a => a.id) : undefined,
             });
@@ -1139,7 +1197,7 @@ export default function App() {
                           ? `[表情包] ${memeTag}`
                           : cleanText || (hasPoke ? `${targetChar.name || 'TA'} 拍了拍你` : '嗯哼。');
 
-      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText };
+      return { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText, playMusic, nextMusic };
     },
     []
   );
@@ -1174,7 +1232,22 @@ export default function App() {
     setPendingReplyCounts(prev => ({ ...prev, [targetId]: (prev[targetId] || 0) + 1 }));
     setApiFallbackNoticeByCharId(prev => ({ ...prev, [targetId]: null }));
 
-    const baseSnapshot = options?.stateSnapshot || stateRef.current;
+    const rawSnapshot = options?.stateSnapshot || stateRef.current;
+    const activeCurTrack = currentTrackRef.current;
+    const baseSnapshot: AppState = activeCurTrack
+      ? {
+          ...rawSnapshot,
+          activeMusicSession: {
+            currentTrack: activeCurTrack,
+            nextTrack: resolveNextQueuedTrack(
+              activeCurTrack,
+              rawSnapshot.musicPlaylist || [],
+              hotChartTracksRef.current
+            ),
+            isPlaying: isMusicPlayingRef.current,
+          },
+        }
+      : rawSnapshot;
     const chatMode = options?.chatMode || (targetChar.chatDisplayMode === 'novel' ? 'novel' : 'wechat');
     const includeThoughtChain = options?.includeThoughtChain ?? Boolean(targetChar.showThoughtChain);
 
@@ -1198,13 +1271,20 @@ export default function App() {
         await new Promise(resolve => window.setTimeout(resolve, 680));
       }
 
-      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText } = buildCharReplyMessages(
+      const { msgs, snippet, artifacts, moment, deleteMoment, imageRequest, location, route, cleanText, playMusic, nextMusic } = buildCharReplyMessages(
         targetChar,
         finalRaw,
         options?.prefix || 'msg_r_',
         replyData.thoughtContent,
         stateRef.current.customMemes
       );
+
+      if (playMusic) {
+        void handleAiMusicAction('play', playMusic, targetChar.name || 'TA', { characterId: targetId });
+      }
+      if (nextMusic) {
+        void handleAiMusicAction('next', nextMusic, targetChar.name || 'TA', { characterId: targetId });
+      }
 
       sounds.playReceive();
 
@@ -1766,8 +1846,13 @@ export default function App() {
     return out.sort((a, b) => a.timeSec - b.timeSec);
   };
 
-  const handlePlayTrack = async (track: MusicTrack, announceInChat = false) => {
-    if (currentTrack?.id === track.id && audioRef.current) {
+  const handlePlayTrack = async (
+    track: MusicTrack,
+    announceInChat = false,
+    options?: { autoAdvance?: boolean; switchSource?: 'auto' | 'manual' }
+  ) => {
+    const switchSource = options?.switchSource || (options?.autoAdvance ? 'auto' : undefined);
+    if (!switchSource && currentTrackRef.current?.id === track.id && audioRef.current) {
       if (audioRef.current.paused) {
         audioRef.current.play().then(() => setIsMusicPlaying(true)).catch(() => setIsMusicPlaying(false));
       } else {
@@ -1813,14 +1898,22 @@ export default function App() {
         });
     }
 
-    if (announceInChat) {
+    if (announceInChat || switchSource) {
+      const msgContent =
+        switchSource === 'auto'
+          ? `🎵 歌曲已自动切换为《${track.title}》- ${track.artist}`
+          : switchSource === 'manual'
+            ? `🎵 你切换了歌曲《${track.title}》- ${track.artist}`
+            : activeChatView === 'group' && activeGroup
+              ? `🎵 你在群里分享了一起听《${track.title}》- ${track.artist}`
+              : `🎵 你邀请 ${activeChar.name || 'TA'} 一起听《${track.title}》- ${track.artist}`;
       if (activeChatView === 'group' && activeGroup) {
         const sysMsg: Message = {
-          id: 'sys_gmusic_' + Date.now(),
+          id: `sys_gmusic_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           groupId: activeGroup.id,
           sender: 'system',
           type: 'text',
-          content: `🎵 你在群里分享了一起听《${track.title}》- ${track.artist}`,
+          content: msgContent,
           timestamp: Date.now(),
         };
         setState(prev => ({
@@ -1830,11 +1923,11 @@ export default function App() {
       } else {
         const targetChar = activeChar;
         const sysMsg: Message = {
-          id: 'sys_music_' + Date.now(),
+          id: `sys_music_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           characterId: targetChar.id,
           sender: 'system',
           type: 'text',
-          content: `🎵 你邀请 ${targetChar.name || 'TA'} 一起听《${track.title}》- ${track.artist}`,
+          content: msgContent,
           timestamp: Date.now(),
         };
         setState(prev => ({
@@ -1842,6 +1935,92 @@ export default function App() {
           messages: [...prev.messages, sysMsg],
         }));
       }
+    }
+  };
+
+  const handleAiMusicAction = async (
+    action: 'play' | 'next',
+    query: { title: string; artist?: string },
+    actorName: string,
+    target?: { characterId?: string; groupId?: string }
+  ) => {
+    const keyword = [query.title, query.artist].filter(Boolean).join(' ').trim();
+    if (!keyword) return;
+    try {
+      const searchOnce = async (platform: 'netease' | 'all') => {
+        const res = await fetch(`/api/music/search?q=${encodeURIComponent(keyword)}&platform=${platform}`);
+        if (!res.ok) return [] as MusicTrack[];
+        const data = (await res.json().catch(() => ({}))) as { tracks?: MusicTrack[] };
+        return Array.isArray(data.tracks) ? data.tracks : [];
+      };
+      let tracks = await searchOnce('netease');
+      if (tracks.length === 0) {
+        tracks = await searchOnce('all');
+      }
+      if (tracks.length === 0) return;
+
+      const normTitle = query.title.trim().toLowerCase();
+      const matched =
+        tracks.find(t => t.title.toLowerCase().includes(normTitle)) ||
+        tracks[0];
+
+      const pushSysMsg = (content: string) => {
+        const sysMsg: Message = {
+          id: `sys_aimusic_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+          characterId: target?.groupId ? undefined : target?.characterId || activeChar.id,
+          groupId: target?.groupId,
+          sender: 'system',
+          type: 'text',
+          content,
+          timestamp: Date.now(),
+        };
+        setState(prev => ({
+          ...prev,
+          messages: [...prev.messages, sysMsg],
+        }));
+      };
+
+      if (action === 'play') {
+        setState(prev => {
+          const list = prev.musicPlaylist || [];
+          const exists = list.some(t => t.id === matched.id);
+          return exists
+            ? prev
+            : { ...prev, musicPlaylist: [matched, ...list] };
+        });
+        await handlePlayTrack(matched, false);
+        pushSysMsg(`🎵 ${actorName} 点播了《${matched.title}》- ${matched.artist}`);
+      } else {
+        // 替换当前播放歌曲的下一首（若当前不在歌单中，则插到歌单最前面，并把当前歌放到它前面以便连播）
+        setState(prev => {
+          const cur = currentTrackRef.current;
+          const base = (prev.musicPlaylist || []).filter(t => t.id !== matched.id);
+          let nextPlaylist: MusicTrack[];
+          if (cur) {
+            const curIdx = base.findIndex(t => t.id === cur.id);
+            if (curIdx !== -1) {
+              const copy = [...base];
+              if (copy.length > curIdx + 1) {
+                copy[curIdx + 1] = matched;
+              } else {
+                copy.push(matched);
+              }
+              nextPlaylist = copy;
+            } else {
+              nextPlaylist = [cur, matched, ...base];
+            }
+          } else {
+            nextPlaylist = base.length > 0 ? [matched, ...base.slice(1)] : [matched];
+          }
+          return {
+            ...prev,
+            musicPlaylist: nextPlaylist,
+          };
+        });
+        pushSysMsg(`🎵 ${actorName} 将下一首替换为《${matched.title}》- ${matched.artist}`);
+      }
+    } catch {
+      // ignore music lookup error
     }
   };
 
@@ -1875,15 +2054,16 @@ export default function App() {
     return hotChartPromiseRef.current;
   };
 
-  const handleStepMusic = (dir: -1 | 1) => {
+  const handleStepMusic = (dir: -1 | 1, autoAdvance = false) => {
     const playlist = stateRef.current.musicPlaylist || [];
-    const cur = currentTrack;
+    const cur = currentTrackRef.current;
     const inPlaylistIdx = cur ? playlist.findIndex(t => t.id === cur.id) : -1;
+    const switchSource: 'auto' | 'manual' = autoAdvance ? 'auto' : 'manual';
 
     // 当前曲目在歌单中时，按歌单轮播
     if (inPlaylistIdx !== -1 && playlist.length > 0) {
       const nextIdx = (inPlaylistIdx + dir + playlist.length) % playlist.length;
-      handlePlayTrack(playlist[nextIdx], false);
+      void handlePlayTrack(playlist[nextIdx], false, { autoAdvance, switchSource });
       return;
     }
 
@@ -1892,7 +2072,7 @@ export default function App() {
       if (hotList.length === 0) return;
       const hotIdx = cur ? hotList.findIndex(t => t.id === cur.id) : -1;
       const nextIdx = hotIdx === -1 ? 0 : (hotIdx + dir + hotList.length) % hotList.length;
-      handlePlayTrack(hotList[nextIdx], false);
+      void handlePlayTrack(hotList[nextIdx], false, { autoAdvance, switchSource });
     };
 
     if (hotChartTracksRef.current.length > 0) {
@@ -3722,7 +3902,7 @@ export default function App() {
       <audio
         ref={audioRef}
         className="hidden"
-        onEnded={() => handleStepMusic(1)}
+        onEnded={() => handleStepMusic(1, true)}
         onTimeUpdate={() => {
           if (!audioRef.current || lyricLines.length === 0) return;
           const t = audioRef.current.currentTime;
@@ -3856,6 +4036,7 @@ export default function App() {
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}
                 onOpenWorkbench={() => setHomeLibraryOpen(true)}
                 onOpenMusic={() => setMusicModalOpen(true)}
+                onAiMusicAction={handleAiMusicAction}
                 onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
                 onRejectCharacterTransfer={handleRejectCharacterTransfer}
                 quotedWorkbenchItem={quotedWorkbenchItem}
@@ -3923,6 +4104,7 @@ export default function App() {
                 onSaveWorkbenchItems={handleSaveWorkbenchItems}
                 onOpenWorkbench={() => setHomeLibraryOpen(true)}
                 onOpenMusic={() => setMusicModalOpen(true)}
+                onAiMusicAction={handleAiMusicAction}
                 onReinforceMemoryIds={handleReinforceMemories}
                 onAcceptCharacterTransfer={handleAcceptCharacterTransfer}
                 onRejectCharacterTransfer={handleRejectCharacterTransfer}

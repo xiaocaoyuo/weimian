@@ -4506,6 +4506,232 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     });
   });
 
+  // ── 小说阅读器：公版书库在线搜索 & 安全直链/网页导入 ──
+  const decodeNovelBuffer = (buf: Buffer, contentType: string): string => {
+    if (buf.length === 0) return '';
+    // UTF-8 BOM
+    if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+      return new TextDecoder('utf-8').decode(buf.subarray(3));
+    }
+    // UTF-16 LE / BE BOM
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+      return new TextDecoder('utf-16le').decode(buf.subarray(2));
+    }
+    if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+      return new TextDecoder('utf-16be').decode(buf.subarray(2));
+    }
+    const ctLower = contentType.toLowerCase();
+    if (/charset\s*=\s*(gbk|gb2312|gb18030)/i.test(ctLower)) {
+      try {
+        return new TextDecoder('gb18030').decode(buf);
+      } catch {
+        // fallback below
+      }
+    }
+    const utf8Text = new TextDecoder('utf-8').decode(buf);
+    const badMatches = utf8Text.match(/\uFFFD/g);
+    const badRatio = badMatches ? badMatches.length / Math.max(1, utf8Text.length) : 0;
+    if (badRatio > 0.01) {
+      try {
+        return new TextDecoder('gb18030').decode(buf);
+      } catch {
+        // keep utf8Text
+      }
+    }
+    return utf8Text;
+  };
+
+  const extractPlainTextFromHtml = (html: string): { title: string; text: string } => {
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const rawTitle = (titleMatch?.[1] || '')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const cleaned = html
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<style[\s\S]*?<\/style>/gi, '')
+      .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
+      .replace(/<header[\s\S]*?<\/header>/gi, '')
+      .replace(/<footer[\s\S]*?<\/footer>/gi, '')
+      .replace(/<nav[\s\S]*?<\/nav>/gi, '')
+      .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/li|\/tr)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;/gi, "'")
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+\n/g, '\n')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    return { title: rawTitle, text: cleaned };
+  };
+
+  app.get('/api/novel/discover', async (req, res) => {
+    const q = String(req.query.q || '').trim();
+    const lang = String(req.query.lang || 'zh').toLowerCase();
+    const pageRaw = Number(req.query.page || 1);
+    const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+
+    const params = new URLSearchParams();
+    if (lang === 'zh') params.set('languages', 'zh');
+    if (q) params.set('search', q);
+    if (page > 1) params.set('page', String(page));
+
+    const apiUrl = `https://gutendex.com/books/?${params.toString()}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const resp = await fetch(apiUrl, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': 'Mozilla/5.0 (compatible; NovelReader/1.0)',
+        },
+        signal: controller.signal,
+      });
+      if (!resp.ok) {
+        return res.status(502).json({ ok: false, error: `书库接口返回 ${resp.status}`, books: [] });
+      }
+      const data = (await resp.json()) as {
+        count?: number;
+        next?: string | null;
+        results?: Array<{
+          id: number;
+          title: string;
+          authors?: Array<{ name?: string }>;
+          languages?: string[];
+          download_count?: number;
+          formats?: Record<string, string>;
+        }>;
+      };
+      const books = (data.results || [])
+        .map(item => {
+          const formats = item.formats || {};
+          const txtUrl =
+            formats['text/plain; charset=utf-8'] ||
+            formats['text/plain; charset=us-ascii'] ||
+            formats['text/plain'] ||
+            Object.entries(formats).find(([k, v]) => k.startsWith('text/plain') && !/\.zip$/i.test(v))?.[1] ||
+            '';
+          const coverUrl = formats['image/jpeg'] || '';
+          const authorText = (item.authors || [])
+            .map(a => String(a?.name || '').trim())
+            .filter(Boolean)
+            .join(' / ');
+          return {
+            id: String(item.id),
+            title: String(item.title || '未命名书籍').trim(),
+            authors: authorText || '佚名',
+            downloads: Number(item.download_count || 0),
+            language: (item.languages || [])[0] || '',
+            txtUrl,
+            coverUrl,
+          };
+        })
+        .filter(b => Boolean(b.txtUrl));
+
+      return res.json({
+        ok: true,
+        count: Number(data.count || books.length),
+        hasMore: Boolean(data.next),
+        books,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '书库连接失败';
+      return res.status(502).json({ ok: false, error: msg, books: [] });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  app.post('/api/novel/import-url', async (req, res) => {
+    const rawUrl = String(req.body?.url || '').trim();
+    const customTitle = String(req.body?.title || '').trim();
+    if (!rawUrl) {
+      return res.status(400).json({ ok: false, error: '请输入有效的 TXT 或网页链接' });
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20000);
+    const MAX_NOVEL_BYTES = 6 * 1024 * 1024;
+    try {
+      const { response, finalUrl } = await fetchWithSafeRedirects(rawUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (compatible; NovelReader/1.0)',
+          Accept: 'text/plain,text/html,*/*;q=0.8',
+        },
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        return res.status(502).json({ ok: false, error: `下载失败 (HTTP ${response.status})` });
+      }
+      const chunks: Buffer[] = [];
+      let total = 0;
+      if (response.body) {
+        const reader = response.body.getReader();
+        while (total < MAX_NOVEL_BYTES) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = Buffer.from(value);
+          const remain = MAX_NOVEL_BYTES - total;
+          chunks.push(chunk.length > remain ? chunk.subarray(0, remain) : chunk);
+          total += Math.min(chunk.length, remain);
+        }
+        await reader.cancel().catch(() => {});
+      } else {
+        const all = Buffer.from(await response.arrayBuffer());
+        chunks.push(all.subarray(0, MAX_NOVEL_BYTES));
+        total = Math.min(all.length, MAX_NOVEL_BYTES);
+      }
+
+      const buf = Buffer.concat(chunks);
+      const ct = response.headers.get('content-type') || '';
+      const decoded = decodeNovelBuffer(buf, ct);
+      const looksHtml =
+        ct.toLowerCase().includes('text/html') || /<!doctype html|<html\b|<body\b/i.test(decoded.slice(0, 800));
+
+      let title = customTitle;
+      let content = decoded;
+      if (looksHtml) {
+        const parsed = extractPlainTextFromHtml(decoded);
+        content = parsed.text;
+        if (!title && parsed.title) {
+          title = parsed.title.slice(0, 60);
+        }
+      }
+      if (!title) {
+        try {
+          const u = new URL(finalUrl);
+          const baseName = decodeURIComponent(u.pathname.split('/').pop() || '')
+            .replace(/\.(txt|html?|php|jsp)$/i, '')
+            .trim();
+          title = baseName || u.hostname;
+        } catch {
+          title = '在线导入小说';
+        }
+      }
+      content = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if (!content || content.length < 10) {
+        return res.status(400).json({ ok: false, error: '未提取到有效小说正文，请确认是 TXT 直链或纯正文网页' });
+      }
+      return res.json({
+        ok: true,
+        title: title.slice(0, 80),
+        content,
+        byteLength: total,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '导入失败';
+      return res.status(400).json({ ok: false, error: msg });
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
