@@ -4,7 +4,12 @@ import {
   Plus, Search, Pin, Trash2, EyeOff,
   MessageSquareOff, UserPlus, X, AlertTriangle, Users
 } from 'lucide-react';
-import { resolveComponentStyle } from '../utils/themeStyle';
+import {
+  resolveComponentStyle,
+  resolveThemeAccent,
+  getContrastTextColor,
+  resolveCardSubTextColor,
+} from '../utils/themeStyle';
 
 interface Props {
   characters: CharacterCard[];
@@ -109,6 +114,9 @@ export const CharacterListView: React.FC<Props> = ({
   const searchBoxStyle = resolveComponentStyle(theme, 'homeSearchBox');
   const sessionCardStyle = resolveComponentStyle(theme, 'homeSessionCard');
   const longPressMenuStyle = resolveComponentStyle(theme, 'homeLongPressMenu');
+  const accentColor = resolveThemeAccent(theme);
+  const accentTextColor = getContrastTextColor(accentColor);
+  const sessionSubTextColor = resolveCardSubTextColor(theme, sessionCardStyle, 'homeSessionCard');
 
   const homeVisibleCharacters = React.useMemo(
     () => characters.filter(c => !c.hiddenOnHome),
@@ -281,7 +289,7 @@ export const CharacterListView: React.FC<Props> = ({
         }}
       >
         {members.length === 0 ? (
-          <div className="col-span-2 row-span-2 flex items-center justify-center text-sky-600">
+          <div className="col-span-2 row-span-2 flex items-center justify-center" style={{ color: accentColor }}>
             <Users className="w-5 h-5" />
           </div>
         ) : (
@@ -333,7 +341,7 @@ export const CharacterListView: React.FC<Props> = ({
               style={topBarStyle.pillButtonStyle}
               title="发起多角色群聊"
             >
-              <Users className="w-3.5 h-3.5 text-sky-600" />
+              <Users className="w-3.5 h-3.5" style={{ color: accentColor }} />
               <span>群聊</span>
             </button>
           )}
@@ -343,9 +351,10 @@ export const CharacterListView: React.FC<Props> = ({
               e.stopPropagation();
               onAddNewCharacter();
             }}
-            className="h-8 flex items-center gap-1 px-3 rounded-full text-white font-medium text-xs shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            className="h-8 flex items-center gap-1 px-3 rounded-full font-medium text-xs shadow-sm active:scale-95 transition-all cursor-pointer whitespace-nowrap"
             style={{
-              backgroundColor: theme.userBubbleColor || '#6384f7',
+              backgroundColor: accentColor,
+              color: accentTextColor,
             }}
             title="新建角色卡"
           >
@@ -382,19 +391,22 @@ export const CharacterListView: React.FC<Props> = ({
             className="flex flex-col items-center justify-center py-16 px-6 text-center space-y-4 mt-4 mx-1"
             style={sessionCardStyle.boxStyle}
           >
-            <div className="w-16 h-16 rounded-full bg-white/60 text-sky-500 flex items-center justify-center shadow-inner border border-white/70">
+            <div
+              className="w-16 h-16 rounded-full bg-white/60 flex items-center justify-center shadow-inner border border-white/70"
+              style={{ color: accentColor }}
+            >
               <UserPlus className="w-8 h-8" />
             </div>
             <div>
-              <div className="text-sm font-bold" style={{ color: theme.titleColor }}>
+              <div className="text-sm font-bold" style={{ color: sessionCardStyle.textColor }}>
                 {characters.length === 0 ? '暂无角色卡' : '未找到匹配的会话'}
               </div>
             </div>
             <button
               type="button"
               onClick={onAddNewCharacter}
-              className="px-5 py-2.5 rounded-xl text-white text-xs font-semibold shadow-md active:scale-95 transition-all cursor-pointer"
-              style={{ backgroundColor: theme.userBubbleColor || '#6384f7' }}
+              className="px-5 py-2.5 rounded-xl text-xs font-semibold shadow-md active:scale-95 transition-all cursor-pointer"
+              style={{ backgroundColor: accentColor, color: accentTextColor }}
             >
               新建角色卡
             </button>
@@ -425,9 +437,7 @@ export const CharacterListView: React.FC<Props> = ({
                   className="flex items-center gap-3 transition-all cursor-pointer relative group active:scale-[0.985]"
                   style={{
                     ...sessionCardStyle.boxStyle,
-                    ...(isSelected && theme.userBubbleColor
-                      ? { borderColor: theme.userBubbleColor }
-                      : {}),
+                    ...(isSelected ? { borderColor: accentColor } : {}),
                   }}
                 >
                   {renderGroupMosaic(group)}
@@ -435,22 +445,22 @@ export const CharacterListView: React.FC<Props> = ({
                   <div className="flex-1 min-w-0 pr-1">
                     <div className="flex items-center justify-between mb-0.5">
                       <div className="flex items-center gap-1.5 truncate">
-                        <span className="font-bold text-sm truncate" style={{ color: theme.titleColor }}>
+                        <span className="font-bold text-sm truncate" style={{ color: sessionCardStyle.textColor }}>
                           {group.name}
                         </span>
-                        <span className="text-[11px] shrink-0 opacity-75 tabular-nums" style={{ color: theme.subtitleColor }}>
+                        <span className="text-[11px] shrink-0 opacity-75 tabular-nums" style={{ color: sessionSubTextColor }}>
                           · {memberCount}人{group.chatDisplayMode === 'novel' ? ' · 小说模式' : ''}
                         </span>
                         {group.isPinned && (
-                          <Pin className="w-3 h-3 text-sky-500 rotate-45 shrink-0" />
+                          <Pin className="w-3 h-3 rotate-45 shrink-0" style={{ color: accentColor }} />
                         )}
                       </div>
-                      <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: theme.subtitleColor }}>
+                      <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: sessionSubTextColor }}>
                         {formatTime(lastDialogByKey.get(`group:${group.id}`)?.timestamp || group.lastMessageTime || group.createdAt)}
                       </span>
                     </div>
 
-                    <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
+                    <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: sessionSubTextColor }}>
                       {lastDialogByKey.get(`group:${group.id}`)?.text || group.lastMessage || '点击进入群聊一起聊天...'}
                     </p>
                   </div>
@@ -481,9 +491,7 @@ export const CharacterListView: React.FC<Props> = ({
                 className="flex items-center gap-3 transition-all cursor-pointer relative group active:scale-[0.985]"
                 style={{
                   ...sessionCardStyle.boxStyle,
-                  ...(isSelected && theme.userBubbleColor
-                    ? { borderColor: theme.userBubbleColor }
-                    : {}),
+                  ...(isSelected ? { borderColor: accentColor } : {}),
                 }}
               >
                 {/* 头像 */}
@@ -504,19 +512,19 @@ export const CharacterListView: React.FC<Props> = ({
                 <div className="flex-1 min-w-0 pr-1">
                   <div className="flex items-center justify-between mb-0.5">
                     <div className="flex items-center gap-1.5 truncate">
-                      <span className="font-bold text-sm truncate" style={{ color: theme.titleColor }}>
+                      <span className="font-bold text-sm truncate" style={{ color: sessionCardStyle.textColor }}>
                         {char.name || '未命名角色'}
                       </span>
                       {char.statusText && (
-                        <span className="text-[11px] truncate opacity-75" style={{ color: theme.subtitleColor }}>
+                        <span className="text-[11px] truncate opacity-75" style={{ color: sessionSubTextColor }}>
                           · {char.statusText}
                         </span>
                       )}
                       {char.isPinned && (
-                        <Pin className="w-3 h-3 text-sky-500 rotate-45 shrink-0" />
+                        <Pin className="w-3 h-3 rotate-45 shrink-0" style={{ color: accentColor }} />
                       )}
                     </div>
-                    <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: theme.subtitleColor }}>
+                    <span className="text-[10px] shrink-0 font-mono tabular-nums opacity-75" style={{ color: sessionSubTextColor }}>
                       {formatTime(lastDialogByKey.get(`char:${char.id}`)?.timestamp || char.lastMessageTime)}
                     </span>
                   </div>
@@ -524,12 +532,12 @@ export const CharacterListView: React.FC<Props> = ({
                   {isReplying ? (
                     <p
                       className="text-xs truncate leading-relaxed font-medium animate-pulse"
-                      style={{ color: theme.userBubbleColor || '#6384f7' }}
+                      style={{ color: accentColor }}
                     >
                       {char.chatDisplayMode === 'novel' ? '正在续写中...' : '对方正在输入...'}
                     </p>
                   ) : (
-                    <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: theme.subtitleColor }}>
+                    <p className="text-xs truncate leading-relaxed opacity-85" style={{ color: sessionSubTextColor }}>
                       {lastDialogByKey.get(`char:${char.id}`)?.text || char.lastMessage || char.greeting || '点击进入聊天...'}
                     </p>
                   )}
@@ -575,14 +583,15 @@ export const CharacterListView: React.FC<Props> = ({
                     )}
                   </div>
                 )}
-                <span className="font-bold text-xs text-slate-800 truncate">
+                <span className="font-bold text-xs truncate" style={{ color: longPressMenuStyle.textColor }}>
                   {actionSheetItem.data.name || '未命名'}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={closeSheet}
-                className="w-7 h-7 rounded-full hover:bg-black/5 text-slate-400 hover:text-slate-600 flex items-center justify-center cursor-pointer shrink-0"
+                className="w-7 h-7 rounded-full hover:bg-black/5 opacity-60 hover:opacity-100 flex items-center justify-center cursor-pointer shrink-0"
+                style={{ color: longPressMenuStyle.textColor }}
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -597,9 +606,10 @@ export const CharacterListView: React.FC<Props> = ({
                       onToggleGroupPin?.(actionSheetItem.data.id);
                       closeSheet();
                     }}
-                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-800 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                    style={{ color: longPressMenuStyle.textColor }}
                   >
-                    <Pin className={`w-4 h-4 ${actionSheetItem.data.isPinned ? 'text-amber-500' : 'text-sky-500'}`} />
+                    <Pin className="w-4 h-4" style={{ color: actionSheetItem.data.isPinned ? '#f59e0b' : accentColor }} />
                     <span>{actionSheetItem.data.isPinned ? '取消置顶群聊' : '置顶群聊'}</span>
                   </button>
 
@@ -610,9 +620,10 @@ export const CharacterListView: React.FC<Props> = ({
                         onEditGroup(actionSheetItem.data);
                         closeSheet();
                       }}
-                      className="w-full min-h-[42px] px-3 rounded-xl hover:bg-slate-100/90 text-slate-700 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                      className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
+                      style={{ color: longPressMenuStyle.textColor }}
                     >
-                      <Users className="w-4 h-4 text-sky-600" />
+                      <Users className="w-4 h-4" style={{ color: accentColor }} />
                       <span>管理群成员与群名</span>
                     </button>
                   )}
@@ -661,7 +672,7 @@ export const CharacterListView: React.FC<Props> = ({
                     className="w-full min-h-[42px] px-3 rounded-xl hover:bg-black/5 text-xs font-medium flex items-center gap-2.5 transition-colors cursor-pointer"
                     style={{ color: longPressMenuStyle.textColor }}
                   >
-                    <Pin className={`w-4 h-4 ${actionSheetItem.data.isPinned ? 'text-amber-500' : 'text-sky-500'}`} />
+                    <Pin className="w-4 h-4" style={{ color: actionSheetItem.data.isPinned ? '#f59e0b' : accentColor }} />
                     <span>{actionSheetItem.data.isPinned ? '取消置顶聊天' : '置顶聊天'}</span>
                   </button>
 

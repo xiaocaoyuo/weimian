@@ -238,6 +238,70 @@ export async function deleteTarotReading(id: string): Promise<void> {
   });
 }
 
+export async function exportAllTarotData(): Promise<{
+  cards: TarotCard[];
+  history: TarotReadingRecord[];
+  settings: TarotSettingsMeta;
+}> {
+  const [cards, history, settings] = await Promise.all([
+    loadTarotDeck(),
+    loadTarotHistory(),
+    loadTarotSettings(),
+  ]);
+  return { cards, history, settings };
+}
+
+export async function restoreAllTarotData(data: {
+  cards?: unknown;
+  history?: unknown;
+  settings?: unknown;
+}): Promise<{ cards: number; history: number }> {
+  let cardsCount = 0;
+  let historyCount = 0;
+  if (Array.isArray(data.cards) && data.cards.length > 0) {
+    const merged = mergeCardsWithDefaults(data.cards as TarotCard[], false);
+    await saveTarotCardsBatch(merged);
+    cardsCount = merged.length;
+  }
+  if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+    const val = data.settings as Partial<TarotSettingsMeta>;
+    await saveTarotSettings({
+      allowReversed: val.allowReversed ?? DEFAULT_TAROT_SETTINGS.allowReversed,
+      lastSpreadId: val.lastSpreadId || DEFAULT_TAROT_SETTINGS.lastSpreadId,
+      cardBackUrl:
+        typeof val.cardBackUrl === 'string' && val.cardBackUrl.startsWith('data:image/')
+          ? val.cardBackUrl
+          : undefined,
+      deckVersion: typeof val.deckVersion === 'number' ? val.deckVersion : LITHA_DECK_VERSION,
+    });
+  }
+  if (Array.isArray(data.history)) {
+    const valid = data.history.filter(
+      (r): r is TarotReadingRecord => Boolean(r && typeof r === 'object' && 'id' in (r as Record<string, unknown>))
+    );
+    memoryHistory = [...valid].sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    const db = await openTarotDb();
+    if (db) {
+      await new Promise<void>(resolve => {
+        try {
+          const tx = db.transaction(STORE_HISTORY, 'readwrite');
+          const store = tx.objectStore(STORE_HISTORY);
+          store.clear();
+          for (const rec of valid) {
+            store.put(rec);
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+        } catch {
+          resolve();
+        }
+      });
+    }
+    historyCount = valid.length;
+  }
+  return { cards: cardsCount, history: historyCount };
+}
+
 // ===== CSPRNG 加密安全洗牌、三堆切牌与不放回抽牌 =====
 function randomUint32(): number {
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {

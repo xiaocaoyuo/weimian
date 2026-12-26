@@ -4,8 +4,9 @@ import { ArrowLeft, Download, Upload, Trash2, HardDrive, CheckCircle, AlertTrian
 import {
   DEFAULT_BACKUP_SELECTION,
   exportBackup,
-  buildSelectiveBackupPayload,
+  buildSelectiveBackupPayloadAsync,
   importSelectiveBackupData,
+  restoreAllPluginBackupData,
   getStorageMetrics,
   getDefaultState,
   getRealStorageQuota,
@@ -114,10 +115,12 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
     if (!file) return;
     try {
       const text = await file.text();
-      const parsed = JSON.parse(text);
+      const parsed = JSON.parse(text) as Record<string, unknown>;
       const { nextState, importedModules } = importSelectiveBackupData(state, parsed);
+      const pluginRestored = await restoreAllPluginBackupData(parsed.pluginData);
       onRestoreState(nextState);
-      showFeedback('success', `已导入并还原：${importedModules.join('、')}`);
+      const summary = [...importedModules, ...pluginRestored];
+      showFeedback('success', `已导入并还原：${summary.join('、')}`);
     } catch {
       showFeedback('error', '导入失败，请检查备份文件是否为合法的 JSON 格式。');
     }
@@ -125,17 +128,28 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
   };
 
   const handleGenerateRelayCode = async () => {
-    if (!hasAnySelected) {
-      showFeedback('error', '请至少勾选一项要打包的内容');
-      return;
-    }
     setRelayGenerating(true);
     try {
-      const { filename, payload } = buildSelectiveBackupPayload(state, selection);
+      // 6 位转移码始终全量打包所有应用数据 + 库内全部插件数据
+      let { filename, payload } = await buildSelectiveBackupPayloadAsync(state, true, {
+        includeRingtones: true,
+        maxRingtoneBytes: 10 * 1024 * 1024,
+      });
+      let bodyStr = JSON.stringify({ filename, payload });
+      let skippedRingtonesNote = '';
+      if (bodyStr.length > 42 * 1024 * 1024) {
+        const retry = await buildSelectiveBackupPayloadAsync(state, true, {
+          includeRingtones: false,
+        });
+        filename = retry.filename;
+        payload = retry.payload;
+        bodyStr = JSON.stringify({ filename, payload });
+        skippedRingtonesNote = '（体积较大，已自动略过自定义铃声音频，其余库插件数据均已包含）';
+      }
       const res = await fetch('/api/backup/relay', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename, payload }),
+        body: bodyStr,
       });
       const json = (await res.json().catch(() => ({}))) as {
         ok?: boolean;
@@ -147,7 +161,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
         throw new Error(json.error || `生成失败 (HTTP ${res.status})`);
       }
       setRelayCodeInfo({ code: json.code, expiresAt: json.expiresAt || Date.now() + 15 * 60 * 1000 });
-      showFeedback('success', `已生成 6 位转移码：${json.code}（15 分钟内有效，可安全卸载重装后在新版输入还原）`);
+      showFeedback('success', `已全量生成 6 位转移码：${json.code}（含库内插件数据，15 分钟内有效）${skippedRingtonesNote}`);
     } catch (err) {
       showFeedback('error', err instanceof Error ? err.message : '生成转移码失败');
     } finally {
@@ -172,10 +186,13 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
       if (!res.ok || !json.data) {
         throw new Error(json.error || `还原失败 (HTTP ${res.status})`);
       }
-      const { nextState, importedModules } = importSelectiveBackupData(state, json.data);
+      const rawData = json.data as Record<string, unknown>;
+      const { nextState, importedModules } = importSelectiveBackupData(state, rawData);
+      const pluginRestored = await restoreAllPluginBackupData(rawData.pluginData);
       onRestoreState(nextState);
       setRestoreCodeInput('');
-      showFeedback('success', `已通过转移码成功还原：${importedModules.join('、')}`);
+      const summary = [...importedModules, ...pluginRestored];
+      showFeedback('success', `已通过转移码成功还原：${summary.join('、')}`);
     } catch (err) {
       showFeedback('error', err instanceof Error ? err.message : '转移码还原失败');
     } finally {
@@ -328,6 +345,10 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
             ))}
           </div>
 
+          <p className="text-[11px] text-slate-500">
+            勾选「全部导出」时，会自动包含库里全部插件数据（小说阅读器书籍与进度、塔罗牌面与记录、共写故事、浏览器书签/历史、防晕车配置、插件锁状态、工具排序与本地铃声）。
+          </p>
+
           <div className="grid grid-cols-2 gap-3 pt-1">
             <button
               type="button"
@@ -380,7 +401,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
         <div className="p-4 rounded-3xl bg-white/68 backdrop-blur-xl border border-white/80 shadow-sm space-y-3">
           <div className="flex items-center gap-1.5">
             <CloudUpload className="w-4 h-4 text-sky-600" />
-            <h3 className="text-xs font-semibold text-slate-700">6 位云端转移码</h3>
+            <h3 className="text-xs font-semibold text-slate-700">6 位云端转移码（全量含库插件数据）</h3>
           </div>
 
           <button
@@ -390,7 +411,7 @@ export const BackupView: React.FC<Props> = ({ state, theme, onRestoreState, onCl
             className="w-full py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-60 shadow-xs"
           >
             <CloudUpload className="w-4 h-4" />
-            <span>{relayGenerating ? '正在上传打包中...' : '生成 6 位云端转移码（免导出文件迁移）'}</span>
+            <span>{relayGenerating ? '正在全量上传打包中...' : '生成 6 位云端转移码（全量含库插件）'}</span>
           </button>
 
           {relayCodeInfo && (

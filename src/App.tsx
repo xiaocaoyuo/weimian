@@ -164,6 +164,14 @@ export default function App() {
     if (motionCuesConfigRef.current.enabled) {
       trySyncNativeMotionOverlay(motionCuesConfigRef.current, false);
     }
+    const onMotionCuesUpdated = () => {
+      const latest = loadMotionCuesConfig();
+      motionCuesConfigRef.current = latest;
+      setMotionCuesConfig(latest);
+      trySyncNativeMotionOverlay(latest, false);
+    };
+    window.addEventListener('weimian:motion-cues-updated', onMotionCuesUpdated);
+    return () => window.removeEventListener('weimian:motion-cues-updated', onMotionCuesUpdated);
   }, []);
   const toggleNovelReaderLocked = React.useCallback(() => {
     setNovelReaderLocked(prev => {

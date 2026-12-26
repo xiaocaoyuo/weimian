@@ -548,6 +548,8 @@ export interface ThemeColors {
   charBubbleTextColor?: string;
   userBubbleColor: string;
   charBubbleColor: string;
+  /** 全局强调色（控制 +新建、好友/通话选中标签、底部导航高亮、置顶与群聊图标等；未设置时回退到 userBubbleColor） */
+  accentColor?: string;
   quoteTextColor: string;
   quoteSenderColor: string;
   placeholderColor: string;

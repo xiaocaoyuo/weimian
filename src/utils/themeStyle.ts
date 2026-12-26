@@ -1941,3 +1941,45 @@ export function resolveTransferCardStyle(
   };
 }
 
+/**
+ * 解析全局强调色：优先读取主题独立的 accentColor，兼容旧主题回退到 userBubbleColor，再兜底默认蓝。
+ */
+export function resolveThemeAccent(theme?: Partial<ThemeColors> | null): string {
+  const custom = theme?.accentColor?.trim();
+  if (custom) return custom;
+  const legacy = theme?.userBubbleColor?.trim();
+  if (legacy) return legacy;
+  return '#6384f7';
+}
+
+/**
+ * 根据背景色亮度自动返回高对比文字色（深色背景白字，浅色背景深字）。
+ */
+export function getContrastTextColor(bgColor?: string | null): string {
+  const { hex } = parseColorAndAlpha(bgColor || '#6384f7', '#6384f7', 1);
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return '#ffffff';
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return luminance > 0.68 ? '#1e293b' : '#ffffff';
+}
+
+/**
+ * 解析卡片内副标题/状态/性别/预览/时间戳文字颜色：
+ * 若用户在「当前框文字色」里为该卡片单独改过颜色（与全局主文字色不同），
+ * 则整张卡片的副文字也跟随该自定义色；否则尊重全局 subtitleColor。
+ */
+export function resolveCardSubTextColor(
+  theme: Partial<ThemeColors> | undefined | null,
+  cardStyle: ResolvedComponentStyle,
+  componentId: ThemeComponentId
+): string {
+  const customText = theme?.components?.[componentId]?.textColor?.trim();
+  const globalTitle = (theme?.titleColor || '#1e293b').trim().toLowerCase();
+  if (customText && customText.toLowerCase() !== globalTitle) {
+    return customText;
+  }
+  return theme?.subtitleColor || cardStyle.textColor || '#475569';
+}

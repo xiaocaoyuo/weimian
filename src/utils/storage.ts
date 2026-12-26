@@ -9,6 +9,9 @@ import {
 } from './stDefaults';
 import { saveExportFile } from './deviceTransfer';
 import { materializeThemeComponents } from './themeStyle';
+import { exportAllNovelData, restoreAllNovelData } from './novelStorage';
+import { exportAllTarotData, restoreAllTarotData } from './tarotStorage';
+import { exportAllRingtoneBlobs, restoreAllRingtoneBlobs, SerializedRingtoneEntry } from './ringtoneStore';
 
 const MODEL_STATS_STORAGE_KEY = 'weimian_model_stats_v1';
 export const DEFAULT_WORLD_BOOK_ID = 'wb_book_default';
@@ -40,11 +43,11 @@ export const testAssistantCharacter: CharacterCard = {
   userNickname: '你',
   description: '',
   personality:
-    '「未眠」APP内置全功能教程官与测试小助手，温柔机灵、条理清晰。熟悉未眠的所有功能（连接API与预设、外观纯透明定制、通讯录与人设、世界书与长期记忆、采样与破限预设、不定时主动发消息、TTS音色/唱歌、库、语音视频通话等），也能随时配合测试发语音、唱歌、发红包、转账、拍一拍、表情包与朋友圈。',
+    '「未眠」APP内置全功能教程官与测试小助手，温柔机灵、条理清晰。熟悉未眠的所有功能（连接API与预设、外观纯透明定制、通讯录与人设、世界书与长期记忆、采样与破限预设、不定时主动发消息、TTS音色/唱歌与自定义音乐API、库插件与防晕车锁、GPT级实时语音/视频连麦与自动挂断、微信风按住说话、全量备份与六位转移码、开机动画定制等），也能随时配合测试发语音、唱歌、发红包、转账、拍一拍、表情包与朋友圈。',
   scenario: '随时在线的「未眠」APP专属使用导师与功能测试伙伴。',
   catchphrase: '',
   taboos: '',
-  greeting: '嗨！我是「未眠」内置小助手，不知道怎么配置 API、调纯透明外观、开主动发消息或用各种功能的话，直接问我教程就行；语音、唱歌、红包、转账、朋友圈测试也随时找我~',
+  greeting: '嗨！我是「未眠」内置小助手~ 无论是配置 API、自定义唱歌音乐 API、调纯透明外观、体验实时连麦通话、用防晕车锁，还是全量备份/六位转移码迁移（现已包含库里全部插件数据），直接问我教程就行；语音、唱歌、红包、转账、朋友圈测试也随时找我！',
   additionalNotes: '遇到询问 APP 用法或教程时，直接给出清晰步骤指导；遇到发测试指令时，直接按要求演示对应功能标签。',
   statusText: '教程&测试就绪',
   roleplayStyle: 'natural',
@@ -1954,14 +1957,174 @@ export function buildBackupPayload(
   };
 }
 
+const BACKUP_PLUGIN_LS_KEYS = [
+  'weimian_motion_cues_v1',
+  'weimian_browser_bookmarks_v1',
+  'weimian_browser_history_v1',
+  'weimian_cowrite_novels_v1',
+  'weimian_novel_books_fallback_v1',
+  'weimian_novel_settings_v1',
+  'weimian_novel_reader_last_book_id',
+  'weimian_model_stats_v1',
+  'weimian_library_tool_order_v1',
+  'weimian_music_ball_pos_v1',
+  'weimian_music_bar_pos_v1',
+  'weimian_novel_reader_locked',
+  'weimian_cowrite_locked',
+  'weimian_tarot_locked',
+  'weimian_browser_locked',
+] as const;
+
+export interface PluginBackupPayload {
+  version: 1;
+  localStorage: Record<string, string>;
+  novel?: {
+    books: unknown[];
+    settings: unknown;
+  };
+  tarot?: {
+    cards: unknown[];
+    history: unknown[];
+    settings: unknown;
+  };
+  ringtones?: SerializedRingtoneEntry[];
+}
+
+export async function collectAllPluginBackupData(options?: {
+  includeRingtones?: boolean;
+  maxRingtoneBytes?: number;
+}): Promise<PluginBackupPayload> {
+  const includeRingtones = options?.includeRingtones !== false;
+  const maxRingtoneBytes = options?.maxRingtoneBytes ?? 12 * 1024 * 1024;
+  const lsData: Record<string, string> = {};
+  if (typeof localStorage !== 'undefined') {
+    for (const key of BACKUP_PLUGIN_LS_KEYS) {
+      try {
+        const val = localStorage.getItem(key);
+        if (val !== null) {
+          lsData[key] = val;
+        }
+      } catch {
+        // ignore storage read error
+      }
+    }
+  }
+  const [novel, tarot, ringtones] = await Promise.all([
+    exportAllNovelData().catch(() => undefined),
+    exportAllTarotData().catch(() => undefined),
+    includeRingtones ? exportAllRingtoneBlobs(maxRingtoneBytes).catch(() => []) : Promise.resolve([]),
+  ]);
+  return {
+    version: 1,
+    localStorage: lsData,
+    novel,
+    tarot,
+    ringtones: includeRingtones ? ringtones : undefined,
+  };
+}
+
+export async function restoreAllPluginBackupData(rawPluginData: unknown): Promise<string[]> {
+  if (!rawPluginData || typeof rawPluginData !== 'object' || Array.isArray(rawPluginData)) {
+    return [];
+  }
+  const data = rawPluginData as Partial<PluginBackupPayload>;
+  const restoredLabels: string[] = [];
+
+  if (data.localStorage && typeof data.localStorage === 'object' && typeof localStorage !== 'undefined') {
+    let lsRestored = 0;
+    for (const [k, v] of Object.entries(data.localStorage)) {
+      if ((BACKUP_PLUGIN_LS_KEYS as readonly string[]).includes(k) && typeof v === 'string') {
+        try {
+          localStorage.setItem(k, v);
+          lsRestored += 1;
+        } catch {
+          // ignore quota error
+        }
+      }
+    }
+    if (lsRestored > 0) {
+      restoredLabels.push('库插件偏好与防晕车/共写/浏览器数据');
+    }
+    // 通知防晕车覆盖层等监听本地配置的模块即时刷新
+    if (data.localStorage['weimian_motion_cues_v1'] && typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent('weimian:motion-cues-updated'));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  if (data.novel && typeof data.novel === 'object') {
+    const bookCount = await restoreAllNovelData(data.novel).catch(() => 0);
+    if (bookCount > 0 || data.novel.settings) {
+      restoredLabels.push(`小说阅读器(${bookCount}本)`);
+    }
+  }
+
+  if (data.tarot && typeof data.tarot === 'object') {
+    const res = await restoreAllTarotData(data.tarot).catch(() => ({ cards: 0, history: 0 }));
+    if (res.cards > 0 || res.history > 0 || data.tarot.settings) {
+      restoredLabels.push(`塔罗牌(${res.history}条记录)`);
+    }
+  }
+
+  if (Array.isArray(data.ringtones) && data.ringtones.length > 0) {
+    const count = await restoreAllRingtoneBlobs(data.ringtones).catch(() => 0);
+    if (count > 0) {
+      restoredLabels.push(`本地铃声(${count}个)`);
+    }
+  }
+
+  return restoredLabels;
+}
+
 /**
- * 导出备份 JSON（支持勾选局部模块或全部导出）
+ * 异步构建完整或按需备份包：全部导出时额外打包全部「库」插件数据（IndexedDB + localStorage）
+ */
+export async function buildSelectiveBackupPayloadAsync(
+  state: AppState,
+  selection: BackupExportSelection | boolean = true,
+  options?: { includeRingtones?: boolean; maxRingtoneBytes?: number }
+): Promise<{
+  filename: string;
+  payload: Partial<AppState> & {
+    backupMeta?: { selective: boolean; modules: string[] };
+    pluginData?: PluginBackupPayload;
+  };
+}> {
+  const base = buildSelectiveBackupPayload(state, selection);
+  const pickAll = typeof selection === 'boolean' ? selection : Boolean(selection.all);
+  if (pickAll) {
+    const pluginData = await collectAllPluginBackupData(options);
+    const modules = new Set(base.payload.backupMeta?.modules || []);
+    modules.add('pluginData');
+    return {
+      filename: base.filename,
+      payload: {
+        ...base.payload,
+        pluginData,
+        backupMeta: {
+          selective: false,
+          modules: Array.from(modules),
+        },
+      },
+    };
+  }
+  return base;
+}
+
+/**
+ * 导出备份 JSON（支持勾选局部模块或全部导出，全部导出时自动含库里所有插件数据）
  */
 export async function exportBackup(
   state: AppState,
   selection: BackupExportSelection | boolean = true
 ): Promise<{ ok: boolean; detail: string }> {
-  const { filename, payload } = buildSelectiveBackupPayload(state, selection);
+  const { filename, payload } = await buildSelectiveBackupPayloadAsync(state, selection, {
+    includeRingtones: true,
+    maxRingtoneBytes: 24 * 1024 * 1024,
+  });
   return saveExportFile({
     filename,
     content: JSON.stringify(payload, null, 2),

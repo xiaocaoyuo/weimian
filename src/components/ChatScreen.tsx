@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { sounds, blobToDataUrl, transcribeAudioWithApi, resolveCharacterVoiceConfig } from '../utils/audio';
 import { ExpandableTextarea } from './ExpandableTextarea';
+import { WechatVoiceHoldOverlay } from './WechatVoiceHoldOverlay';
 import {
   sendChatMessage, detectAutoMemory, applySillyTavernMacros, parseCharacterRichActions,
   stripBracketedDescriptions, isTranslatableForeignText, translateMessageToChinese, assignBubbleTranslations,
@@ -403,6 +404,7 @@ export const ChatScreen: React.FC<Props> = ({
   const voiceHoldCancelRef = React.useRef<boolean>(false);
   const voiceHoldStartYRef = React.useRef<number>(0);
   const [voiceHoldCancelUI, setVoiceHoldCancelUI] = React.useState(false);
+  const [voiceHoldPressingUI, setVoiceHoldPressingUI] = React.useState(false);
 
   const characterMessages = React.useMemo(
     () => messages.filter(m => !m.groupId && m.characterId === character.id),
@@ -4516,10 +4518,16 @@ export const ChatScreen: React.FC<Props> = ({
                     } catch {
                       // ignore
                     }
+                    try {
+                      navigator.vibrate?.(16);
+                    } catch {
+                      // ignore
+                    }
                     voiceHoldActiveRef.current = true;
                     voiceHoldCancelRef.current = false;
                     voiceHoldStartYRef.current = e.clientY;
                     setVoiceHoldCancelUI(false);
+                    setVoiceHoldPressingUI(true);
                     void handleStartRecording();
                   }}
                   onPointerMove={e => {
@@ -4528,6 +4536,11 @@ export const ChatScreen: React.FC<Props> = ({
                     if (shouldCancel !== voiceHoldCancelRef.current) {
                       voiceHoldCancelRef.current = shouldCancel;
                       setVoiceHoldCancelUI(shouldCancel);
+                      try {
+                        navigator.vibrate?.(10);
+                      } catch {
+                        // ignore
+                      }
                     }
                   }}
                   onPointerUp={e => {
@@ -4541,6 +4554,7 @@ export const ChatScreen: React.FC<Props> = ({
                     voiceHoldActiveRef.current = false;
                     voiceHoldCancelRef.current = false;
                     setVoiceHoldCancelUI(false);
+                    setVoiceHoldPressingUI(false);
                     handleStopRecording(shouldCancel);
                   }}
                   onPointerCancel={() => {
@@ -4548,18 +4562,19 @@ export const ChatScreen: React.FC<Props> = ({
                     voiceHoldActiveRef.current = false;
                     voiceHoldCancelRef.current = false;
                     setVoiceHoldCancelUI(false);
+                    setVoiceHoldPressingUI(false);
                     handleStopRecording(true);
                   }}
                   className={`flex-1 h-8 px-4 rounded-full text-xs flex items-center justify-center gap-2 select-none touch-none transition-all cursor-pointer ${
-                    isRecording
+                    isRecording || voiceHoldPressingUI
                       ? voiceHoldCancelUI
                         ? 'font-semibold !bg-rose-500/85 !text-white'
-                        : 'font-semibold scale-[0.99] ring-2 ring-sky-400/60'
+                        : 'font-semibold scale-[0.99] ring-2 ring-white/60'
                       : 'font-medium active:scale-[0.99]'
                   }`}
                   style={inputBarStyle.pillButtonStyle}
                 >
-                  {isRecording ? (
+                  {isRecording || voiceHoldPressingUI ? (
                     voiceHoldCancelUI ? (
                       <>
                         <Square className="w-3 h-3 fill-current" />
@@ -4568,7 +4583,7 @@ export const ChatScreen: React.FC<Props> = ({
                     ) : (
                       <>
                         <Mic className="w-3.5 h-3.5 animate-pulse" />
-                        <span>松开发送 · {recordSeconds}s</span>
+                        <span>松开发送{recordSeconds > 0 ? ` · ${recordSeconds}s` : ''}</span>
                       </>
                     )
                   ) : (
@@ -4581,11 +4596,17 @@ export const ChatScreen: React.FC<Props> = ({
               )}
             </div>
 
-            {isRecording && liveTranscript && (
-              <div className="px-3 py-1.5 rounded-2xl text-[11px]" style={inputBarStyle.pillButtonStyle}>
-                {liveTranscript}
-              </div>
-            )}
+            {typeof document !== 'undefined' &&
+              (voiceHoldPressingUI || isRecording) &&
+              createPortal(
+                <WechatVoiceHoldOverlay
+                  visible={voiceHoldPressingUI || isRecording}
+                  isCancel={voiceHoldCancelUI}
+                  seconds={recordSeconds}
+                  liveTranscript={liveTranscript}
+                />,
+                document.body
+              )}
           </div>
         ) : (
           <div data-ui-component="chatInputBar" className="wechat-input-bar px-3 pb-3 pt-1.5 flex items-center gap-2">

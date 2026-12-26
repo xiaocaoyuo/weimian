@@ -5,7 +5,12 @@ import {
   Clock, Trash2, Edit3, Plus, AlertTriangle, ChevronLeft,
   Search, ChevronRight, Volume2, User, Users
 } from 'lucide-react';
-import { resolveComponentStyle } from '../utils/themeStyle';
+import {
+  resolveComponentStyle,
+  resolveThemeAccent,
+  getContrastTextColor,
+  resolveCardSubTextColor,
+} from '../utils/themeStyle';
 import { useBackHandler } from '../utils/backNav';
 
 interface Props {
@@ -67,6 +72,10 @@ export const ContactsScreen: React.FC<Props> = ({
   const searchBoxStyle = resolveComponentStyle(theme, 'contactsSearchBox');
   const groupCardStyle = resolveComponentStyle(theme, 'contactsGroupCard');
   const friendCardStyle = resolveComponentStyle(theme, 'contactsFriendCard');
+  const accentColor = resolveThemeAccent(theme);
+  const accentTextColor = getContrastTextColor(accentColor);
+  const groupSubTextColor = resolveCardSubTextColor(theme, groupCardStyle, 'contactsGroupCard');
+  const friendSubTextColor = resolveCardSubTextColor(theme, friendCardStyle, 'contactsFriendCard');
   const charList = characters !== undefined ? characters : [character];
 
   const profileChar = selectedProfileId
@@ -355,7 +364,7 @@ export const ContactsScreen: React.FC<Props> = ({
               className="px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer"
               style={
                 activeTab === 'contacts'
-                  ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
+                  ? { backgroundColor: accentColor, color: accentTextColor }
                   : { color: topBarStyle.textColor }
               }
             >
@@ -367,7 +376,7 @@ export const ContactsScreen: React.FC<Props> = ({
               className="px-2.5 py-1 rounded-full font-medium transition-colors cursor-pointer"
               style={
                 activeTab === 'calls'
-                  ? { backgroundColor: theme.userBubbleColor || '#6384f7', color: '#ffffff' }
+                  ? { backgroundColor: accentColor, color: accentTextColor }
                   : { color: topBarStyle.textColor }
               }
             >
@@ -416,7 +425,7 @@ export const ContactsScreen: React.FC<Props> = ({
               >
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: groupCardStyle.textColor }}>
-                    <Users className="w-4 h-4 text-sky-600" />
+                    <Users className="w-4 h-4" style={{ color: accentColor }} />
                     <span>群聊 ({groups.length})</span>
                   </div>
                   {onCreateGroup && (
@@ -470,7 +479,7 @@ export const ContactsScreen: React.FC<Props> = ({
                             <div className="text-[13px] font-semibold truncate" style={{ color: groupCardStyle.textColor }}>
                               {g.name}
                             </div>
-                            <div className="text-[11px] truncate opacity-75" style={{ color: theme.subtitleColor }}>
+                            <div className="text-[11px] truncate opacity-75" style={{ color: groupSubTextColor }}>
                               {members.length + 1}人 · {members.map(m => m.name).join('、') || '暂无成员'}
                             </div>
                           </div>
@@ -492,15 +501,15 @@ export const ContactsScreen: React.FC<Props> = ({
                   borderStyle: friendCardStyle.config.borderOpacity > 0.005 ? 'dashed' : 'none',
                 }}
               >
-                <p className="text-xs" style={{ color: theme.subtitleColor }}>
+                <p className="text-xs" style={{ color: friendSubTextColor }}>
                   {searchQuery ? '没有找到匹配的角色' : '暂无联系人'}
                 </p>
                 {!searchQuery && (
                   <button
                     type="button"
                     onClick={onAddNewCharacter}
-                    className="px-4 py-2 rounded-full text-white text-xs font-medium shadow-sm cursor-pointer"
-                    style={{ backgroundColor: theme.userBubbleColor }}
+                    className="px-4 py-2 rounded-full text-xs font-medium shadow-sm cursor-pointer"
+                    style={{ backgroundColor: accentColor, color: accentTextColor }}
                   >
                     + 新建角色卡
                   </button>
@@ -540,12 +549,12 @@ export const ContactsScreen: React.FC<Props> = ({
                               {c.name || '未命名角色'}
                             </span>
                             {genderStr && (
-                              <span className="text-[10px] opacity-65 shrink-0" style={{ color: theme.subtitleColor }}>
+                              <span className="text-[10px] opacity-65 shrink-0" style={{ color: friendSubTextColor }}>
                                 · {genderStr}
                               </span>
                             )}
                           </div>
-                          <div className="text-[11px] mt-0.5 truncate opacity-75" style={{ color: theme.subtitleColor }}>
+                          <div className="text-[11px] mt-0.5 truncate opacity-75" style={{ color: friendSubTextColor }}>
                             {c.statusText || '在线'} · {langStr}
                           </div>
                         </div>

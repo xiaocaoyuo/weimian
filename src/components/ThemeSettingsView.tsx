@@ -17,9 +17,12 @@ import {
   applyPresetToAllComponents,
   colorWithAlpha,
   getComponentSeed,
+  getContrastTextColor,
   materializeThemeComponents,
+  resolveCardSubTextColor,
   resolveComponentStyle,
   resolveRedPacketCardStyle,
+  resolveThemeAccent,
   resolveTransferCardStyle,
   updateSingleComponentStyle,
 } from '../utils/themeStyle';
@@ -406,7 +409,11 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
   const bubbleFontSize = current.bubbleFontSizePx ?? 13;
   const bubbleLineHeight = current.bubbleLineHeight ?? 1.48;
   const messageGap = current.messageGapPx ?? 14;
-  const confirmAccentHex = toHexColor(current.userBubbleColor, '#0284c7');
+  const previewAccentColor = resolveThemeAccent(current);
+  const previewAccentText = getContrastTextColor(previewAccentColor);
+  const previewHomeSubColor = resolveCardSubTextColor(current, homeSessionStyle, 'homeSessionCard');
+  const previewFriendSubColor = resolveCardSubTextColor(current, contactsFriendStyle, 'contactsFriendCard');
+  const confirmAccentHex = toHexColor(previewAccentColor, '#0284c7');
   const confirmBtnTextColor = isLightHex(confirmAccentHex) ? '#0f172a' : '#ffffff';
 
   // 钱包预览配色：跟随当前背景/主题且禁用黄绿高亮色
@@ -465,7 +472,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
           <div
             key={item.id}
             className="flex flex-col items-center justify-center text-[9px] leading-tight"
-            style={{ color: isOn ? '#0284c7' : bottomNavStyle.textColor }}
+            style={{ color: isOn ? previewAccentColor : bottomNavStyle.textColor }}
           >
             <Icon className="w-3.5 h-3.5 mb-0.5" />
             <span className={isOn ? 'font-bold' : 'opacity-80'}>{item.label}</span>
@@ -642,7 +649,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                         <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={homeTopStyle.pillButtonStyle}>
                           群聊
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500 text-white">
+                        <span
+                          className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold"
+                          style={{ backgroundColor: previewAccentColor, color: previewAccentText }}
+                        >
                           + 新建
                         </span>
                       </div>
@@ -679,10 +689,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                             {row.name[0]}
                           </div>
                           <div className="flex-1 min-w-0">
-                            <div className="font-bold text-xs truncate" style={{ color: current.titleColor }}>
+                            <div className="font-bold text-xs truncate" style={{ color: homeSessionStyle.textColor }}>
                               {row.name}
                             </div>
-                            <div className="text-[10.5px] truncate opacity-85" style={{ color: current.subtitleColor }}>
+                            <div className="text-[10.5px] truncate opacity-85" style={{ color: previewHomeSubColor }}>
                               {row.msg}
                             </div>
                           </div>
@@ -798,7 +808,12 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                   <span className="font-bold text-sm" style={{ color: contactsTopStyle.textColor }}>通讯录</span>
                   <div className="flex items-center gap-1.5">
                     <div className="flex items-center p-0.5 rounded-full text-[10px]" style={contactsTopStyle.pillButtonStyle}>
-                      <span className="px-2 py-0.5 rounded-full bg-sky-500 text-white font-semibold">好友 (2)</span>
+                      <span
+                        className="px-2 py-0.5 rounded-full font-semibold"
+                        style={{ backgroundColor: previewAccentColor, color: previewAccentText }}
+                      >
+                        好友 (2)
+                      </span>
                       <span className="px-2 py-0.5 opacity-80">通话 (0)</span>
                     </div>
                     <span className="w-6 h-6 rounded-full flex items-center justify-center text-xs" style={contactsTopStyle.pillButtonStyle}>
@@ -826,8 +841,8 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                     className={`flex items-center justify-between cursor-pointer ${selectRing('contactsGroupCard')}`}
                     style={contactsGroupStyle.boxStyle}
                   >
-                    <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: current.titleColor }}>
-                      <Users className="w-3.5 h-3.5 text-sky-600" />
+                    <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: contactsGroupStyle.textColor }}>
+                      <Users className="w-3.5 h-3.5" style={{ color: previewAccentColor }} />
                       <span>群聊 (0)</span>
                     </div>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold" style={contactsGroupStyle.pillButtonStyle}>
@@ -853,10 +868,10 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
                             {f.name[0]}
                           </div>
                           <div className="min-w-0">
-                            <div className="text-xs font-semibold truncate" style={{ color: current.titleColor }}>
-                              {f.name} <span className="text-[10px] opacity-70">· 男</span>
+                            <div className="text-xs font-semibold truncate" style={{ color: contactsFriendStyle.textColor }}>
+                              {f.name} <span className="text-[10px] opacity-70" style={{ color: previewFriendSubColor }}>· 男</span>
                             </div>
-                            <div className="text-[10px] opacity-80 truncate" style={{ color: current.subtitleColor }}>
+                            <div className="text-[10px] opacity-80 truncate" style={{ color: previewFriendSubColor }}>
                               {f.sub}
                             </div>
                           </div>
@@ -2170,7 +2185,7 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100">
             <ColorWithHexField
               label="全局主文字色"
               hexValue={toHexColor(current.titleColor, '#1e293b')}
@@ -2186,7 +2201,15 @@ export const ThemeSettingsView: React.FC<Props> = ({ theme, onUpdateTheme, onClo
               hexValue={toHexColor(current.placeholderColor, '#64748b')}
               onChangeHex={hex => applyUpdate({ placeholderColor: colorWithAlpha(hex, 0.72) })}
             />
+            <ColorWithHexField
+              label="全局强调色/按钮"
+              hexValue={toHexColor(previewAccentColor, '#6384f7')}
+              onChangeHex={hex => applyUpdate({ accentColor: hex })}
+            />
           </div>
+          <p className="text-[10.5px] text-slate-500 leading-relaxed">
+            「全局强调色/按钮」控制「+ 新建」、顶部「好友/通话」选中标签、底部导航高亮图标文字、置顶与群聊图标颜色；单个列表框的文字色（含名字、性别、状态与消息预览）可在上方选中「首页 · 会话卡片」或「通讯录 · 好友条目框」后改「当前框文字色」。
+          </p>
         </div>
 
         {/* 5. 红包与转账卡片专属美化 */}

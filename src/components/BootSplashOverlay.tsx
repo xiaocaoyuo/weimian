@@ -2,7 +2,6 @@ import React from 'react';
 import { BootSplashConfig } from '../types';
 import { sounds } from '../utils/audio';
 import {
-  defaultBootSplashConfig,
   hexToRgba,
   normalizeBootSplashConfig,
   readBootSplashFastCache,

@@ -1220,6 +1220,150 @@ class SoundEffects {
     void this.speakWithBrowser(cleanText, callback, targetEdgeVoice, explicitLang, onEngineInfo, onError, targetVolume);
   }
 
+  /**
+   * 仅合成语音音频 Blob（不立即播放），用于通话中分句预加载流水线，大幅降低句间停顿延迟
+   */
+  public async synthesizeSpeechBlob(
+    text: string,
+    config?: Partial<ResolvedVoiceConfig>,
+    signal?: AbortSignal
+  ): Promise<{ blob: Blob; rateMult: number; volume: number } | null> {
+    const cleanText =
+      text
+        .replace(/\*[^*]+\*/g, '')
+        .replace(/（[^）]+）/g, '')
+        .replace(/\([^)]+\)/g, '')
+        .replace(/\{\{[^}]+\}\}/g, '')
+        .trim() || text.trim();
+    if (!cleanText) return null;
+
+    const provider = config?.ttsProvider || 'edge';
+    if (provider === 'browser') return null;
+
+    const customVoiceId = config?.ttsCustomVoiceId?.trim();
+    const targetEdgeVoice = customVoiceId || config?.edgeVoice || 'zh-CN-YunxiNeural';
+    const explicitLang = config?._voiceLanguage;
+    const targetVolume =
+      typeof config?.ttsVolume === 'number' && Number.isFinite(config.ttsVolume)
+        ? Math.min(2.0, Math.max(0, config.ttsVolume))
+        : 1.0;
+
+    if (provider === 'edge') {
+      const targetRate = config?.edgeRate || '+0%';
+      const targetPitch = config?.edgePitch || '+0Hz';
+      if (typeof window !== 'undefined' && window.WeimianNativeTts?.synthesize) {
+        try {
+          const nativeBlob = await synthesizeViaNativeAndroid(
+            cleanText,
+            targetEdgeVoice,
+            targetRate,
+            targetPitch
+          );
+          if (signal?.aborted) return null;
+          if (nativeBlob && nativeBlob.size >= 64) {
+            return { blob: nativeBlob, rateMult: 1.0, volume: targetVolume };
+          }
+        } catch {
+          // fallback to HTTP
+        }
+      }
+      try {
+        const res = await fetch('/api/tts/edge/synthesize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            text: cleanText,
+            voice: targetEdgeVoice,
+            rate: targetRate,
+            pitch: targetPitch,
+          }),
+        });
+        if (!res.ok) return null;
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) return null;
+        const engine = res.headers.get('x-tts-engine') || 'edge-neural-http';
+        const isFallback = engine === 'free-fallback' || engine === 'youdao-fallback';
+        const rateMult = isFallback ? this.parseEdgeRateMultiplier(config?.edgeRate) : 1.0;
+        const blob = await res.blob();
+        if (signal?.aborted || blob.size < 64) return null;
+        return { blob, rateMult, volume: targetVolume };
+      } catch {
+        return null;
+      }
+    }
+
+    if (provider === 'minimax') {
+      const targetMmVoice =
+        config?.minimaxCustomVoiceId?.trim() ||
+        customVoiceId ||
+        config?.minimaxVoiceId?.trim() ||
+        'male-qn-qingse';
+      const languageBoost = resolveMinimaxLanguageBoost(explicitLang, cleanText);
+      try {
+        const res = await fetch('/api/tts/minimax/synthesize', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal,
+          body: JSON.stringify({
+            text: cleanText,
+            apiKey: config?.minimaxApiKey || config?.voiceApiKey || config?.apiKey || '',
+            groupId: config?.minimaxGroupId || '',
+            endpoint: config?.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
+            model: config?.minimaxModel || 'speech-02-hd',
+            voiceId: targetMmVoice,
+            speed: config?.minimaxSpeed ?? 1.0,
+            pitch: config?.minimaxPitch ?? 0,
+            emotion: config?.minimaxEmotion || 'auto',
+            languageBoost,
+          }),
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (signal?.aborted || blob.size < 64) return null;
+        return { blob, rateMult: 1.0, volume: targetVolume };
+      } catch {
+        return null;
+      }
+    }
+
+    if (provider === 'custom' && config?.voiceEndpoint) {
+      const targetCustomVoice = customVoiceId || 'alloy';
+      try {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        const key = config.voiceApiKey || config.apiKey;
+        if (key) headers.Authorization = `Bearer ${key}`;
+        const res = await fetch(config.voiceEndpoint, {
+          method: 'POST',
+          headers,
+          signal,
+          body: JSON.stringify({
+            model: 'tts-1',
+            input: cleanText,
+            voice: targetCustomVoice,
+          }),
+        });
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (signal?.aborted || blob.size < 64) return null;
+        return { blob, rateMult: 1.0, volume: targetVolume };
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
+  }
+
+  public async playPreparedSpeechBlob(
+    prepared: { blob: Blob; rateMult: number; volume: number },
+    onEnd?: () => void,
+    onError?: (err: string) => void
+  ): Promise<void> {
+    this.unlockAudio();
+    await this.playAudioBlob(prepared.blob, onEnd, onError, prepared.rateMult, prepared.volume);
+  }
+
   public async singWithMiniMax(params: {
     lyrics: string;
     stylePrompt?: string;

@@ -26,6 +26,11 @@ import {
 import { isNaiConfigured, naiDefaultUndesired } from '../utils/nai';
 import { useBackHandler } from '../utils/backNav';
 import { addLog } from '../utils/logger';
+import {
+  isSelfEchoTranscript,
+  splitCallReplyIntoSentences,
+  estimateHangupFallbackMs,
+} from '../utils/callDuplex';
 
 export interface CallDialogueTurn {
   speaker: 'user' | 'character';
@@ -197,6 +202,11 @@ export const CallModal: React.FC<Props> = ({
   const vadNoiseFloorRef = React.useRef(0.012);
   const vadTranscribingRef = React.useRef(false);
   const charSpeakStartedAtRef = React.useRef(0);
+  const charSpeakEndedAtRef = React.useRef(0);
+  const recentCharTextsRef = React.useRef<string[]>([]);
+  const speechQueueAbortRef = React.useRef<AbortController | null>(null);
+  const speechQueueTokenRef = React.useRef(0);
+  const recSessionOffsetRef = React.useRef(0);
   const pendingCharHangupRef = React.useRef(false);
   const isMutedRef = React.useRef(isMuted);
   isMutedRef.current = isMuted;
@@ -215,6 +225,21 @@ export const CallModal: React.FC<Props> = ({
   const captureBusyRef = React.useRef<boolean>(false);
   const mountedRef = React.useRef<boolean>(true);
   const autoListenActiveRef = React.useRef<boolean>(false);
+
+  const cancelActiveSpeechQueue = React.useCallback(() => {
+    speechQueueTokenRef.current += 1;
+    if (speechQueueAbortRef.current) {
+      try {
+        speechQueueAbortRef.current.abort();
+      } catch {
+        // ignore
+      }
+      speechQueueAbortRef.current = null;
+    }
+    sounds.stopSpeaking();
+    setIsCharSpeaking(false);
+    isCharSpeakingRef.current = false;
+  }, []);
 
   const clearSilenceTimer = React.useCallback(() => {
     if (silenceTimerRef.current) {
@@ -247,6 +272,7 @@ export const CallModal: React.FC<Props> = ({
       autoListenActiveRef.current = false;
       clearSilenceTimer();
       teardownVad();
+      cancelActiveSpeechQueue();
       if (charHangupTimerRef.current) {
         window.clearTimeout(charHangupTimerRef.current);
         charHangupTimerRef.current = null;
@@ -273,7 +299,7 @@ export const CallModal: React.FC<Props> = ({
       mediaStreamRef.current = null;
       sounds.setAudioOutputMode('normal');
     };
-  }, [clearSilenceTimer, teardownVad]);
+  }, [clearSilenceTimer, teardownVad, cancelActiveSpeechQueue]);
   const callTurnsRef = React.useRef(callTurns);
   callTurnsRef.current = callTurns;
   const stateRef = React.useRef(state);
@@ -388,7 +414,7 @@ export const CallModal: React.FC<Props> = ({
     mediaStreamRef.current = null;
     sounds.stopRingtone();
     sounds.stopCallBgm();
-    sounds.stopSpeaking();
+    cancelActiveSpeechQueue();
     sounds.setAudioOutputMode('normal');
     setIsListening(false);
     setIsCharSpeaking(false);
@@ -406,28 +432,112 @@ export const CallModal: React.FC<Props> = ({
         outcomeReason: 'char_hangup',
       };
       onEndCall(record, callTurnsRef.current);
-    }, 950);
-  }, [character.name, type, direction, onEndCall, clearSilenceTimer, teardownVad]);
+    }, 900);
+  }, [character.name, type, direction, onEndCall, clearSilenceTimer, teardownVad, cancelActiveSpeechQueue]);
 
+  /**
+   * GPT-Voice-Mode 风格分句流水线播报：
+   * 首句立刻合成开口，同时后台并行预加载下一句，大幅降低首音延迟与句间停顿；
+   * 任意时刻被用户打断或挂断，立即取消后续队列与预加载请求。
+   */
   const speakForCall = React.useCallback(
     (text: string, onDone?: () => void) => {
+      cancelActiveSpeechQueue();
+      const myToken = speechQueueTokenRef.current;
+      const abortCtrl = new AbortController();
+      speechQueueAbortRef.current = abortCtrl;
+
+      const sentences = splitCallReplyIntoSentences(text);
+      if (sentences.length === 0) {
+        onDone?.();
+        return;
+      }
+
+      // 记录近期角色台词用于回声自打断过滤（最多保留最近 2 句）
+      recentCharTextsRef.current = [text, ...recentCharTextsRef.current].slice(0, 2);
+
       sounds.setAudioOutputMode(isSpeakerRef.current ? 'speaker' : 'earpiece');
       setIsCharSpeaking(true);
       isCharSpeakingRef.current = true;
       charSpeakStartedAtRef.current = Date.now();
-      let settled = false;
-      const finish = () => {
-        if (settled) return;
-        settled = true;
+
+      const charVoiceCfg = resolveCharacterVoiceConfig(stateRef.current.apiConfig, character);
+      const canPipeline = (charVoiceCfg.ttsProvider || 'edge') !== 'browser' && sentences.length > 1;
+
+      const finishAll = () => {
+        if (speechQueueTokenRef.current !== myToken) return;
+        if (speechQueueAbortRef.current === abortCtrl) {
+          speechQueueAbortRef.current = null;
+        }
+        charSpeakEndedAtRef.current = Date.now();
         if (!mountedRef.current) return;
         setIsCharSpeaking(false);
         isCharSpeakingRef.current = false;
         onDone?.();
       };
-      const charVoiceCfg = resolveCharacterVoiceConfig(stateRef.current.apiConfig, character);
-      void sounds.speakText(text, charVoiceCfg, finish, finish).catch(() => finish());
+
+      const playSingleWithFallback = (chunk: string, preparedPromise?: Promise<{ blob: Blob; rateMult: number; volume: number } | null>) =>
+        new Promise<void>(resolve => {
+          if (speechQueueTokenRef.current !== myToken || !mountedRef.current) {
+            resolve();
+            return;
+          }
+          let doneOnce = false;
+          const stepDone = () => {
+            if (doneOnce) return;
+            doneOnce = true;
+            resolve();
+          };
+
+          if (preparedPromise) {
+            preparedPromise
+              .then(prepared => {
+                if (speechQueueTokenRef.current !== myToken || !mountedRef.current) {
+                  stepDone();
+                  return;
+                }
+                if (prepared) {
+                  void sounds.playPreparedSpeechBlob(prepared, stepDone, stepDone).catch(() => stepDone());
+                } else {
+                  void sounds.speakText(chunk, charVoiceCfg, stepDone, stepDone).catch(() => stepDone());
+                }
+              })
+              .catch(() => {
+                if (speechQueueTokenRef.current !== myToken || !mountedRef.current) {
+                  stepDone();
+                  return;
+                }
+                void sounds.speakText(chunk, charVoiceCfg, stepDone, stepDone).catch(() => stepDone());
+              });
+          } else {
+            void sounds.speakText(chunk, charVoiceCfg, stepDone, stepDone).catch(() => stepDone());
+          }
+        });
+
+      void (async () => {
+        if (!canPipeline) {
+          await playSingleWithFallback(text);
+          finishAll();
+          return;
+        }
+
+        // 流水线：提前发起第 0 句合成，播放第 0 句时并行预取第 1 句，依次推进
+        let nextPromise: Promise<{ blob: Blob; rateMult: number; volume: number } | null> | undefined =
+          sounds.synthesizeSpeechBlob(sentences[0], charVoiceCfg, abortCtrl.signal);
+
+        for (let i = 0; i < sentences.length; i++) {
+          if (speechQueueTokenRef.current !== myToken || !mountedRef.current) return;
+          const currentPromise = nextPromise;
+          nextPromise =
+            i + 1 < sentences.length
+              ? sounds.synthesizeSpeechBlob(sentences[i + 1], charVoiceCfg, abortCtrl.signal)
+              : undefined;
+          await playSingleWithFallback(sentences[i], currentPromise);
+        }
+        finishAll();
+      })();
     },
-    [character]
+    [character, cancelActiveSpeechQueue]
   );
 
   // 初始化等待接听铃声（严格只在接通前响起，支持任意音乐/自定义音频） & 视频封面
@@ -522,22 +632,28 @@ export const CallModal: React.FC<Props> = ({
     persistTurnsRealtime(nextTurns);
     if (shouldHangUp) {
       pendingCharHangupRef.current = true;
-      charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), 7000);
+      const fallbackMs = estimateHangupFallbackMs(greeting);
+      charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), fallbackMs);
       speakForCall(greeting, () => {
         if (pendingCharHangupRef.current) {
-          window.setTimeout(() => finalizeCharacterHangUp(), 500);
+          window.setTimeout(() => finalizeCharacterHangUp(), 380);
         }
       });
       return;
     }
-    // 开启免提自动连麦监听（支持打断）
+    // 先播报问候语并登记回声参考文本，短暂避开首声回音后再启动免提全双工监听
     autoListenActiveRef.current = true;
-    startAutoDuplexRef.current();
+    recentCharTextsRef.current = [greeting];
     speakForCall(greeting, () => {
       if (mountedRef.current && statusRef.current === 'connected' && !isMutedRef.current && !pendingCharHangupRef.current) {
         startAutoDuplexRef.current();
       }
     });
+    window.setTimeout(() => {
+      if (mountedRef.current && statusRef.current === 'connected' && !isMutedRef.current && !pendingCharHangupRef.current && autoListenActiveRef.current) {
+        startAutoDuplexRef.current();
+      }
+    }, 650);
   }, [type, direction, character, speakForCall, syncCallBgm, onCallConnected, persistTurnsRealtime, finalizeCharacterHangUp]);
 
   React.useEffect(() => {
@@ -610,9 +726,7 @@ export const CallModal: React.FC<Props> = ({
       setSubtitle(`你：${clean}`);
       setIsCharThinking(true);
       isCharThinkingRef.current = true;
-      sounds.stopSpeaking();
-      setIsCharSpeaking(false);
-      isCharSpeakingRef.current = false;
+      cancelActiveSpeechQueue();
 
       const rawReply = await generateCallVoiceReply(
         stateRef.current,
@@ -649,10 +763,11 @@ export const CallModal: React.FC<Props> = ({
         speechRecRef.current = null;
         teardownVad();
         setIsListening(false);
-        charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), 7000);
+        const fallbackMs = estimateHangupFallbackMs(reply);
+        charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), fallbackMs);
         speakForCall(reply, () => {
           if (pendingCharHangupRef.current) {
-            window.setTimeout(() => finalizeCharacterHangUp(), 450);
+            window.setTimeout(() => finalizeCharacterHangUp(), 360);
           }
         });
         return;
@@ -664,7 +779,7 @@ export const CallModal: React.FC<Props> = ({
         }
       });
     },
-    [type, character, speakForCall, persistTurnsRealtime, clearSilenceTimer, teardownVad, finalizeCharacterHangUp]
+    [type, character, speakForCall, persistTurnsRealtime, clearSilenceTimer, teardownVad, finalizeCharacterHangUp, cancelActiveSpeechQueue]
   );
 
   // 停止当前语音捕获（可选保留持续流或完全释放）
@@ -825,14 +940,18 @@ export const CallModal: React.FC<Props> = ({
                 : 'zh-CN';
           rec.interimResults = true;
           rec.continuous = true;
+          recSessionOffsetRef.current = 0;
           rec.onresult = ev => {
             if (isMutedRef.current || pendingCharHangupRef.current || statusRef.current !== 'connected') {
               return;
             }
             if (isCharThinkingRef.current) return;
+
+            // 从当前轮起始偏移量完整拼接，彻底解决 Chrome 推进 resultIndex 导致的丢字漏词问题
+            const startIdx = Math.min(recSessionOffsetRef.current, ev.results.length);
             let merged = '';
             let latestFinal = false;
-            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+            for (let i = startIdx; i < ev.results.length; i++) {
               const seg = ev.results[i]?.[0]?.transcript || '';
               merged += seg;
               if (ev.results[i]?.isFinal) latestFinal = true;
@@ -840,17 +959,36 @@ export const CallModal: React.FC<Props> = ({
             const clean = merged.trim();
             if (!clean) return;
 
-            // 角色还在说话时检测到玩家开口 -> 立即打断角色
+            const now = Date.now();
+            const recentlySpoke =
+              isCharSpeakingRef.current || now - charSpeakEndedAtRef.current < 750;
+            // 回声自打断过滤：若识别结果与角色当前/刚说完的句子高度重合，直接跳过
+            if (
+              recentlySpoke &&
+              isSelfEchoTranscript(clean, recentCharTextsRef.current, isCharSpeakingRef.current)
+            ) {
+              recSessionOffsetRef.current = ev.results.length;
+              return;
+            }
+            // 角色刚开口 380ms 内，且只有 1~2 个短音节时，避免扬声器爆音误打断
+            if (
+              isCharSpeakingRef.current &&
+              now - charSpeakStartedAtRef.current < 380 &&
+              clean.length <= 2
+            ) {
+              return;
+            }
+
+            // 确认为真实用户说话且角色正在播放 -> 立即取消后续语音队列实现流畅打断
             if (isCharSpeakingRef.current) {
-              sounds.stopSpeaking();
-              setIsCharSpeaking(false);
-              isCharSpeakingRef.current = false;
+              cancelActiveSpeechQueue();
             }
 
             speechTranscriptRef.current = clean;
             setLiveUserSpeech(clean);
 
             clearSilenceTimer();
+            const resultsLenSnapshot = ev.results.length;
             silenceTimerRef.current = window.setTimeout(() => {
               const readyText = speechTranscriptRef.current.trim();
               if (
@@ -861,16 +999,11 @@ export const CallModal: React.FC<Props> = ({
                 statusRef.current === 'connected'
               ) {
                 speechTranscriptRef.current = '';
+                recSessionOffsetRef.current = resultsLenSnapshot;
                 setLiveUserSpeech('');
-                try {
-                  rec.stop();
-                } catch {
-                  // ignore
-                }
-                speechRecRef.current = null;
                 void submitSpokenReplyToCharacter(readyText);
               }
-            }, latestFinal ? 750 : 1200);
+            }, latestFinal ? 600 : 1050);
           };
           rec.onerror = () => {
             // 忽略单次静默错误，自动保持免提或降级提示
@@ -1043,9 +1176,7 @@ export const CallModal: React.FC<Props> = ({
                   if (vadAboveCountRef.current >= 3) {
                     vadAboveCountRef.current = 0;
                     if (isCharSpeakingRef.current) {
-                      sounds.stopSpeaking();
-                      setIsCharSpeaking(false);
-                      isCharSpeakingRef.current = false;
+                      cancelActiveSpeechQueue();
                     }
                     beginSegment();
                   }
@@ -1056,7 +1187,7 @@ export const CallModal: React.FC<Props> = ({
                 const keepThresh = Math.max(0.022, vadNoiseFloorRef.current * 2.0);
                 if (rms > keepThresh) {
                   vadLastVoiceAtRef.current = now;
-                } else if (now - vadLastVoiceAtRef.current >= 1100) {
+                } else if (now - vadLastVoiceAtRef.current >= 900) {
                   vadSpeakingRef.current = false;
                   setLiveUserSpeech('');
                   if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
@@ -1090,7 +1221,7 @@ export const CallModal: React.FC<Props> = ({
     } finally {
       captureBusyRef.current = false;
     }
-  }, [character.voiceLanguage, clearSilenceTimer, submitSpokenReplyToCharacter]);
+  }, [character.voiceLanguage, clearSilenceTimer, submitSpokenReplyToCharacter, cancelActiveSpeechQueue]);
 
   React.useEffect(() => {
     startAutoDuplexRef.current = () => {
@@ -1154,7 +1285,7 @@ export const CallModal: React.FC<Props> = ({
     void stopVoiceCapture(false, false);
     sounds.stopRingtone();
     sounds.stopCallBgm();
-    sounds.stopSpeaking();
+    cancelActiveSpeechQueue();
     sounds.setAudioOutputMode('normal');
     const record: CallRecord = {
       id: callIdRef.current,
@@ -1569,21 +1700,66 @@ export const CallModal: React.FC<Props> = ({
               </div>
             )}
 
-            {/* 语音通话细线声波指示器 */}
+            {/* GPT 风格流体呼吸声波光球（随倾听 / 思考 / 说话 / 静音实时变化） */}
             {type === 'voice' && status === 'connected' && (
-              <div className="flex items-end justify-center gap-1.5 h-4">
-                {[0, 1, 2, 3, 4].map(bar => (
-                  <span
-                    key={bar}
-                    className={`w-1 rounded-full bg-white/85 transition-all ${
-                      isCharSpeaking || isListening
-                        ? bar % 2 === 0
-                          ? 'h-4 animate-pulse'
-                          : 'h-2.5 animate-pulse delay-100'
-                        : 'h-1.5 opacity-40'
+              <div className="flex flex-col items-center gap-2 pt-1">
+                <div className="relative flex items-center justify-center w-14 h-14">
+                  <div
+                    className={`absolute inset-0 rounded-full transition-all duration-500 ${
+                      isMuted
+                        ? 'bg-white/10 scale-90'
+                        : isCharSpeaking
+                          ? 'animate-ping opacity-35'
+                          : isCharThinking
+                            ? 'animate-spin opacity-55 border border-t-white border-white/15'
+                            : isListening
+                              ? 'animate-pulse opacity-40'
+                              : 'opacity-20'
                     }`}
+                    style={
+                      isCharThinking || isMuted
+                        ? undefined
+                        : {
+                            background: isCharSpeaking
+                              ? `radial-gradient(circle, ${charAccent}cc, rgba(255,255,255,0.45))`
+                              : 'radial-gradient(circle, rgba(255,255,255,0.65), transparent 72%)',
+                          }
+                    }
                   />
-                ))}
+                  <div
+                    className={`relative rounded-full transition-all duration-300 shadow-lg border border-white/40 ${
+                      isMuted
+                        ? 'w-7 h-7 bg-slate-400/50'
+                        : isCharSpeaking
+                          ? 'w-9 h-9 scale-110'
+                          : isCharThinking
+                            ? 'w-8 h-8 scale-95 opacity-90'
+                            : liveUserSpeech
+                              ? 'w-9 h-9 scale-105'
+                              : 'w-7 h-7 scale-100'
+                    }`}
+                    style={{
+                      background: isMuted
+                        ? undefined
+                        : isCharSpeaking
+                          ? `radial-gradient(circle at 30% 30%, #ffffff, ${charAccent})`
+                          : liveUserSpeech
+                            ? 'radial-gradient(circle at 30% 30%, #e0f2fe, #38bdf8)'
+                            : 'radial-gradient(circle at 30% 30%, #ffffff, rgba(255,255,255,0.55))',
+                    }}
+                  />
+                </div>
+                <span className="text-[11px] tracking-wider text-white/80 font-medium">
+                  {isMuted
+                    ? '麦克风已静音'
+                    : isCharThinking
+                      ? '正在组织回复...'
+                      : isCharSpeaking
+                        ? '正在说话 · 可随时打断'
+                        : liveUserSpeech
+                          ? '正在听你说...'
+                          : '免提连麦中 · 请说话'}
+                </span>
               </div>
             )}
           </div>

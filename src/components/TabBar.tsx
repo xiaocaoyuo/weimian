@@ -2,7 +2,7 @@ import React from 'react';
 import { MessageCircle, Users, Compass, User } from 'lucide-react';
 import { ThemeColors } from '../types';
 
-import { resolveComponentStyle } from '../utils/themeStyle';
+import { resolveComponentStyle, resolveThemeAccent } from '../utils/themeStyle';
 
 interface Props {
   activeTab: 'chat' | 'contacts' | 'discover' | 'me';
@@ -26,7 +26,7 @@ export const TabBar: React.FC<Props> = ({
     { id: 'me' as const, label: '我', icon: User, badge: 0 },
   ];
 
-  const accentColor = theme.userBubbleColor || '#5B8DEF';
+  const accentColor = resolveThemeAccent(theme);
   const navStyle = resolveComponentStyle(theme, 'bottomNav');
   const navTextColor = navStyle.textColor;
 

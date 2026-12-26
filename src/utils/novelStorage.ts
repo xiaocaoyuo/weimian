@@ -161,6 +161,59 @@ export function saveNovelReaderSettings(settings: NovelReaderSettings): void {
   }
 }
 
+export async function exportAllNovelData(): Promise<{
+  books: NovelBook[];
+  settings: NovelReaderSettings;
+}> {
+  const books = await loadNovelBooks();
+  const settings = loadNovelReaderSettings();
+  return { books, settings };
+}
+
+export async function restoreAllNovelData(data: {
+  books?: unknown;
+  settings?: unknown;
+}): Promise<number> {
+  let restoredCount = 0;
+  if (data.settings && typeof data.settings === 'object' && !Array.isArray(data.settings)) {
+    saveNovelReaderSettings({
+      ...DEFAULT_NOVEL_READER_SETTINGS,
+      ...(data.settings as Partial<NovelReaderSettings>),
+    });
+  }
+  if (Array.isArray(data.books)) {
+    const validBooks = data.books.filter(
+      (b): b is NovelBook => Boolean(b && typeof b === 'object' && 'id' in (b as Record<string, unknown>))
+    );
+    try {
+      const db = await openNovelDb();
+      try {
+        await new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(NOVEL_STORE, 'readwrite');
+          const store = tx.objectStore(NOVEL_STORE);
+          store.clear();
+          for (const book of validBooks) {
+            store.put(book, book.id);
+          }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+      } finally {
+        db.close();
+      }
+      restoredCount = validBooks.length;
+    } catch {
+      try {
+        localStorage.setItem(LS_BOOKS_KEY, JSON.stringify(validBooks));
+        restoredCount = validBooks.length;
+      } catch {
+        // ignore quota error
+      }
+    }
+  }
+  return restoredCount;
+}
+
 /**
  * 智能解码 TXT 字节流（优先 UTF-8，若检测到乱码自动切换 GB18030/GBK）
  */
