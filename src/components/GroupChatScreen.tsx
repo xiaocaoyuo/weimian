@@ -331,6 +331,10 @@ export const GroupChatScreen: React.FC<Props> = ({
   const recordStartTimeRef = React.useRef<number>(0);
   const recordTimerRef = React.useRef<number | null>(null);
   const cancelRecordRef = React.useRef<boolean>(false);
+  const voiceHoldActiveRef = React.useRef<boolean>(false);
+  const voiceHoldCancelRef = React.useRef<boolean>(false);
+  const voiceHoldStartYRef = React.useRef<number>(0);
+  const [voiceHoldCancelUI, setVoiceHoldCancelUI] = React.useState(false);
 
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
@@ -1185,6 +1189,22 @@ export const GroupChatScreen: React.FC<Props> = ({
       };
 
       recorder.start();
+      if (!voiceHoldActiveRef.current) {
+        cancelRecordRef.current = voiceHoldCancelRef.current;
+        try {
+          speechRecRef.current?.stop();
+          speechRecRef.current = null;
+        } catch {
+          // ignore
+        }
+        try {
+          recorder.stop();
+        } catch {
+          stream.getTracks().forEach(t => t.stop());
+          mediaStreamRef.current = null;
+        }
+        return;
+      }
       setIsRecording(true);
       recordTimerRef.current = window.setInterval(() => {
         setRecordSeconds(s => s + 1);
@@ -3471,35 +3491,78 @@ export const GroupChatScreen: React.FC<Props> = ({
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
                   <span>正在识别语音...</span>
                 </div>
-              ) : isRecording ? (
-                <div className="flex-1 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => handleStopRecording(true)}
-                    className="h-8 px-3 rounded-full text-xs cursor-pointer shrink-0"
-                    style={inputBarStyle.pillButtonStyle}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleStopRecording(false)}
-                    className="flex-1 h-8 px-4 rounded-full text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
-                    style={inputBarStyle.pillButtonStyle}
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>录音中 {recordSeconds}s · 点击发送</span>
-                  </button>
-                </div>
               ) : (
                 <button
                   type="button"
-                  onClick={handleStartRecording}
-                  className="flex-1 h-8 px-4 rounded-full text-xs font-medium flex items-center justify-center gap-2 cursor-pointer"
+                  onContextMenu={e => e.preventDefault()}
+                  onPointerDown={e => {
+                    e.preventDefault();
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                    voiceHoldActiveRef.current = true;
+                    voiceHoldCancelRef.current = false;
+                    voiceHoldStartYRef.current = e.clientY;
+                    setVoiceHoldCancelUI(false);
+                    void handleStartRecording();
+                  }}
+                  onPointerMove={e => {
+                    if (!voiceHoldActiveRef.current) return;
+                    const shouldCancel = voiceHoldStartYRef.current - e.clientY > 52;
+                    if (shouldCancel !== voiceHoldCancelRef.current) {
+                      voiceHoldCancelRef.current = shouldCancel;
+                      setVoiceHoldCancelUI(shouldCancel);
+                    }
+                  }}
+                  onPointerUp={e => {
+                    if (!voiceHoldActiveRef.current) return;
+                    try {
+                      e.currentTarget.releasePointerCapture(e.pointerId);
+                    } catch {
+                      // ignore
+                    }
+                    const shouldCancel = voiceHoldCancelRef.current;
+                    voiceHoldActiveRef.current = false;
+                    voiceHoldCancelRef.current = false;
+                    setVoiceHoldCancelUI(false);
+                    handleStopRecording(shouldCancel);
+                  }}
+                  onPointerCancel={() => {
+                    if (!voiceHoldActiveRef.current) return;
+                    voiceHoldActiveRef.current = false;
+                    voiceHoldCancelRef.current = false;
+                    setVoiceHoldCancelUI(false);
+                    handleStopRecording(true);
+                  }}
+                  className={`flex-1 h-8 px-4 rounded-full text-xs flex items-center justify-center gap-2 select-none touch-none transition-all cursor-pointer ${
+                    isRecording
+                      ? voiceHoldCancelUI
+                        ? 'font-semibold !bg-rose-500/85 !text-white'
+                        : 'font-semibold scale-[0.99] ring-2 ring-sky-400/60'
+                      : 'font-medium active:scale-[0.99]'
+                  }`}
                   style={inputBarStyle.pillButtonStyle}
                 >
-                  <Mic className="w-3.5 h-3.5 opacity-80" />
-                  <span>点击开始说话</span>
+                  {isRecording ? (
+                    voiceHoldCancelUI ? (
+                      <>
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>松开取消</span>
+                      </>
+                    ) : (
+                      <>
+                        <Mic className="w-3.5 h-3.5 animate-pulse" />
+                        <span>松开发送 · {recordSeconds}s</span>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5 opacity-80" />
+                      <span>按住说话</span>
+                    </>
+                  )}
                 </button>
               )}
             </div>

@@ -99,6 +99,8 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
@@ -1163,6 +1165,50 @@ public class MainActivity extends BridgeActivity {
         notifyMotionOverlayStateAfterDelay(250L);
       } else {
         requestMotionOverlayPermission(cfgJson);
+      }
+    }
+
+    @JavascriptInterface
+    public boolean setAudioOutputRoute(String mode) {
+      try {
+        AudioManager am = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+        if (am == null) return false;
+        String safeMode = mode == null ? "normal" : mode.trim().toLowerCase();
+        if ("speaker".equals(safeMode)) {
+          am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            am.clearCommunicationDevice();
+            for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+              if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) {
+                am.setCommunicationDevice(dev);
+                break;
+              }
+            }
+          }
+          am.setSpeakerphoneOn(true);
+          return true;
+        }
+        if ("earpiece".equals(safeMode)) {
+          am.setMode(AudioManager.MODE_IN_COMMUNICATION);
+          am.setSpeakerphoneOn(false);
+          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            for (AudioDeviceInfo dev : am.getAvailableCommunicationDevices()) {
+              if (dev.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) {
+                am.setCommunicationDevice(dev);
+                break;
+              }
+            }
+          }
+          return true;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+          am.clearCommunicationDevice();
+        }
+        am.setSpeakerphoneOn(true);
+        am.setMode(AudioManager.MODE_NORMAL);
+        return true;
+      } catch (Throwable e) {
+        return false;
       }
     }
   }

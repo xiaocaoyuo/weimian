@@ -283,6 +283,11 @@ export const defaultApiConfig: ApiConfig = {
   minimaxPromptRule: DEFAULT_MINIMAX_VOICE_RULE,
   minimaxSingEnabled: true,
   minimaxMusicModel: 'music-1.5',
+  musicProvider: 'minimax',
+  musicApiEndpoint: '',
+  musicApiKey: '',
+  musicApiModel: '',
+  musicCustomModels: [],
   ttsCustomVoiceId: '',
   ttsVolume: 1.0,
   voiceEndpoint: '',
@@ -1855,6 +1860,11 @@ export function buildSelectiveBackupPayload(
       partialApi.minimaxPromptRule = state.apiConfig.minimaxPromptRule;
       partialApi.minimaxSingEnabled = state.apiConfig.minimaxSingEnabled;
       partialApi.minimaxMusicModel = state.apiConfig.minimaxMusicModel;
+      partialApi.musicProvider = state.apiConfig.musicProvider;
+      partialApi.musicApiEndpoint = state.apiConfig.musicApiEndpoint;
+      partialApi.musicApiKey = state.apiConfig.musicApiKey;
+      partialApi.musicApiModel = state.apiConfig.musicApiModel;
+      partialApi.musicCustomModels = state.apiConfig.musicCustomModels;
       partialApi.ttsCustomVoiceId = state.apiConfig.ttsCustomVoiceId;
       partialApi.ttsVolume = state.apiConfig.ttsVolume;
       partialApi.voiceEndpoint = state.apiConfig.voiceEndpoint;

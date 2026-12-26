@@ -10,6 +10,7 @@ export interface MotionCuesConfig {
   sensitivity: number; // 0.4 - 2.0
   theme: MotionCueTheme;
   demoMode: boolean;
+  locked: boolean;
 }
 
 export const MOTION_CUES_STORAGE_KEY = 'weimian_motion_cues_v1';
@@ -22,6 +23,7 @@ export const DEFAULT_MOTION_CUES_CONFIG: MotionCuesConfig = {
   sensitivity: 1.0,
   theme: 'classic',
   demoMode: false,
+  locked: false,
 };
 
 export function loadMotionCuesConfig(): MotionCuesConfig {
@@ -54,6 +56,7 @@ export function loadMotionCuesConfig(): MotionCuesConfig {
       sensitivity,
       theme,
       demoMode: Boolean(parsed.demoMode),
+      locked: Boolean(parsed.locked),
     };
   } catch {
     return { ...DEFAULT_MOTION_CUES_CONFIG };

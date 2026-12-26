@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChevronLeft, Navigation2, PictureInPicture2, Power } from 'lucide-react';
+import { ChevronLeft, Lock, Navigation2, PictureInPicture2, Power, Unlock } from 'lucide-react';
 import { useBackHandler } from '../utils/backNav';
 import {
   MotionCuesConfig,
@@ -69,11 +69,17 @@ export const MotionCuesView: React.FC<Props> = ({
   }, []);
 
   const update = (partial: Partial<MotionCuesConfig>) => {
+    if (config.locked && !('locked' in partial)) return;
     const next = { ...config, ...partial };
     onChangeConfig(next);
   };
 
+  const handleToggleLock = () => {
+    update({ locked: !config.locked });
+  };
+
   const handleToggleEnabled = async () => {
+    if (config.locked) return;
     const nextEnabled = !config.enabled;
     if (nextEnabled) {
       if (typeof DeviceMotionEvent !== 'undefined') {
@@ -101,6 +107,7 @@ export const MotionCuesView: React.FC<Props> = ({
   };
 
   const handleTryCrossAppOverlay = async () => {
+    if (config.locked) return;
     const nextCfg = config.enabled ? config : { ...config, enabled: true };
     if (!config.enabled) {
       onChangeConfig(nextCfg);
@@ -200,7 +207,19 @@ export const MotionCuesView: React.FC<Props> = ({
           <Navigation2 className="w-4 h-4 text-sky-600" />
           <span>防晕车</span>
         </div>
-        <div className="w-[44px]" />
+        <button
+          type="button"
+          onClick={handleToggleLock}
+          className={`min-h-[34px] px-2.5 rounded-xl text-xs font-medium flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
+            config.locked
+              ? 'bg-amber-500 text-white hover:bg-amber-600'
+              : 'bg-white/45 text-slate-800 border border-white/55 hover:bg-white/65'
+          }`}
+          aria-label={config.locked ? '解锁' : '锁定'}
+        >
+          {config.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+          <span>{config.locked ? '已锁' : '锁定'}</span>
+        </button>
       </header>
 
       {notice && (
@@ -210,14 +229,17 @@ export const MotionCuesView: React.FC<Props> = ({
       )}
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        <div className="rounded-3xl bg-white/35 backdrop-blur-md border border-white/45 p-4 flex items-center justify-between gap-3">
+        <div className={`rounded-3xl bg-white/35 backdrop-blur-md border border-white/45 p-4 flex items-center justify-between gap-3 transition-opacity ${config.locked ? 'opacity-60' : ''}`}>
           <div className="text-sm font-semibold text-slate-900">
             {config.enabled ? '已开启' : '已关闭'}
           </div>
           <button
             type="button"
+            disabled={config.locked}
             onClick={() => void handleToggleEnabled()}
-            className={`min-h-[40px] px-4 rounded-2xl text-xs font-medium flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+            className={`min-h-[40px] px-4 rounded-2xl text-xs font-medium flex items-center gap-1.5 transition-colors shrink-0 ${
+              config.locked ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'
+            } ${
               config.enabled ? 'bg-sky-600 text-white hover:bg-sky-700' : 'bg-slate-900 text-white hover:bg-slate-800'
             }`}
           >
@@ -228,14 +250,17 @@ export const MotionCuesView: React.FC<Props> = ({
 
         <button
           type="button"
+          disabled={config.locked}
           onClick={() => void handleTryCrossAppOverlay()}
-          className="w-full rounded-2xl bg-white/35 hover:bg-white/50 backdrop-blur-md border border-white/45 px-4 py-3 flex items-center justify-center gap-2 text-xs font-semibold text-slate-900 cursor-pointer transition-colors"
+          className={`w-full rounded-2xl bg-white/35 backdrop-blur-md border border-white/45 px-4 py-3 flex items-center justify-center gap-2 text-xs font-semibold text-slate-900 transition-all ${
+            config.locked ? 'opacity-55 cursor-not-allowed' : 'hover:bg-white/50 cursor-pointer'
+          }`}
         >
           <PictureInPicture2 className="w-4 h-4 text-sky-600" />
           <span>跨应用置顶</span>
         </button>
 
-        <div className="rounded-3xl bg-white/35 backdrop-blur-md border border-white/45 p-4 space-y-4">
+        <div className={`rounded-3xl bg-white/35 backdrop-blur-md border border-white/45 p-4 space-y-4 transition-opacity ${config.locked ? 'opacity-55 pointer-events-none select-none' : ''}`}>
           <div className="space-y-1.5">
             <div className="flex items-center justify-between text-xs font-medium text-slate-800">
               <span>圆点大小</span>

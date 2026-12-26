@@ -1762,6 +1762,207 @@ function normalizeMinimaxLanguageBoost(raw?: unknown): string {
     }
   });
 
+  // 6.6 拉取自定义唱歌/音乐 API 可用模型列表 (OpenAI-compatible /v1/models)
+  app.post('/api/music/custom/models', async (req, res) => {
+    try {
+      const { endpoint, apiKey } = req.body || {};
+      const rawEndpoint = String(endpoint || '').trim();
+      if (!rawEndpoint) {
+        return res.status(400).json({ error: '请先填写音乐 API 地址' });
+      }
+      const cleanBase = rawEndpoint.replace(/\/+$/, '');
+      let modelsUrl: string;
+      if (/\/models$/i.test(cleanBase)) {
+        modelsUrl = cleanBase;
+      } else if (/\/(?:music[_-]?generation|music\/generations|audio\/speech|audio\/generations|generate\/music|songs?)$/i.test(cleanBase)) {
+        modelsUrl = cleanBase.replace(/\/(?:music[_-]?generation|music\/generations|audio\/speech|audio\/generations|generate\/music|songs?)$/i, '/models');
+      } else if (/\/v\d+$/i.test(cleanBase)) {
+        modelsUrl = `${cleanBase}/models`;
+      } else {
+        try {
+          const parsed = new URL(cleanBase);
+          modelsUrl = `${parsed.origin}/v1/models`;
+        } catch {
+          modelsUrl = `${cleanBase}/models`;
+        }
+      }
+
+      let safeModelsUrl: string;
+      try {
+        safeModelsUrl = await validateExternalImageEndpoint(modelsUrl);
+      } catch (valErr: unknown) {
+        const msg = valErr instanceof Error ? valErr.message : String(valErr);
+        return res.status(400).json({ error: msg.replace(/画图接口/g, '音乐接口') });
+      }
+
+      const headers: Record<string, string> = {};
+      if (apiKey && String(apiKey).trim()) {
+        headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+      }
+
+      const apiRes = await fetch(safeModelsUrl, { method: 'GET', headers });
+      const text = await apiRes.text();
+      if (!apiRes.ok) {
+        return res.status(apiRes.status).json({
+          success: false,
+          error: `拉取音乐模型失败 (${apiRes.status}): ${text.slice(0, 180)}`,
+          endpointUsed: safeModelsUrl,
+        });
+      }
+      let json: unknown = null;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        return res.status(502).json({ success: false, error: '模型列表接口返回非 JSON 数据' });
+      }
+
+      const rawArr = Array.isArray(json)
+        ? json
+        : Array.isArray((json as { data?: unknown }).data)
+          ? ((json as { data: unknown[] }).data)
+          : Array.isArray((json as { models?: unknown }).models)
+            ? ((json as { models: unknown[] }).models)
+            : [];
+
+      const musicRegex = /(music|suno|udio|song|sing|vocal|melody|lyria|acestep|ace-step|minimax.*music|chirp|riffusion|yuE|yue|mureka|bark|heartmula)/i;
+      const seen = new Set<string>();
+      const models: Array<{ id: string; isMusicLikely: boolean }> = [];
+      for (const item of rawArr) {
+        const id =
+          typeof item === 'string'
+            ? item.trim()
+            : item && typeof item === 'object'
+              ? String((item as Record<string, unknown>).id || (item as Record<string, unknown>).name || '').trim()
+              : '';
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        models.push({ id, isMusicLikely: musicRegex.test(id) });
+      }
+      models.sort((a, b) => {
+        if (a.isMusicLikely !== b.isMusicLikely) return a.isMusicLikely ? -1 : 1;
+        return a.id.localeCompare(b.id);
+      });
+
+      console.log(`[MusicAPI] models fetched from ${safeModelsUrl}: ${models.length} total`);
+      return res.json({ success: true, models, endpointUsed: safeModelsUrl });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ success: false, error: `拉取音乐模型异常: ${msg}` });
+    }
+  });
+
+  // 6.7 自定义唱歌/音乐 API 生成代理
+  app.post('/api/music/custom/sing', async (req, res) => {
+    try {
+      const { endpoint, apiKey, model, lyrics, stylePrompt, voiceId } = req.body || {};
+      const rawEndpoint = String(endpoint || '').trim();
+      const cleanLyrics = String(lyrics || '').trim();
+      if (!rawEndpoint) {
+        return res.status(400).json({ error: '请先填写自定义音乐 API 地址' });
+      }
+      if (!cleanLyrics) {
+        return res.status(400).json({ error: '歌词内容不能为空' });
+      }
+
+      let targetUrl = rawEndpoint.replace(/\/+$/, '');
+      if (/\/v\d+$/i.test(targetUrl)) {
+        targetUrl = `${targetUrl}/music_generation`;
+      }
+
+      let safeUrl: string;
+      try {
+        safeUrl = await validateExternalImageEndpoint(targetUrl);
+      } catch (valErr: unknown) {
+        const msg = valErr instanceof Error ? valErr.message : String(valErr);
+        return res.status(400).json({ error: msg.replace(/画图接口/g, '音乐接口') });
+      }
+
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (apiKey && String(apiKey).trim()) {
+        headers.Authorization = `Bearer ${String(apiKey).trim()}`;
+      }
+
+      const bodyPayload: Record<string, unknown> = {
+        lyrics: cleanLyrics,
+        prompt: String(stylePrompt || '温柔真实人声演唱，旋律自然动听').trim(),
+      };
+      if (model && String(model).trim()) {
+        bodyPayload.model = String(model).trim();
+      }
+      if (voiceId && String(voiceId).trim()) {
+        bodyPayload.voice_id = String(voiceId).trim();
+      }
+
+      const apiRes = await fetch(safeUrl, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(bodyPayload),
+      });
+
+      const contentType = apiRes.headers.get('content-type') || '';
+      if (!apiRes.ok) {
+        const errText = await apiRes.text().catch(() => '');
+        return res.status(apiRes.status).json({
+          error: `自定义音乐 API 返回错误 (${apiRes.status}): ${errText.slice(0, 220)}`,
+        });
+      }
+
+      if (contentType.startsWith('audio/') || contentType.includes('octet-stream')) {
+        const buf = Buffer.from(await apiRes.arrayBuffer());
+        res.setHeader('Content-Type', contentType.startsWith('audio/') ? contentType : 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(buf);
+      }
+
+      const data = await apiRes.json().catch(() => ({} as Record<string, any>));
+      const candidateAudio =
+        data?.audio_url ||
+        data?.url ||
+        data?.data?.audio_url ||
+        data?.data?.audio ||
+        data?.data?.audio_file ||
+        data?.audio_file?.download_url ||
+        (Array.isArray(data?.data) ? data.data[0]?.audio_url || data.data[0]?.url || data.data[0]?.audio : '') ||
+        data?.audio ||
+        '';
+
+      if (typeof candidateAudio === 'string' && candidateAudio.trim()) {
+        const rawAudio = candidateAudio.trim();
+        if (/^https?:\/\//i.test(rawAudio)) {
+          const dl = await fetch(rawAudio);
+          if (!dl.ok) {
+            return res.status(502).json({ error: `下载生成音频失败 (${dl.status})` });
+          }
+          const buf = Buffer.from(await dl.arrayBuffer());
+          res.setHeader('Content-Type', dl.headers.get('content-type') || 'audio/mpeg');
+          res.setHeader('Cache-Control', 'no-store');
+          return res.send(buf);
+        }
+        if (/^data:audio\//i.test(rawAudio)) {
+          const match = rawAudio.match(/^data:([^;]+);base64,(.+)$/i);
+          if (match) {
+            res.setHeader('Content-Type', match[1] || 'audio/mpeg');
+            res.setHeader('Cache-Control', 'no-store');
+            return res.send(Buffer.from(match[2], 'base64'));
+          }
+        }
+        // 兼容 hex 或纯 base64 音频字段
+        const isHex = /^[0-9a-f]+$/i.test(rawAudio) && rawAudio.length > 256 && rawAudio.length % 2 === 0;
+        const buf = Buffer.from(rawAudio, isHex ? 'hex' : 'base64');
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(buf);
+      }
+
+      return res.status(502).json({
+        error: '音乐 API 返回成功，但未识别到音频地址或音频数据字段',
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return res.status(502).json({ error: `自定义音乐 API 请求异常: ${msg}` });
+    }
+  });
+
   const isPrivateOrReservedIp = (ipRaw: string): boolean => {
     const ip = ipRaw.trim().toLowerCase();
     if (!ip) return true;

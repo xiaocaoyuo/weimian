@@ -17,6 +17,7 @@ import { ExpandableTextarea } from './ExpandableTextarea';
 import {
   generateCallGreeting,
   generateCallVoiceReply,
+  detectCallHangupIntent,
   buildLocalVideoCoverPrompt,
   draftVideoCoverPrompt,
   generateImageFromConfig,
@@ -179,14 +180,32 @@ export const CallModal: React.FC<Props> = ({
     }
   }, [floatingPos]);
 
-  // 语音识别 / 录音 refs
+  // 语音识别 / 录音 / 自动连麦 VAD refs
   const speechRecRef = React.useRef<SpeechRecognitionInstanceLike | null>(null);
   const speechTranscriptRef = React.useRef('');
   const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
   const mediaStreamRef = React.useRef<MediaStream | null>(null);
   const audioChunksRef = React.useRef<BlobPart[]>([]);
+  const vadCtxRef = React.useRef<AudioContext | null>(null);
+  const vadIntervalRef = React.useRef<number | null>(null);
+  const silenceTimerRef = React.useRef<number | null>(null);
+  const charHangupTimerRef = React.useRef<number | null>(null);
+  const vadSpeakingRef = React.useRef(false);
+  const vadSpeechStartAtRef = React.useRef(0);
+  const vadLastVoiceAtRef = React.useRef(0);
+  const vadAboveCountRef = React.useRef(0);
+  const vadNoiseFloorRef = React.useRef(0.012);
+  const vadTranscribingRef = React.useRef(false);
+  const charSpeakStartedAtRef = React.useRef(0);
+  const pendingCharHangupRef = React.useRef(false);
+  const isMutedRef = React.useRef(isMuted);
+  isMutedRef.current = isMuted;
   const isSpeakerRef = React.useRef(isSpeaker);
   isSpeakerRef.current = isSpeaker;
+  const isCharSpeakingRef = React.useRef(isCharSpeaking);
+  isCharSpeakingRef.current = isCharSpeaking;
+  const isCharThinkingRef = React.useRef(isCharThinking);
+  isCharThinkingRef.current = isCharThinking;
   const statusRef = React.useRef(status);
   statusRef.current = status;
   const callIdRef = React.useRef<string>('call_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6));
@@ -195,10 +214,43 @@ export const CallModal: React.FC<Props> = ({
   secondsRef.current = seconds;
   const captureBusyRef = React.useRef<boolean>(false);
   const mountedRef = React.useRef<boolean>(true);
+  const autoListenActiveRef = React.useRef<boolean>(false);
+
+  const clearSilenceTimer = React.useCallback(() => {
+    if (silenceTimerRef.current) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
+
+  const teardownVad = React.useCallback(() => {
+    if (vadIntervalRef.current) {
+      window.clearInterval(vadIntervalRef.current);
+      vadIntervalRef.current = null;
+    }
+    if (vadCtxRef.current) {
+      try {
+        void vadCtxRef.current.close();
+      } catch {
+        // ignore
+      }
+      vadCtxRef.current = null;
+    }
+    vadSpeakingRef.current = false;
+    vadAboveCountRef.current = 0;
+  }, []);
+
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      autoListenActiveRef.current = false;
+      clearSilenceTimer();
+      teardownVad();
+      if (charHangupTimerRef.current) {
+        window.clearTimeout(charHangupTimerRef.current);
+        charHangupTimerRef.current = null;
+      }
       try {
         speechRecRef.current?.stop();
       } catch {
@@ -219,8 +271,9 @@ export const CallModal: React.FC<Props> = ({
         // ignore
       }
       mediaStreamRef.current = null;
+      sounds.setAudioOutputMode('normal');
     };
-  }, []);
+  }, [clearSilenceTimer, teardownVad]);
   const callTurnsRef = React.useRef(callTurns);
   callTurnsRef.current = callTurns;
   const stateRef = React.useRef(state);
@@ -302,17 +355,77 @@ export const CallModal: React.FC<Props> = ({
     }
   };
 
+  const finalizeCharacterHangUp = React.useCallback(() => {
+    if (!mountedRef.current) return;
+    if (charHangupTimerRef.current) {
+      window.clearTimeout(charHangupTimerRef.current);
+      charHangupTimerRef.current = null;
+    }
+    pendingCharHangupRef.current = false;
+    autoListenActiveRef.current = false;
+    clearSilenceTimer();
+    teardownVad();
+    try {
+      speechRecRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    speechRecRef.current = null;
+    try {
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        mediaRecorderRef.current.onstop = null;
+        mediaRecorderRef.current.stop();
+      }
+    } catch {
+      // ignore
+    }
+    mediaRecorderRef.current = null;
+    try {
+      mediaStreamRef.current?.getTracks().forEach(t => t.stop());
+    } catch {
+      // ignore
+    }
+    mediaStreamRef.current = null;
+    sounds.stopRingtone();
+    sounds.stopCallBgm();
+    sounds.stopSpeaking();
+    sounds.setAudioOutputMode('normal');
+    setIsListening(false);
+    setIsCharSpeaking(false);
+    setStatus('ended_outcome');
+    setRingEndNotice(`${character.name || '对方'}已挂断通话`);
+    window.setTimeout(() => {
+      if (!mountedRef.current) return;
+      const record: CallRecord = {
+        id: callIdRef.current,
+        type,
+        direction,
+        durationSeconds: secondsRef.current,
+        timestamp: callStartedAtRef.current || Date.now(),
+        status: 'completed',
+        outcomeReason: 'char_hangup',
+      };
+      onEndCall(record, callTurnsRef.current);
+    }, 950);
+  }, [character.name, type, direction, onEndCall, clearSilenceTimer, teardownVad]);
+
   const speakForCall = React.useCallback(
-    (text: string) => {
-      if (!isSpeakerRef.current) return;
+    (text: string, onDone?: () => void) => {
+      sounds.setAudioOutputMode(isSpeakerRef.current ? 'speaker' : 'earpiece');
       setIsCharSpeaking(true);
+      isCharSpeakingRef.current = true;
+      charSpeakStartedAtRef.current = Date.now();
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (!mountedRef.current) return;
+        setIsCharSpeaking(false);
+        isCharSpeakingRef.current = false;
+        onDone?.();
+      };
       const charVoiceCfg = resolveCharacterVoiceConfig(stateRef.current.apiConfig, character);
-      sounds.speakText(
-        text,
-        charVoiceCfg,
-        () => setIsCharSpeaking(false),
-        () => setIsCharSpeaking(false)
-      );
+      void sounds.speakText(text, charVoiceCfg, finish, finish).catch(() => finish());
     },
     [character]
   );
@@ -375,10 +488,14 @@ export const CallModal: React.FC<Props> = ({
     [onCallTurnsUpdate]
   );
 
+  const startAutoDuplexRef = React.useRef<() => void>(() => {});
+
   const handleAccept = React.useCallback(async () => {
     sounds.stopRingtone();
+    sounds.setAudioOutputMode(isSpeakerRef.current ? 'speaker' : 'earpiece');
     callStartedAtRef.current = Date.now();
     setStatus('connected');
+    statusRef.current = 'connected';
     setRingEndNotice(null);
     setSubtitle('正在接通...');
     try {
@@ -395,14 +512,33 @@ export const CallModal: React.FC<Props> = ({
       syncCallBgm(true, latestState.apiConfig.callBgmTrackId, latestState.apiConfig.callBgmVolume ?? 0.2);
     }
     const rawGreeting = await generateCallGreeting(latestState, type, character);
-    const greeting = sanitizeCallDialogueText(rawGreeting, `喂，${character.userNickname || '你'}？我在听呢。`);
+    const { shouldHangUp, cleanText } = detectCallHangupIntent(rawGreeting);
+    const greeting = sanitizeCallDialogueText(cleanText, `喂，${character.userNickname || '你'}？我在听呢。`);
     if (!mountedRef.current) return;
     setSubtitle(greeting);
     const nextTurns: CallDialogueTurn[] = [...callTurnsRef.current, { speaker: 'character', text: greeting }];
     setCallTurns(nextTurns);
+    callTurnsRef.current = nextTurns;
     persistTurnsRealtime(nextTurns);
-    speakForCall(greeting);
-  }, [type, direction, character, speakForCall, syncCallBgm, onCallConnected, persistTurnsRealtime]);
+    if (shouldHangUp) {
+      pendingCharHangupRef.current = true;
+      charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), 7000);
+      speakForCall(greeting, () => {
+        if (pendingCharHangupRef.current) {
+          window.setTimeout(() => finalizeCharacterHangUp(), 500);
+        }
+      });
+      return;
+    }
+    // 开启免提自动连麦监听（支持打断）
+    autoListenActiveRef.current = true;
+    startAutoDuplexRef.current();
+    speakForCall(greeting, () => {
+      if (mountedRef.current && statusRef.current === 'connected' && !isMutedRef.current && !pendingCharHangupRef.current) {
+        startAutoDuplexRef.current();
+      }
+    });
+  }, [type, direction, character, speakForCall, syncCallBgm, onCallConnected, persistTurnsRealtime, finalizeCharacterHangUp]);
 
   React.useEffect(() => {
     if (direction === 'outgoing' && status === 'ringing') {
@@ -454,12 +590,16 @@ export const CallModal: React.FC<Props> = ({
     };
   }, [status]);
 
-  // 处理玩家在通话中说的话并触发角色实时回复（每轮立即持久化，防闪退丢失语音条）
+  // 处理玩家在通话中说的话并触发角色实时回复（每轮立即持久化，支持角色自动挂断）
   const submitSpokenReplyToCharacter = React.useCallback(
     async (spokenText: string) => {
       const clean = spokenText.trim();
-      if (!clean || statusRef.current !== 'connected') return;
+      if (!clean || statusRef.current !== 'connected' || pendingCharHangupRef.current) return;
+      if (isCharThinkingRef.current) return;
+      clearSilenceTimer();
       setSpeechTip(null);
+      setLiveUserSpeech('');
+      speechTranscriptRef.current = '';
       const nextTurns: CallDialogueTurn[] = [
         ...callTurnsRef.current,
         { speaker: 'user', text: clean },
@@ -469,7 +609,10 @@ export const CallModal: React.FC<Props> = ({
       persistTurnsRealtime(nextTurns);
       setSubtitle(`你：${clean}`);
       setIsCharThinking(true);
+      isCharThinkingRef.current = true;
       sounds.stopSpeaking();
+      setIsCharSpeaking(false);
+      isCharSpeakingRef.current = false;
 
       const rawReply = await generateCallVoiceReply(
         stateRef.current,
@@ -478,9 +621,14 @@ export const CallModal: React.FC<Props> = ({
         nextTurns,
         character
       );
-      const reply = sanitizeCallDialogueText(rawReply, '嗯，我在认真听着呢，你继续说。');
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || statusRef.current !== 'connected') {
+        isCharThinkingRef.current = false;
+        return;
+      }
+      const { shouldHangUp, cleanText } = detectCallHangupIntent(rawReply);
+      const reply = sanitizeCallDialogueText(cleanText, shouldHangUp ? '好，那我先挂啦。' : '嗯，我在认真听着呢，你继续说。');
       setIsCharThinking(false);
+      isCharThinkingRef.current = false;
       const withCharTurns: CallDialogueTurn[] = [
         ...callTurnsRef.current,
         { speaker: 'character', text: reply },
@@ -489,14 +637,44 @@ export const CallModal: React.FC<Props> = ({
       callTurnsRef.current = withCharTurns;
       persistTurnsRealtime(withCharTurns);
       setSubtitle(reply);
-      speakForCall(reply);
+
+      if (shouldHangUp) {
+        pendingCharHangupRef.current = true;
+        autoListenActiveRef.current = false;
+        try {
+          speechRecRef.current?.stop();
+        } catch {
+          // ignore
+        }
+        speechRecRef.current = null;
+        teardownVad();
+        setIsListening(false);
+        charHangupTimerRef.current = window.setTimeout(() => finalizeCharacterHangUp(), 7000);
+        speakForCall(reply, () => {
+          if (pendingCharHangupRef.current) {
+            window.setTimeout(() => finalizeCharacterHangUp(), 450);
+          }
+        });
+        return;
+      }
+
+      speakForCall(reply, () => {
+        if (mountedRef.current && statusRef.current === 'connected' && !isMutedRef.current && !pendingCharHangupRef.current) {
+          startAutoDuplexRef.current();
+        }
+      });
     },
-    [type, character, speakForCall, persistTurnsRealtime]
+    [type, character, speakForCall, persistTurnsRealtime, clearSilenceTimer, teardownVad, finalizeCharacterHangUp]
   );
 
-  // 停止通话语音监听并将识别内容发给角色
+  // 停止当前语音捕获（可选保留持续流或完全释放）
   const stopVoiceCapture = React.useCallback(
-    async (sendResult: boolean) => {
+    async (sendResult: boolean, keepAutoLoop = false) => {
+      clearSilenceTimer();
+      if (!keepAutoLoop) {
+        autoListenActiveRef.current = false;
+        teardownVad();
+      }
       setIsListening(false);
       try {
         speechRecRef.current?.stop();
@@ -510,6 +688,7 @@ export const CallModal: React.FC<Props> = ({
       setLiveUserSpeech('');
 
       const stopStream = () => {
+        if (keepAutoLoop) return;
         try {
           mediaStreamRef.current?.getTracks().forEach(t => {
             try {
@@ -540,34 +719,31 @@ export const CallModal: React.FC<Props> = ({
             const blob = new Blob(audioChunksRef.current, { type: mime });
             audioChunksRef.current = [];
             if (blob.size > 320 && stateRef.current.apiConfig.sttEndpoint?.trim()) {
+              vadTranscribingRef.current = true;
               setIsCharThinking(true);
+              isCharThinkingRef.current = true;
               const sttRes = await transcribeAudioWithApi(blob, stateRef.current.apiConfig);
-              if (mountedRef.current) setIsCharThinking(false);
+              vadTranscribingRef.current = false;
+              if (mountedRef.current) {
+                setIsCharThinking(false);
+                isCharThinkingRef.current = false;
+              }
               if (sttRes.text) {
                 await submitSpokenReplyToCharacter(sttRes.text);
                 return;
               }
-              if (mountedRef.current) {
-                setSpeechTip(`语音识别未成功 (${sttRes.error || '返回为空'})，可直接点右侧键盘输入回复`);
-                setTextReplyOpen(true);
+              if (mountedRef.current && !keepAutoLoop) {
+                setSpeechTip(`语音识别未成功 (${sttRes.error || '返回为空'})`);
               }
               return;
             }
-            if (mountedRef.current) {
-              setSpeechTip(
-                stateRef.current.apiConfig.sttEndpoint?.trim()
-                  ? '录音过短或未识别到语音，可直接打字回复'
-                  : '未识别到语音，可在「我 → 接口与语音预设」填写自定义语音识别 API，或直接打字回复'
-              );
-              setTextReplyOpen(true);
-            }
           } catch (err: unknown) {
+            vadTranscribingRef.current = false;
             const msg = err instanceof Error ? err.message : String(err);
             addLog('error', 'Call', '通话录音停止处理异常', msg);
             if (mountedRef.current) {
               setIsCharThinking(false);
-              setSpeechTip('语音处理出错，已切换文字输入');
-              setTextReplyOpen(true);
+              isCharThinkingRef.current = false;
             }
           }
         };
@@ -579,143 +755,407 @@ export const CallModal: React.FC<Props> = ({
         }
       } else {
         stopStream();
-        if (sendResult) {
-          if (transcriptNow) {
-            await submitSpokenReplyToCharacter(transcriptNow);
-          } else {
-            setSpeechTip('未捕捉到语音，可直接打字回复或检查麦克风权限');
-            setTextReplyOpen(true);
-          }
+        if (sendResult && transcriptNow) {
+          await submitSpokenReplyToCharacter(transcriptNow);
         }
       }
     },
-    [submitSpokenReplyToCharacter]
+    [submitSpokenReplyToCharacter, clearSilenceTimer, teardownVad]
   );
 
-  // 开启通话麦克风语音识别（避免 Android WebView 同时启动 SpeechRecognition + MediaRecorder 导致闪退）
-  const startVoiceCapture = async () => {
-    if (statusRef.current !== 'connected' || captureBusyRef.current) return;
+  // 开启免提自动连麦语音识别（快速实时识别 + 自动断句 + 说话打断）
+  const startVoiceCapture = React.useCallback(async (fromAuto = false) => {
+    if (
+      statusRef.current !== 'connected' ||
+      pendingCharHangupRef.current ||
+      captureBusyRef.current
+    ) {
+      return;
+    }
+    if (fromAuto && isMutedRef.current) {
+      return;
+    }
     captureBusyRef.current = true;
     try {
-      if (isMuted) setIsMuted(false);
-      setSpeechTip(null);
-      speechTranscriptRef.current = '';
-      setLiveUserSpeech('');
-      try {
-        sounds.stopSpeaking();
-      } catch {
-        // ignore
+      if (!fromAuto && isMutedRef.current) {
+        setIsMuted(false);
+        isMutedRef.current = false;
       }
-      setIsCharSpeaking(false);
+      autoListenActiveRef.current = true;
+      setSpeechTip(null);
 
-      const hasCustomStt = Boolean(stateRef.current.apiConfig.sttEndpoint?.trim());
+      // 如果只是从静音恢复且流还活着，重新启用轨道
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getAudioTracks().forEach(t => {
+          t.enabled = !isMutedRef.current;
+        });
+      }
+
       const isAndroidWv = isAndroidWebViewRuntime();
+      const sttProvider = stateRef.current.apiConfig.sttProvider || 'browser';
+      const hasCustomStt = Boolean(
+        stateRef.current.apiConfig.sttEndpoint?.trim() && sttProvider !== 'browser'
+      );
+      const WinSpeech = window as unknown as {
+        SpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+        webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike;
+      };
+      const RecCtor =
+        !isAndroidWv && !hasCustomStt
+          ? WinSpeech.SpeechRecognition || WinSpeech.webkitSpeechRecognition
+          : undefined;
       const canRecord =
         typeof navigator !== 'undefined' &&
         Boolean(navigator.mediaDevices?.getUserMedia) &&
         typeof MediaRecorder !== 'undefined';
 
-      // 优先策略：
-      // 1. 配了自定义 STT API 或处于 Android WebView 环境时，仅使用 MediaRecorder（严禁调起会闪退的原生 SpeechRecognition）
-      // 2. 桌面/常规支持浏览器且未配自定义 STT 时，仅使用 SpeechRecognition（不与 MediaRecorder 并发争抢麦克风）
-      let hasAnyCapture = false;
-
-      if ((hasCustomStt || isAndroidWv) && canRecord) {
+      // 优先路径 1：实时流式 SpeechRecognition（与聊天模式同速 + 自动静默断句 + 实时打断角色）
+      if (RecCtor) {
+        if (speechRecRef.current) {
+          setIsListening(true);
+          return;
+        }
         try {
-          const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-          if (!mountedRef.current || statusRef.current !== 'connected') {
+          const rec = new RecCtor();
+          rec.lang =
+            character.voiceLanguage && character.voiceLanguage !== 'auto'
+              ? character.voiceLanguage
+              : stateRef.current.apiConfig.sttLanguage && stateRef.current.apiConfig.sttLanguage !== 'auto'
+                ? stateRef.current.apiConfig.sttLanguage
+                : 'zh-CN';
+          rec.interimResults = true;
+          rec.continuous = true;
+          rec.onresult = ev => {
+            if (isMutedRef.current || pendingCharHangupRef.current || statusRef.current !== 'connected') {
+              return;
+            }
+            if (isCharThinkingRef.current) return;
+            let merged = '';
+            let latestFinal = false;
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              const seg = ev.results[i]?.[0]?.transcript || '';
+              merged += seg;
+              if (ev.results[i]?.isFinal) latestFinal = true;
+            }
+            const clean = merged.trim();
+            if (!clean) return;
+
+            // 角色还在说话时检测到玩家开口 -> 立即打断角色
+            if (isCharSpeakingRef.current) {
+              sounds.stopSpeaking();
+              setIsCharSpeaking(false);
+              isCharSpeakingRef.current = false;
+            }
+
+            speechTranscriptRef.current = clean;
+            setLiveUserSpeech(clean);
+
+            clearSilenceTimer();
+            silenceTimerRef.current = window.setTimeout(() => {
+              const readyText = speechTranscriptRef.current.trim();
+              if (
+                readyText &&
+                !isMutedRef.current &&
+                !isCharThinkingRef.current &&
+                !pendingCharHangupRef.current &&
+                statusRef.current === 'connected'
+              ) {
+                speechTranscriptRef.current = '';
+                setLiveUserSpeech('');
+                try {
+                  rec.stop();
+                } catch {
+                  // ignore
+                }
+                speechRecRef.current = null;
+                void submitSpokenReplyToCharacter(readyText);
+              }
+            }, latestFinal ? 750 : 1200);
+          };
+          rec.onerror = () => {
+            // 忽略单次静默错误，自动保持免提或降级提示
+          };
+          rec.onend = () => {
+            if (speechRecRef.current === rec) {
+              speechRecRef.current = null;
+            }
+            if (
+              mountedRef.current &&
+              autoListenActiveRef.current &&
+              statusRef.current === 'connected' &&
+              !isMutedRef.current &&
+              !pendingCharHangupRef.current
+            ) {
+              window.setTimeout(() => {
+                if (
+                  mountedRef.current &&
+                  autoListenActiveRef.current &&
+                  statusRef.current === 'connected' &&
+                  !isMutedRef.current &&
+                  !pendingCharHangupRef.current &&
+                  !speechRecRef.current
+                ) {
+                  void startVoiceCapture(true);
+                }
+              }, 260);
+            }
+          };
+          rec.start();
+          speechRecRef.current = rec;
+          setIsListening(true);
+          return;
+        } catch (recErr: unknown) {
+          addLog('warn', 'Call', '启动原生语音识别异常', recErr instanceof Error ? recErr.message : String(recErr));
+        }
+      }
+
+      // 优先路径 2：Android WebView 或自定义 STT API -> 持续麦克风流 + WebAudio VAD 自动断句与打断
+      if (canRecord) {
+        let stream = mediaStreamRef.current;
+        if (!stream || stream.getAudioTracks().every(t => t.readyState === 'ended')) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          }
+          if (!mountedRef.current || statusRef.current !== 'connected' || pendingCharHangupRef.current) {
             stream.getTracks().forEach(t => t.stop());
             return;
           }
           mediaStreamRef.current = stream;
-          audioChunksRef.current = [];
-          const chosenMime = pickSupportedAudioMimeType();
-          const recorder = chosenMime
-            ? new MediaRecorder(stream, { mimeType: chosenMime })
-            : new MediaRecorder(stream);
-          recorder.ondataavailable = e => {
-            if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
-          };
-          recorder.onerror = () => {
-            addLog('error', 'Call', '通话录音组件触发错误');
-            if (mountedRef.current) {
-              setIsListening(false);
-              setSpeechTip('麦克风录音出错，请改用键盘文字回复');
-              setTextReplyOpen(true);
-            }
-          };
-          recorder.start();
-          mediaRecorderRef.current = recorder;
-          hasAnyCapture = true;
-          addLog('info', 'Call', `已启动通话录音 (${chosenMime || 'default'}${isAndroidWv ? ' · WebView安全模式' : ''})`);
-        } catch (micErr: unknown) {
-          const msg = micErr instanceof Error ? micErr.message : String(micErr);
-          addLog('error', 'Call', '通话获取麦克风失败', msg);
         }
-      } else {
-        const WinSpeech = window as unknown as {
-          SpeechRecognition?: new () => SpeechRecognitionInstanceLike;
-          webkitSpeechRecognition?: new () => SpeechRecognitionInstanceLike;
-        };
-        const RecCtor = !isAndroidWv ? (WinSpeech.SpeechRecognition || WinSpeech.webkitSpeechRecognition) : undefined;
-        if (RecCtor) {
+        stream.getAudioTracks().forEach(t => {
+          t.enabled = !isMutedRef.current;
+        });
+
+        if (!vadIntervalRef.current) {
           try {
-            const rec = new RecCtor();
-            rec.lang =
-              character.voiceLanguage && character.voiceLanguage !== 'auto'
-                ? character.voiceLanguage
-                : stateRef.current.apiConfig.sttLanguage && stateRef.current.apiConfig.sttLanguage !== 'auto'
-                  ? stateRef.current.apiConfig.sttLanguage
-                  : 'zh-CN';
-            rec.interimResults = true;
-            rec.continuous = true;
-            rec.onresult = ev => {
-              let merged = '';
-              for (let i = 0; i < ev.results.length; i++) {
-                merged += ev.results[i][0]?.transcript || '';
+            const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+            const ctx = new AudioCtx();
+            const src = ctx.createMediaStreamSource(stream);
+            const analyser = ctx.createAnalyser();
+            analyser.fftSize = 512;
+            src.connect(analyser);
+            vadCtxRef.current = ctx;
+            const data = new Uint8Array(analyser.fftSize);
+            const chosenMime = pickSupportedAudioMimeType();
+
+            const beginSegment = () => {
+              if (
+                !mediaStreamRef.current ||
+                isMutedRef.current ||
+                pendingCharHangupRef.current ||
+                vadTranscribingRef.current ||
+                isCharThinkingRef.current
+              ) {
+                return;
               }
-              speechTranscriptRef.current = merged.trim();
-              setLiveUserSpeech(merged.trim());
+              if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') return;
+              audioChunksRef.current = [];
+              const rec = chosenMime
+                ? new MediaRecorder(mediaStreamRef.current, { mimeType: chosenMime })
+                : new MediaRecorder(mediaStreamRef.current);
+              rec.ondataavailable = e => {
+                if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+              };
+              rec.onstop = async () => {
+                const durMs = Date.now() - vadSpeechStartAtRef.current;
+                const chunks = audioChunksRef.current;
+                audioChunksRef.current = [];
+                if (mediaRecorderRef.current === rec) {
+                  mediaRecorderRef.current = null;
+                }
+                if (
+                  !mountedRef.current ||
+                  isMutedRef.current ||
+                  pendingCharHangupRef.current ||
+                  statusRef.current !== 'connected' ||
+                  durMs < 350
+                ) {
+                  return;
+                }
+                const blob = new Blob(chunks, { type: rec.mimeType || 'audio/webm' });
+                if (blob.size <= 320 || !stateRef.current.apiConfig.sttEndpoint?.trim()) {
+                  return;
+                }
+                vadTranscribingRef.current = true;
+                setIsCharThinking(true);
+                isCharThinkingRef.current = true;
+                try {
+                  const sttRes = await transcribeAudioWithApi(blob, stateRef.current.apiConfig);
+                  if (mountedRef.current) {
+                    setIsCharThinking(false);
+                    isCharThinkingRef.current = false;
+                  }
+                  if (sttRes.text && mountedRef.current && !isMutedRef.current) {
+                    await submitSpokenReplyToCharacter(sttRes.text);
+                  }
+                } finally {
+                  vadTranscribingRef.current = false;
+                }
+              };
+              vadSpeechStartAtRef.current = Date.now();
+              vadLastVoiceAtRef.current = Date.now();
+              vadSpeakingRef.current = true;
+              mediaRecorderRef.current = rec;
+              rec.start();
+              setLiveUserSpeech('正在听你说话...');
             };
-            rec.onerror = () => {
-              addLog('warn', 'Call', '浏览器原生语音识别不可用，可改用自定义 STT API 或打字输入');
-            };
-            rec.start();
-            speechRecRef.current = rec;
-            hasAnyCapture = true;
-          } catch (recErr: unknown) {
-            addLog('warn', 'Call', '启动原生语音识别异常', recErr instanceof Error ? recErr.message : String(recErr));
+
+            vadIntervalRef.current = window.setInterval(() => {
+              if (
+                !mountedRef.current ||
+                statusRef.current !== 'connected' ||
+                pendingCharHangupRef.current ||
+                isMutedRef.current
+              ) {
+                return;
+              }
+              if (ctx.state === 'suspended') {
+                void ctx.resume().catch(() => {});
+              }
+              analyser.getByteTimeDomainData(data);
+              let sumSq = 0;
+              for (let i = 0; i < data.length; i++) {
+                const v = (data[i] - 128) / 128;
+                sumSq += v * v;
+              }
+              const rms = Math.sqrt(sumSq / data.length);
+              const now = Date.now();
+
+              // 角色刚开口 450ms 内防止回声误打断
+              const inEchoGrace = isCharSpeakingRef.current && now - charSpeakStartedAtRef.current < 450;
+              if (!vadSpeakingRef.current) {
+                if (!isCharSpeakingRef.current) {
+                  vadNoiseFloorRef.current = vadNoiseFloorRef.current * 0.94 + Math.min(rms, 0.06) * 0.06;
+                }
+                const startThresh = isCharSpeakingRef.current
+                  ? Math.max(0.085, vadNoiseFloorRef.current * 4.5)
+                  : Math.max(0.032, vadNoiseFloorRef.current * 2.8);
+                if (!inEchoGrace && !vadTranscribingRef.current && !isCharThinkingRef.current && rms > startThresh) {
+                  vadAboveCountRef.current += 1;
+                  if (vadAboveCountRef.current >= 3) {
+                    vadAboveCountRef.current = 0;
+                    if (isCharSpeakingRef.current) {
+                      sounds.stopSpeaking();
+                      setIsCharSpeaking(false);
+                      isCharSpeakingRef.current = false;
+                    }
+                    beginSegment();
+                  }
+                } else {
+                  vadAboveCountRef.current = 0;
+                }
+              } else {
+                const keepThresh = Math.max(0.022, vadNoiseFloorRef.current * 2.0);
+                if (rms > keepThresh) {
+                  vadLastVoiceAtRef.current = now;
+                } else if (now - vadLastVoiceAtRef.current >= 1100) {
+                  vadSpeakingRef.current = false;
+                  setLiveUserSpeech('');
+                  if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+                    try {
+                      mediaRecorderRef.current.stop();
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+              }
+            }, 60);
+          } catch (vadErr: unknown) {
+            addLog('warn', 'Call', '启动通话自动断句监听异常', vadErr instanceof Error ? vadErr.message : String(vadErr));
           }
         }
-      }
-
-      if (!hasAnyCapture) {
-        setSpeechTip(
-          isAndroidWv
-            ? '当前手机容器不支持麦克风直连识别，已为你打开文字回复框（也可在设置填写自定义语音识别 API）'
-            : '当前环境麦克风不可用，已切换为文字回复'
-        );
-        setTextReplyOpen(true);
+        setIsListening(true);
         return;
       }
 
-      setIsListening(true);
+      if (!fromAuto) {
+        setSpeechTip('当前环境麦克风不可用');
+        setTextReplyOpen(true);
+      }
     } catch (outerErr: unknown) {
       addLog('error', 'Call', '启动通话语音捕获异常', outerErr instanceof Error ? outerErr.message : String(outerErr));
-      setSpeechTip('启动麦克风时发生异常，已切换为文字回复');
-      setTextReplyOpen(true);
+      if (!fromAuto) {
+        setSpeechTip('麦克风不可用');
+        setTextReplyOpen(true);
+      }
     } finally {
       captureBusyRef.current = false;
     }
-  };
+  }, [character.voiceLanguage, clearSilenceTimer, submitSpokenReplyToCharacter]);
+
+  React.useEffect(() => {
+    startAutoDuplexRef.current = () => {
+      if (statusRef.current === 'connected' && !isMutedRef.current && !pendingCharHangupRef.current) {
+        void startVoiceCapture(true);
+      }
+    };
+  }, [startVoiceCapture]);
+
+  const handleToggleMute = React.useCallback(() => {
+    const nextMuted = !isMutedRef.current;
+    setIsMuted(nextMuted);
+    isMutedRef.current = nextMuted;
+    if (nextMuted) {
+      clearSilenceTimer();
+      speechTranscriptRef.current = '';
+      setLiveUserSpeech('');
+      vadSpeakingRef.current = false;
+      vadAboveCountRef.current = 0;
+      setIsListening(false);
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getAudioTracks().forEach(t => {
+          t.enabled = false;
+        });
+      }
+      try {
+        speechRecRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.onstop = null;
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+        mediaRecorderRef.current = null;
+      }
+    } else {
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getAudioTracks().forEach(t => {
+          t.enabled = true;
+        });
+      }
+      if (statusRef.current === 'connected' && !pendingCharHangupRef.current) {
+        autoListenActiveRef.current = true;
+        void startVoiceCapture(true);
+      }
+    }
+  }, [clearSilenceTimer, startVoiceCapture]);
 
   const handleHangUp = () => {
-    if (isListening) {
-      void stopVoiceCapture(false);
+    autoListenActiveRef.current = false;
+    pendingCharHangupRef.current = false;
+    if (charHangupTimerRef.current) {
+      window.clearTimeout(charHangupTimerRef.current);
+      charHangupTimerRef.current = null;
     }
+    void stopVoiceCapture(false, false);
     sounds.stopRingtone();
     sounds.stopCallBgm();
     sounds.stopSpeaking();
+    sounds.setAudioOutputMode('normal');
     const record: CallRecord = {
       id: callIdRef.current,
       type,
@@ -1219,24 +1659,40 @@ export const CallModal: React.FC<Props> = ({
             )}
 
             <div className="flex items-center justify-center gap-2.5">
-              {isListening ? (
+              {isMuted ? (
                 <button
                   type="button"
-                  onClick={() => stopVoiceCapture(true)}
+                  onClick={handleToggleMute}
+                  className="flex-1 min-h-[44px] py-2.5 px-4 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-xl border border-white/25 text-white/85 text-xs font-medium flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] transition-all"
+                >
+                  <MicOff className="w-4 h-4" />
+                  <span>已静音 · 点击开启麦克风</span>
+                </button>
+              ) : isListening ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (speechTranscriptRef.current.trim()) {
+                      void stopVoiceCapture(true, true);
+                    } else if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+                      vadSpeakingRef.current = false;
+                      mediaRecorderRef.current.stop();
+                    }
+                  }}
                   className="flex-1 min-h-[44px] py-2.5 px-4 rounded-full bg-white/24 hover:bg-white/34 backdrop-blur-xl border border-white/45 text-white text-xs font-medium flex items-center justify-center gap-2 shadow-lg cursor-pointer active:scale-[0.98] transition-all"
                 >
                   <Mic className="w-4 h-4 animate-pulse" />
-                  <span>正在听你说话 · 点此发送</span>
+                  <span>{isCharSpeaking ? '可随时开口打断' : liveUserSpeech ? '识别中 · 松停自动发' : '实时倾听中'}</span>
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={startVoiceCapture}
+                  onClick={() => void startVoiceCapture(false)}
                   disabled={isCharThinking}
                   className="flex-1 min-h-[44px] py-2.5 px-4 rounded-full bg-white/15 hover:bg-white/25 backdrop-blur-xl border border-white/25 text-white text-xs font-medium flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 active:scale-[0.98] transition-all"
                 >
                   <Mic className="w-4 h-4 text-white/90" />
-                  <span>点击说话回复 {character.name}</span>
+                  <span>开启实时对话</span>
                 </button>
               )}
 
@@ -1248,7 +1704,7 @@ export const CallModal: React.FC<Props> = ({
                     ? 'bg-white text-slate-900 border-white shadow-md'
                     : 'bg-white/15 hover:bg-white/25 text-white border-white/25 backdrop-blur-xl'
                 }`}
-                title="打字发送对话（备用）"
+                title="打字发送对话"
               >
                 <Keyboard className="w-5 h-5" />
               </button>
@@ -1261,12 +1717,7 @@ export const CallModal: React.FC<Props> = ({
           <div className="flex items-center justify-around pt-1">
             <button
               type="button"
-              onClick={() => {
-                if (isListening && !isMuted) {
-                  stopVoiceCapture(false);
-                }
-                setIsMuted(!isMuted);
-              }}
+              onClick={handleToggleMute}
               className="flex flex-col items-center gap-1.5 cursor-pointer"
             >
               <div
@@ -1297,10 +1748,8 @@ export const CallModal: React.FC<Props> = ({
               onClick={() => {
                 const next = !isSpeaker;
                 setIsSpeaker(next);
-                if (!next) {
-                  sounds.stopSpeaking();
-                  setIsCharSpeaking(false);
-                }
+                isSpeakerRef.current = next;
+                sounds.setAudioOutputMode(next ? 'speaker' : 'earpiece');
               }}
               className="flex flex-col items-center gap-1.5 cursor-pointer"
             >
@@ -1313,7 +1762,7 @@ export const CallModal: React.FC<Props> = ({
               >
                 {isSpeaker ? <Volume2 className="w-6 h-6" /> : <VolumeX className="w-6 h-6" />}
               </div>
-              <span className="text-[11px] text-white/85">{isSpeaker ? '扬声器' : '听筒关闭'}</span>
+              <span className="text-[11px] text-white/85">{isSpeaker ? '扬声器' : '听筒'}</span>
             </button>
           </div>
         ) : (

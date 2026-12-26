@@ -306,8 +306,68 @@ class SoundEffects {
   private currentAudio: HTMLAudioElement | null = null;
   private currentAudioUrl: string | null = null;
   private currentBufferSource: AudioBufferSourceNode | null = null;
+  private currentGainNode: GainNode | null = null;
+  private currentEarpieceFilter: BiquadFilterNode | null = null;
+  private currentBaseVolume = 1.0;
+  private outputMode: 'normal' | 'speaker' | 'earpiece' = 'normal';
+  private nativeRouteActive = false;
   private speechSessionId = 0;
   private autoUnlockInstalled = false;
+
+  public getAudioOutputMode(): 'normal' | 'speaker' | 'earpiece' {
+    return this.outputMode;
+  }
+
+  public setAudioOutputMode(mode: 'normal' | 'speaker' | 'earpiece') {
+    this.outputMode = mode;
+    let nativeHandled = false;
+    try {
+      const w = window as unknown as {
+        WeimianNativeFiles?: {
+          setAudioOutputRoute?: (route: string) => boolean;
+        };
+      };
+      if (typeof w.WeimianNativeFiles?.setAudioOutputRoute === 'function') {
+        nativeHandled = Boolean(w.WeimianNativeFiles.setAudioOutputRoute(mode));
+      }
+    } catch {
+      nativeHandled = false;
+    }
+    this.nativeRouteActive = nativeHandled;
+
+    // 实时调整正在播放的声音（原生路由已接管时保持全音量，Web/浏览器兜底时以柔和听筒增益与人声滤波模拟）
+    const scale = this.getOutputVolumeScale();
+    if (this.currentGainNode) {
+      try {
+        this.currentGainNode.gain.value = Math.min(2.0, Math.max(0, this.currentBaseVolume * scale));
+      } catch {
+        // ignore
+      }
+    }
+    if (this.currentEarpieceFilter) {
+      try {
+        this.currentEarpieceFilter.type = mode === 'earpiece' && !nativeHandled ? 'bandpass' : 'allpass';
+        this.currentEarpieceFilter.frequency.value = 1150;
+        this.currentEarpieceFilter.Q.value = 0.65;
+      } catch {
+        // ignore
+      }
+    }
+    if (this.currentAudio) {
+      try {
+        this.currentAudio.volume = Math.min(1.0, Math.max(0, this.currentBaseVolume * scale));
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  private getOutputVolumeScale(): number {
+    if (this.outputMode === 'earpiece' && !this.nativeRouteActive) {
+      return 0.4;
+    }
+    return 1.0;
+  }
 
   private getContext(): AudioContext {
     if (!this.ctx) {
@@ -707,16 +767,26 @@ class SoundEffects {
       const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
       if (this.speechSessionId !== session) return;
       const source = ctx.createBufferSource();
+      const filterNode = ctx.createBiquadFilter();
+      filterNode.type = this.outputMode === 'earpiece' && !this.nativeRouteActive ? 'bandpass' : 'allpass';
+      filterNode.frequency.value = 1150;
+      filterNode.Q.value = 0.65;
       const gainNode = ctx.createGain();
-      gainNode.gain.value = safeVolume;
+      this.currentBaseVolume = safeVolume;
+      gainNode.gain.value = Math.min(2.0, Math.max(0, safeVolume * this.getOutputVolumeScale()));
       source.buffer = decoded;
       source.playbackRate.value = safeRate;
-      source.connect(gainNode);
+      source.connect(filterNode);
+      filterNode.connect(gainNode);
       gainNode.connect(ctx.destination);
       this.currentBufferSource = source;
+      this.currentEarpieceFilter = filterNode;
+      this.currentGainNode = gainNode;
       source.onended = () => {
         if (this.currentBufferSource === source) {
           this.currentBufferSource = null;
+          this.currentEarpieceFilter = null;
+          this.currentGainNode = null;
         }
         if (this.speechSessionId === session) {
           onEnd?.();
@@ -747,7 +817,8 @@ class SoundEffects {
 
     const audio = new Audio(mediaSrc);
     audio.playbackRate = safeRate;
-    audio.volume = Math.min(1.0, Math.max(0, safeVolume));
+    this.currentBaseVolume = safeVolume;
+    audio.volume = Math.min(1.0, Math.max(0, safeVolume * this.getOutputVolumeScale()));
     this.currentAudio = audio;
     audio.onended = () => {
       if (this.currentAudio === audio) {
@@ -846,7 +917,8 @@ class SoundEffects {
       utterance.lang = targetLang;
       utterance.rate = Math.min(2.0, Math.max(0.5, Number.isFinite(rate) ? rate : 1.0));
       utterance.pitch = 1.0;
-      utterance.volume = Math.min(1.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
+      const baseVol = Math.min(1.0, Math.max(0, Number.isFinite(volume) ? volume : 1.0));
+      utterance.volume = Math.min(1.0, Math.max(0, baseVol * this.getOutputVolumeScale()));
 
       const wantsMale =
         /(yunxi|yunjian|yunyang|yunxia|yunfeng|yunhao|yunze|yunjhe|wanlung|andrew|guy|keita|injoon|henri|alvaro|dmitry|conrad|arnold|santa|clever_boy|cute_boy|junlang_nanyou|chunzhen_xuedi|lengdan_xiongzhang|badao_shaoye|presenter_male|audiobook_male|male-|male|man|boy|nan)/i.test(
@@ -1163,30 +1235,50 @@ class SoundEffects {
       return;
     }
     const resolved = resolveCharacterVoiceConfig(apiConfig, character);
+    const useCustomMusic =
+      resolved.musicProvider === 'custom' && Boolean(resolved.musicApiEndpoint?.trim());
     const languageBoost = resolveMinimaxLanguageBoost(resolved._voiceLanguage, cleanLyrics);
     const controller = new AbortController();
-    const timeout = window.setTimeout(() => controller.abort(), 38000);
+    const timeout = window.setTimeout(() => controller.abort(), useCustomMusic ? 150000 : 120000);
     try {
-      const res = await fetch('/api/tts/minimax/sing', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: controller.signal,
-        body: JSON.stringify({
-          lyrics: cleanLyrics,
-          stylePrompt: stylePrompt || '温柔真实人声清唱，伴奏轻柔干净',
-          apiKey: resolved.minimaxApiKey || resolved.voiceApiKey || resolved.apiKey || '',
-          groupId: resolved.minimaxGroupId || '',
-          endpoint: resolved.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
-          musicModel: resolved.minimaxMusicModel || 'music-1.5',
-          model: resolved.minimaxModel || 'speech-02-hd',
-          languageBoost,
-          voiceId:
-            resolved.minimaxCustomVoiceId?.trim() ||
-            resolved.ttsCustomVoiceId?.trim() ||
-            resolved.minimaxVoiceId?.trim() ||
-            'male-qn-qingse',
-        }),
-      });
+      const res = useCustomMusic
+        ? await fetch('/api/music/custom/sing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              endpoint: resolved.musicApiEndpoint?.trim() || '',
+              apiKey: resolved.musicApiKey?.trim() || resolved.apiKey?.trim() || '',
+              model: resolved.musicApiModel?.trim() || '',
+              lyrics: cleanLyrics,
+              stylePrompt: stylePrompt || '温柔真实人声清唱，伴奏轻柔干净',
+              voiceId:
+                resolved.minimaxCustomVoiceId?.trim() ||
+                resolved.ttsCustomVoiceId?.trim() ||
+                resolved.minimaxVoiceId?.trim() ||
+                '',
+            }),
+          })
+        : await fetch('/api/tts/minimax/sing', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
+            body: JSON.stringify({
+              lyrics: cleanLyrics,
+              stylePrompt: stylePrompt || '温柔真实人声清唱，伴奏轻柔干净',
+              apiKey: resolved.minimaxApiKey || resolved.voiceApiKey || resolved.apiKey || '',
+              groupId: resolved.minimaxGroupId || '',
+              endpoint: resolved.minimaxEndpoint || 'https://api.minimax.chat/v1/t2a_v2',
+              musicModel: resolved.minimaxMusicModel || 'music-1.5',
+              model: resolved.minimaxModel || 'speech-02-hd',
+              languageBoost,
+              voiceId:
+                resolved.minimaxCustomVoiceId?.trim() ||
+                resolved.ttsCustomVoiceId?.trim() ||
+                resolved.minimaxVoiceId?.trim() ||
+                'male-qn-qingse',
+            }),
+          });
       if (!res.ok) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || `HTTP ${res.status}`);
@@ -1195,7 +1287,12 @@ class SoundEffects {
       if (fbHeader) {
         addLog('warn', 'MiniMax', '未开通独立音乐模型，已回退 MiniMax 语音吟唱', decodeURIComponent(fbHeader));
       } else {
-        addLog('info', 'MiniMax', 'MiniMax 唱歌生成完成', cleanLyrics.slice(0, 48));
+        addLog(
+          'info',
+          useCustomMusic ? 'MusicAPI' : 'MiniMax',
+          useCustomMusic ? '自定义音乐 API 唱歌生成完成' : 'MiniMax 唱歌生成完成',
+          cleanLyrics.slice(0, 48)
+        );
       }
       const blob = await res.blob();
       const targetVolume =
@@ -1205,10 +1302,14 @@ class SoundEffects {
       await this.playAudioBlob(blob, onEnd, onError, 1.0, targetVolume);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      addLog('error', 'MiniMax', 'MiniMax 唱歌生成失败', msg);
+      addLog('error', useCustomMusic ? 'MusicAPI' : 'MiniMax', '唱歌生成失败', msg);
       onError?.(msg);
-      // 最终回退到语音朗读歌词，避免静默失败
-      this.speakText(cleanLyrics, resolved, onEnd);
+      if (!useCustomMusic) {
+        // MiniMax 模式最终回退到语音朗读歌词，避免静默失败
+        this.speakText(cleanLyrics, resolved, onEnd);
+      } else {
+        onEnd?.();
+      }
     } finally {
       clearTimeout(timeout);
     }
@@ -1284,6 +1385,8 @@ class SoundEffects {
         // ignore
       }
       this.currentBufferSource = null;
+      this.currentEarpieceFilter = null;
+      this.currentGainNode = null;
     }
     if (this.currentAudio) {
       try {
@@ -1414,5 +1517,38 @@ export async function transcribeAudioWithApi(
     const errMsg = err instanceof Error ? err.message : String(err);
     addLog('error', 'STT', '语音转文字异常', errMsg);
     return { text: '', error: errMsg };
+  }
+}
+
+export async function fetchCustomMusicModels(apiConfig: Partial<ApiConfig>): Promise<{
+  success: boolean;
+  models: Array<{ id: string; isMusicLikely: boolean }>;
+  endpointUsed?: string;
+  error?: string;
+}> {
+  const endpoint = apiConfig.musicApiEndpoint?.trim();
+  const apiKey = (apiConfig.musicApiKey || '').trim();
+  if (!endpoint) {
+    return { success: false, models: [], error: '请先填写自定义音乐 API 地址' };
+  }
+  try {
+    const res = await fetch('/api/music/custom/models', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ endpoint, apiKey }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success) {
+      const errMsg = data.error || `HTTP ${res.status}`;
+      addLog('error', 'MusicAPI', '拉取音乐模型列表失败', errMsg);
+      return { success: false, models: [], endpointUsed: data.endpointUsed, error: errMsg };
+    }
+    const models = Array.isArray(data.models) ? data.models : [];
+    addLog('info', 'MusicAPI', `成功拉取 ${models.length} 个候选音乐模型`, models.slice(0, 10).map((m: { id: string }) => m.id).join(', '));
+    return { success: true, models, endpointUsed: data.endpointUsed };
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    addLog('error', 'MusicAPI', '拉取音乐模型异常', errMsg);
+    return { success: false, models: [], error: errMsg };
   }
 }

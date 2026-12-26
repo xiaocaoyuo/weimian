@@ -4,7 +4,7 @@ import {
   PhoneOff, Mic, MicOff, Volume2, VolumeX, Video, VideoOff,
   Send, Loader2, MessageSquareText, X
 } from 'lucide-react';
-import { generateGroupMemberReply, pickGroupResponders, sanitizeLeakedPromptTags } from '../utils/ai';
+import { detectCallHangupIntent, generateGroupMemberReply, pickGroupResponders, sanitizeLeakedPromptTags } from '../utils/ai';
 import { resolveCharacterVoiceConfig, sounds } from '../utils/audio';
 import { useBackHandler } from '../utils/backNav';
 
@@ -70,6 +70,7 @@ export const GroupCallModal: React.FC<Props> = ({
     setCameraOn(type === 'video');
     setTranscript([]);
     setSpeakingMemberId(null);
+    sounds.setAudioOutputMode(speakerOn ? 'speaker' : 'earpiece');
     const timer = window.setInterval(() => {
       setElapsed(prev => prev + 1);
     }, 1000);
@@ -77,8 +78,15 @@ export const GroupCallModal: React.FC<Props> = ({
       aliveRef.current = false;
       window.clearInterval(timer);
       sounds.stopSpeaking();
+      sounds.setAudioOutputMode('normal');
     };
   }, [open, type, group.id]);
+
+  React.useEffect(() => {
+    if (open) {
+      sounds.setAudioOutputMode(speakerOn ? 'speaker' : 'earpiece');
+    }
+  }, [open, speakerOn]);
 
   React.useEffect(() => {
     if (transcriptOpen) {
@@ -89,6 +97,7 @@ export const GroupCallModal: React.FC<Props> = ({
   const handleHangUp = () => {
     aliveRef.current = false;
     sounds.stopSpeaking();
+    sounds.setAudioOutputMode('normal');
     onHangUp(
       Math.max(1, elapsed),
       transcript.map(line => ({
@@ -144,7 +153,8 @@ export const GroupCallModal: React.FC<Props> = ({
           workingHistory,
           `[当前正在群聊${type === 'video' ? '视频通话' : '语音通话'}中] ${userName}刚刚在通话里说：「${text}」。请用简短自然的实时口语回应（10~45字），禁止括号动作和富文本标签。`
         );
-        const clean = sanitizeLeakedPromptTags(res.text || '', true)
+        const { cleanText: rawClean } = detectCallHangupIntent(res.text || '');
+        const clean = sanitizeLeakedPromptTags(rawClean, true)
           .replace(/\[(?:VOICE|RED_PACKET|TRANSFER|MEME|MOMENT|DELETE_MOMENT|IMAGE|AMAP_POI|AMAP_ROUTE|WEATHER):[^\]]*\]/gi, '')
           .replace(/\[POKE\]/gi, '')
           .replace(/[（(][^）)]{1,30}[）)]/g, '')
@@ -175,13 +185,11 @@ export const GroupCallModal: React.FC<Props> = ({
           },
         ];
 
-        if (speakerOn) {
-          const voiceCfg = resolveCharacterVoiceConfig(state.apiConfig, member);
-          await new Promise<void>(resolve => {
-            void sounds.speakText(clean, voiceCfg, resolve).catch(() => resolve());
-            window.setTimeout(resolve, 6500);
-          });
-        }
+        const voiceCfg = resolveCharacterVoiceConfig(state.apiConfig, member);
+        await new Promise<void>(resolve => {
+          void sounds.speakText(clean, voiceCfg, resolve).catch(() => resolve());
+          window.setTimeout(resolve, 6500);
+        });
       }
     } finally {
       if (aliveRef.current) {

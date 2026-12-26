@@ -455,6 +455,12 @@ export interface ApiConfig {
   minimaxPromptRule?: string;
   minimaxSingEnabled?: boolean;
   minimaxMusicModel?: string;
+  // 预留自定义唱歌/音乐 API 配置
+  musicProvider?: 'minimax' | 'custom';
+  musicApiEndpoint?: string;
+  musicApiKey?: string;
+  musicApiModel?: string;
+  musicCustomModels?: string[];
   ttsCustomVoiceId?: string;
   ttsVolume?: number;
   voiceEndpoint?: string;
@@ -746,7 +752,7 @@ export interface CallRecord {
   durationSeconds: number;
   timestamp: number;
   status: 'completed' | 'missed' | 'rejected';
-  outcomeReason?: 'user_cancelled' | 'char_rejected' | 'no_answer';
+  outcomeReason?: 'user_cancelled' | 'char_rejected' | 'no_answer' | 'char_hangup';
   transcript?: { speaker: 'user' | 'character'; text: string }[];
 }
 

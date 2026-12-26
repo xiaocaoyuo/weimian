@@ -4686,6 +4686,24 @@ ${recentMsgs || '（无）'}
 /**
  * 语音 / 视频通话中的实时双向对话响应（结合通话已说过内容、字符人设与语种）
  */
+export function detectCallHangupIntent(rawText: string): {
+  shouldHangUp: boolean;
+  cleanText: string;
+} {
+  const raw = String(rawText || '');
+  const hasTag = /\[(?:HANGUP|HANG_UP|END_CALL|挂断|结束通话)\]/i.test(raw);
+  const stripped = raw
+    .replace(/\[(?:HANGUP|HANG_UP|END_CALL|挂断|结束通话)\]/gi, '')
+    .trim();
+  const hasExplicitAction =
+    /[（(]\s*(?:直接|冷冷地|生气地|无奈地|匆忙|默默)?(?:挂断(?:了)?(?:电话|语音|视频)?|挂电话|把电话挂了)\s*[）)]/.test(raw) ||
+    /(?:我|那我|这边|实在)?(?:先挂(?:了|啦|咯|电话|语音|视频)|挂电话(?:了|啦)|挂断(?:了|啦|吧)?|把电话挂了)(?:[。！!~～，,]|$)/.test(stripped);
+  return {
+    shouldHangUp: hasTag || hasExplicitAction,
+    cleanText: stripped,
+  };
+}
+
 export async function generateCallVoiceReply(
   state: AppState,
   userSpokenText: string,
@@ -4703,7 +4721,7 @@ export async function generateCallVoiceReply(
       ? [
           `嗯，我在镜头里正看着你呢，${nick}，你刚才说的我都记在心里啦。`,
           `听见了，你那边信号很清晰，不过怎么感觉你说话还带点笑意呀？`,
-          `（对着镜头稍微凑近了一点）好呀，那就按${nick}说的办，现在${period}了别忙太累。`,
+          `好呀，那就按${nick}说的办，现在${period}了别忙太累。`,
         ]
       : [
           `听得很清楚呢${nick}，怎么突然在电话里和我聊起这个呀？`,
@@ -4712,7 +4730,9 @@ export async function generateCallVoiceReply(
         ];
 
   let localFallback = localReplyPool[Math.floor(Math.random() * localReplyPool.length)];
-  if (/想你|喜欢|爱/.test(text)) {
+  if (/挂电话|先挂了|挂断|晚安拜拜/.test(text)) {
+    localFallback = `好呀，那我先挂啦，待会儿聊。[HANGUP]`;
+  } else if (/想你|喜欢|爱/.test(text)) {
     localFallback = `听见你亲口这么说，我耳朵都要发烫啦，我也很想你。`;
   } else if (/在干嘛|做什么|忙什么/.test(text)) {
     localFallback = `刚刚还在想你呢，结果你就把${callType === 'video' ? '视频' : '语音'}拨过来了。`;
@@ -4733,7 +4753,8 @@ export async function generateCallVoiceReply(
 你正在与玩家进行实时微信${callType === 'video' ? '视频' : '语音'}通话（已接通状态）。
 ${callTranscript ? `刚才电话里已经聊过：\n${callTranscript}\n` : ''}玩家刚刚在电话里对你说："${text}"
 
-请以「${char.name}」的身份直接用纯口语接话回应（10~55字，不要写括号心理或动作旁白，也不要加标签，自然像真人在打${callType === 'video' ? '视频' : '语音'}电话一样）。`;
+请以「${char.name}」的身份直接用纯口语接话回应（10~55字，不要写括号心理或动作旁白，自然像真人在打${callType === 'video' ? '视频' : '语音'}电话一样）。
+只有当你决定**立刻挂断这通电话**（例如明确告别要挂了、生气挂断、急事必须先挂）时，才在回复末尾附上 [HANGUP]；正常继续聊天时绝不要加 [HANGUP]。`;
 
   const res = await sendChatMessage(state, prompt, {
     overrideChar: char,
@@ -4743,7 +4764,9 @@ ${callTranscript ? `刚才电话里已经聊过：\n${callTranscript}\n` : ''}�
     maxTokensOverride: 260,
   });
 
-  return sanitizeCallDialogueText(res.text, localFallback);
+  const { shouldHangUp, cleanText } = detectCallHangupIntent(res.text);
+  const sanitized = sanitizeCallDialogueText(cleanText, shouldHangUp ? '好，那我先挂啦。' : localFallback.replace(/\[HANGUP\]/gi, ''));
+  return shouldHangUp ? `${sanitized}[HANGUP]` : sanitized;
 }
 
 /**
