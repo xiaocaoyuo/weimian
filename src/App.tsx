@@ -4423,8 +4423,11 @@ export default function App() {
                 borderBottomLeftRadius: '0px',
                 borderTopRightRadius: `${libDrawerRadius}px`,
                 borderBottomRightRadius: `${libDrawerRadius}px`,
-                transform: `translate3d(${(progress - 1) * 100}%, 0, 0)`,
-                willChange: 'transform',
+                transform:
+                  isDragging || progress !== 1
+                    ? `translate3d(${(progress - 1) * 100}%, 0, 0)`
+                    : 'none',
+                willChange: isDragging || progress !== 1 ? 'transform' : 'auto',
                 transition: isDragging ? 'none' : 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
               }}
               onTouchStart={e => handleHomeLibraryTouchStart(e, 'close')}

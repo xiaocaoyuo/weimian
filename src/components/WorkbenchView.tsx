@@ -506,6 +506,12 @@ export const WorkbenchView: React.FC<Props> = ({
   const bars = resolveThemeBars(state.theme);
   const drawerStyle = resolveComponentStyle(state.theme, 'homeLibraryDrawer');
   const cardStyle = resolveComponentStyle(state.theme, 'homeLibraryCard');
+  // 外层抽屉本身已有 backdrop-filter 模糊；卡片内再嵌套 7+ 层 backdrop-filter 在安卓 WebView + 滚动容器下会触发 GPU 裁切导致下部卡片消失
+  const cardSafeBoxStyle: React.CSSProperties = {
+    ...cardStyle.boxStyle,
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none',
+  };
 
   if (coWriteOpen) {
     return (
@@ -598,7 +604,7 @@ export const WorkbenchView: React.FC<Props> = ({
   return (
     <div
       data-ui-component="homeLibraryDrawer"
-      className="flex flex-col h-full w-full m-0 relative overflow-hidden transition-colors"
+      className="flex flex-col h-full min-h-0 w-full m-0 relative overflow-hidden transition-colors"
       style={{
         ...drawerStyle.surfaceStyle,
         borderLeft: 'none',
@@ -638,27 +644,27 @@ export const WorkbenchView: React.FC<Props> = ({
       </header>
 
       {toast && (
-        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-xl bg-slate-900/90 text-white text-xs text-center shadow-md">
+        <div className="mx-3.5 mt-2.5 px-3 py-2 rounded-xl bg-slate-900/90 text-white text-xs text-center shadow-md shrink-0">
           {toast}
         </div>
       )}
 
       {/* 筛选与全局重置栏 */}
       <div
-        className="px-3.5 py-2.5 flex items-center justify-between gap-2 shrink-0 transition-colors border-b border-white/25"
+        className="px-3 py-2.5 flex items-center justify-between gap-2 shrink-0 transition-colors border-b border-white/25 overflow-x-auto"
         style={{ color: drawerStyle.textColor }}
       >
-        <div className="flex items-center gap-1 p-1 rounded-xl bg-slate-900/[0.05]">
+        <div className="flex items-center gap-0.5 p-1 rounded-xl bg-slate-900/[0.06] shrink-0">
           {([
             { id: 'all', label: `全部 (${items.length})` },
-            { id: 'beautify', label: '界面样式' },
-            { id: 'widget', label: '组件与代码' },
+            { id: 'beautify', label: '样式' },
+            { id: 'widget', label: '组件' },
           ] as const).map(t => (
             <button
               key={t.id}
               type="button"
               onClick={() => setFilter(t.id)}
-              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-all cursor-pointer ${
+              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium whitespace-nowrap transition-all cursor-pointer shrink-0 ${
                 filter === t.id
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -676,7 +682,7 @@ export const WorkbenchView: React.FC<Props> = ({
               setSaveThemeOpen(v => !v);
               setShowCreate(false);
             }}
-            className="px-2.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0"
+            className="px-2.5 py-1.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
           >
             <Bookmark className="w-3 h-3" /> 保存当前美化
           </button>
@@ -688,7 +694,7 @@ export const WorkbenchView: React.FC<Props> = ({
               if (pinnedWidgetId) onTogglePinWidget(pinnedWidgetId);
               showToast('已还原库界面注入与固定组件');
             }}
-            className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 hover:text-rose-600"
+            className="px-2.5 py-1.5 rounded-xl border text-[11px] font-medium flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap hover:text-rose-600"
             style={bars.inputStyle}
           >
             <RotateCcw className="w-3 h-3" /> 还原默认
@@ -698,15 +704,15 @@ export const WorkbenchView: React.FC<Props> = ({
 
       {/* 保存当前全部美化表单 */}
       {saveThemeOpen && (
-        <form onSubmit={handleSaveCurrentBeautify} className="p-3.5 border-b border-white/55 bg-white/90 space-y-2.5 shrink-0">
+        <form onSubmit={handleSaveCurrentBeautify} className="p-3.5 border-b border-white/55 bg-white/95 space-y-2.5 shrink-0">
           <div className="flex items-center gap-2">
             <input
               type="text"
               value={saveThemeName}
               onChange={e => setSaveThemeName(e.target.value)}
-              placeholder="输入美化方案名称（例如：樱花粉玻璃、暗夜护眼）"
+              placeholder="输入美化方案名称"
               autoFocus
-              className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white outline-none focus:border-slate-400"
+              className="flex-1 min-w-0 px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 outline-none focus:border-slate-400"
             />
             <button
               type="submit"
@@ -742,14 +748,14 @@ export const WorkbenchView: React.FC<Props> = ({
 
       {/* 手动新建表单 */}
       {showCreate && (
-        <form onSubmit={handleCreateSubmit} className="p-3.5 border-b border-white/55 bg-white/85 space-y-2.5 shrink-0">
+        <form onSubmit={handleCreateSubmit} className="p-3.5 border-b border-white/55 bg-white/95 space-y-2.5 shrink-0 max-h-[55vh] overflow-y-auto">
           <div className="grid grid-cols-2 gap-2">
             <input
               type="text"
               value={newTitle}
               onChange={e => setNewTitle(e.target.value)}
               placeholder="材料名称"
-              className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white outline-none focus:border-slate-400"
+              className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 outline-none focus:border-slate-400"
             />
             <select
               value={newLang}
@@ -758,7 +764,7 @@ export const WorkbenchView: React.FC<Props> = ({
                 setNewLang(v);
                 setNewKind(v === 'theme' || v === 'css' ? 'beautify' : 'widget');
               }}
-              className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white outline-none"
+              className="px-3 py-2 text-xs rounded-xl border border-slate-200 bg-white text-slate-900 outline-none"
             >
               <option value="theme">主题配色方案 (JSON)</option>
               <option value="css">界面样式补丁 (CSS)</option>
@@ -778,7 +784,7 @@ export const WorkbenchView: React.FC<Props> = ({
                 ? '.wechat-app-shell { filter: saturate(1.06); }'
                 : '<div style="padding:12px;font-family:sans-serif">我的小组件</div>'
             }
-            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white outline-none focus:border-slate-400"
+            className="w-full px-3 py-2 text-xs font-mono rounded-xl border border-slate-200 bg-white text-slate-900 outline-none focus:border-slate-400"
           />
           <div className="flex flex-wrap items-center justify-between gap-2">
             <button
@@ -813,8 +819,11 @@ export const WorkbenchView: React.FC<Props> = ({
         onScroll={() => {
           if (!toolDraggingRef.current) clearToolDragTimer();
         }}
-        className={`flex-1 px-4 py-3.5 space-y-3 ${draggingToolId ? 'overflow-hidden' : 'overflow-y-auto'}`}
-        style={{ touchAction: draggingToolId ? 'none' : 'pan-y' }}
+        className={`flex-1 min-h-0 px-4 pt-3.5 pb-12 space-y-3 overscroll-contain ${draggingToolId ? 'overflow-hidden' : 'overflow-y-auto'}`}
+        style={{
+          touchAction: draggingToolId ? 'none' : 'pan-y',
+          WebkitOverflowScrolling: 'touch',
+        }}
       >
         {(filter === 'widget' || filter === 'all') && (
           <>
@@ -871,11 +880,11 @@ export const WorkbenchView: React.FC<Props> = ({
                   onContextMenu={e => {
                     if (draggingToolId) e.preventDefault();
                   }}
-                  className={`w-full shadow-xs flex items-center justify-between gap-2.5 transition-all select-none ${
+                  className={`w-full shadow-xs flex items-center justify-between gap-2.5 transition-all select-none shrink-0 ${
                     isDraggingThis ? 'scale-[1.03] shadow-xl relative z-20 opacity-95 ring-2 ring-slate-900/25' : ''
                   }`}
                   style={{
-                    ...cardStyle.boxStyle,
+                    ...cardSafeBoxStyle,
                     color: cardStyle.textColor,
                     touchAction: isDraggingThis ? 'none' : 'pan-y',
                   }}
@@ -919,9 +928,9 @@ export const WorkbenchView: React.FC<Props> = ({
               <div
                 key={item.id}
                 data-ui-component="homeLibraryCard"
-                className="w-full shadow-xs space-y-3 transition-all"
+                className="w-full shadow-xs space-y-3 transition-all shrink-0"
                 style={{
-                  ...cardStyle.boxStyle,
+                  ...cardSafeBoxStyle,
                   color: cardStyle.textColor,
                 }}
               >
